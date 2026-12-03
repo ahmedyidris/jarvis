@@ -1,0 +1,512 @@
+"""Clip brain pipeline for Jarvis: local transcription + highlight selection + vertical cut."""
+
+from __future__ import annotations
+
+import argparse
+from dataclasses import dataclass
+import json
+import logging
+import math
+import os
+from pathlib import Path
+import subprocess
+import time
+from typing import Any
+
+from jarvis.approvals import mark_approved_executed, require_or_queue
+from jarvis.brain import GroqBrain
+from jarvis.config import ensure_runtime_dirs, get_path, load_config, setup_logger
+from jarvis.safety import apply_process_memory_cap, assert_not_stopped, require_ram_headroom
+
+
+@dataclass
+class VideoInfo:
+    """Basic media metadata returned by ffprobe."""
+
+    duration: float
+    has_video: bool
+    has_audio: bool
+    width: int
+    height: int
+
+
+def probe_video(video_path: Path) -> VideoInfo:
+    """Inspect duration and streams using ffprobe."""
+    cmd = [
+        "ffprobe",
+        "-v",
+        "error",
+        "-show_entries",
+        "format=duration:stream=codec_type,width,height",
+        "-of",
+        "json",
+        str(video_path),
+    ]
+    proc = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=30)
+    if proc.returncode != 0:
+        raise ValueError(f"ffprobe failed for {video_path.name}: {proc.stderr.strip()}")
+
+    try:
+        data = json.loads(proc.stdout)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"Invalid ffprobe JSON for {video_path.name}") from exc
+
+    streams = data.get("streams") or []
+    has_video = False
+    has_audio = False
+    width = 0
+    height = 0
+    for stream in streams:
+        ctype = stream.get("codec_type")
+        if ctype == "video" and not has_video:
+            has_video = True
+            width = int(stream.get("width") or 0)
+            height = int(stream.get("height") or 0)
+        elif ctype == "audio":
+            has_audio = True
+
+    try:
+        duration = float((data.get("format") or {}).get("duration") or 0.0)
+    except (TypeError, ValueError):
+        duration = 0.0
+
+    if not has_video or not math.isfinite(duration) or duration <= 0.0:
+        raise ValueError(f"Video {video_path.name} has no playable video stream or invalid duration ({duration})")
+
+    return VideoInfo(
+        duration=duration,
+        has_video=has_video,
+        has_audio=has_audio,
+        width=width,
+        height=height,
+    )
+
+
+def transcribe_video(
+    video_path: Path,
+    cfg: dict[str, Any],
+    logger: logging.Logger,
+    *,
+    has_audio: bool = True,
+) -> tuple[list[dict[str, Any]], str | None]:
+    """Transcribe audio locally using faster-whisper, falling back cleanly if unavailable."""
+    if not has_audio:
+        logger.info("Skipping transcription for %s (no audio stream)", video_path.name)
+        return [], None
+
+    try:
+        from faster_whisper import WhisperModel
+    except ImportError:
+        logger.warning("faster-whisper is not installed in this Python interpreter; using fallback window.")
+        return [], None
+
+    clips_cfg = cfg.get("clips", {})
+    primary_size = str(clips_cfg.get("whisper_model", "base"))
+    fallback_size = str(clips_cfg.get("whisper_fallback_model", "tiny"))
+    compute_type = str(clips_cfg.get("whisper_compute_type", "int8"))
+    device = str(clips_cfg.get("whisper_device", "cpu"))
+
+    models_to_try = [primary_size]
+    if fallback_size and fallback_size != primary_size:
+        models_to_try.append(fallback_size)
+
+    model = None
+    used_model: str | None = None
+    for size in models_to_try:
+        try:
+            logger.info("Loading faster-whisper model '%s' (%s, %s)", size, device, compute_type)
+            try:
+                model = WhisperModel(size, device=device, compute_type=compute_type, local_files_only=True)
+            except Exception:
+                model = WhisperModel(size, device=device, compute_type=compute_type)
+            used_model = size
+            break
+        except Exception as exc:
+            logger.warning("Failed loading whisper model '%s': %s", size, exc)
+
+    if model is None:
+        logger.warning("No faster-whisper model could be loaded; using fallback clip window.")
+        return [], None
+
+    try:
+        segments_iter, _info = model.transcribe(str(video_path), beam_size=1, vad_filter=True)
+        segments: list[dict[str, Any]] = []
+        for seg in segments_iter:
+            text = (seg.text or "").strip()
+            if text:
+                segments.append(
+                    {
+                        "start": round(float(seg.start), 2),
+                        "end": round(float(seg.end), 2),
+                        "text": text,
+                    }
+                )
+        logger.info("Transcribed %s: %d speech segments (model=%s)", video_path.name, len(segments), used_model)
+        return segments, used_model
+    except Exception as exc:
+        logger.warning("Transcription failed for %s: %s", video_path.name, exc)
+        return [], used_model
+
+
+def format_transcript(segments: list[dict[str, Any]], max_chars: int = 12000) -> str:
+    """Format timestamped transcript lines while capping size."""
+    lines: list[str] = []
+    total_len = 0
+    for seg in segments:
+        line = f"[{seg['start']:.2f}s - {seg['end']:.2f}s] {seg['text']}"
+        if total_len + len(line) + 1 > max_chars:
+            lines.append("... (transcript truncated)")
+            break
+        lines.append(line)
+        total_len += len(line) + 1
+    return "\n".join(lines)
+
+
+def clamp_highlight_window(
+    raw_start: Any,
+    raw_end: Any,
+    duration: float,
+    *,
+    min_len: float = 15.0,
+    max_len: float = 30.0,
+    default_len: float = 25.0,
+) -> tuple[float, float, str]:
+    """Validate and clamp a highlight window [start, end] inside [0, duration]."""
+    if not math.isfinite(duration) or duration <= 0.0:
+        raise ValueError(f"Invalid video duration: {duration}")
+
+    fallback_end = round(min(default_len, duration), 2)
+
+    try:
+        start = float(raw_start)
+        end = float(raw_end)
+    except (TypeError, ValueError):
+        return 0.0, fallback_end, "fallback_invalid_numbers"
+
+    if not (math.isfinite(start) and math.isfinite(end)) or end <= start:
+        return 0.0, fallback_end, "fallback_invalid_range"
+
+    eff_min = min(min_len, duration)
+    eff_max = min(max_len, duration)
+
+    start = max(0.0, min(start, max(0.0, duration - eff_min)))
+    end = max(start + eff_min, min(end, duration))
+
+    if end - start > eff_max:
+        end = start + eff_max
+
+    if end - start < eff_min:
+        end = min(duration, start + eff_min)
+        if end - start < eff_min:
+            start = max(0.0, end - eff_min)
+
+    return round(start, 2), round(end, 2), "brain_selected"
+
+
+def choose_highlight_window(
+    segments: list[dict[str, Any]],
+    duration: float,
+    cfg: dict[str, Any],
+    logger: logging.Logger,
+    brain: GroqBrain | None = None,
+) -> dict[str, Any]:
+    """Ask the cloud brain for the best 15-30s clip window from transcript text only."""
+    clips_cfg = cfg.get("clips", {})
+    min_len = float(clips_cfg.get("min_clip_seconds", 15))
+    max_len = float(clips_cfg.get("max_clip_seconds", 30))
+    default_len = float(clips_cfg.get("default_clip_seconds", 25))
+    fallback_end = round(min(default_len, duration), 2)
+
+    if not segments:
+        return {
+            "start": 0.0,
+            "end": fallback_end,
+            "source": "fallback_empty_transcript",
+            "reason": "No speech transcript available; using default opening window.",
+            "model": None,
+        }
+
+    transcript_text = format_transcript(segments)
+    system_prompt = (
+        "You are a video highlight editor. Given ONLY a timestamped transcript and total "
+        "video duration in seconds, pick the single most engaging continuous window between "
+        f"{int(min_len)} and {int(max_len)} seconds long. "
+        'Reply strictly with a JSON object: {"start": number, "end": number, "reason": "short summary"}.'
+    )
+    user_prompt = (
+        f"Total video duration: {duration:.2f} seconds.\n"
+        f"Target clip length: {int(min_len)} to {int(max_len)} seconds.\n\n"
+        f"Transcript:\n{transcript_text}"
+    )
+
+    client = brain or GroqBrain(cfg, logger=logger)
+    result = client.ask_json(system_prompt, user_prompt)
+    if not result.ok or not isinstance(result.parsed_json, dict):
+        return {
+            "start": 0.0,
+            "end": fallback_end,
+            "source": "fallback_offline" if result.offline else "fallback_invalid_json",
+            "reason": result.error or "Brain did not return valid JSON; using default opening window.",
+            "model": result.model,
+        }
+
+    payload = result.parsed_json
+    start, end, status = clamp_highlight_window(
+        payload.get("start"),
+        payload.get("end"),
+        duration,
+        min_len=min_len,
+        max_len=max_len,
+        default_len=default_len,
+    )
+    reason = str(payload.get("reason") or "Selected by cloud brain.")[:240]
+    if status != "brain_selected":
+        reason = f"{status}; reverted to default opening window."
+
+    return {
+        "start": start,
+        "end": end,
+        "source": status,
+        "reason": reason,
+        "model": result.model,
+    }
+
+
+def build_ffmpeg_command(
+    input_path: Path,
+    temp_output_path: Path,
+    start: float,
+    end: float,
+    has_audio: bool,
+    cfg: dict[str, Any],
+) -> list[str]:
+    """Construct the reference 720x1280 vertical MP4 ffmpeg command."""
+    clips_cfg = cfg.get("clips", {})
+    width = int(clips_cfg.get("output_width", 720))
+    height = int(clips_cfg.get("output_height", 1280))
+    vcodec = str(clips_cfg.get("video_codec", "libx264"))
+    preset = str(clips_cfg.get("preset", "veryfast"))
+    crf = str(clips_cfg.get("crf", 23))
+    pix_fmt = str(clips_cfg.get("pix_fmt", "yuv420p"))
+    acodec = str(clips_cfg.get("audio_codec", "aac"))
+
+    clip_len = max(0.5, round(end - start, 3))
+    vf = (
+        f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
+        f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1"
+    )
+
+    cmd = [
+        "ffmpeg",
+        "-y",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-ss",
+        f"{start:.3f}",
+        "-i",
+        str(input_path),
+        "-t",
+        f"{clip_len:.3f}",
+        "-vf",
+        vf,
+        "-c:v",
+        vcodec,
+        "-preset",
+        preset,
+        "-crf",
+        crf,
+        "-pix_fmt",
+        pix_fmt,
+    ]
+    if has_audio:
+        cmd.extend(["-c:a", acodec])
+    else:
+        cmd.append("-an")
+
+    cmd.extend(["-movflags", "+faststart", "-f", "mp4", str(temp_output_path)])
+    return cmd
+
+
+def cut_vertical_highlight(
+    input_path: Path,
+    output_path: Path,
+    start: float,
+    end: float,
+    has_audio: bool,
+    cfg: dict[str, Any],
+    logger: logging.Logger,
+) -> Path:
+    """Render the vertical highlight clip using atomic write + retry/backoff."""
+    clips_cfg = cfg.get("clips", {})
+    retries = max(1, int(clips_cfg.get("ffmpeg_retries", 3)))
+    backoff = float(clips_cfg.get("ffmpeg_retry_backoff_seconds", 1.5))
+
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    temp_path = output_path.with_name(f".{output_path.stem}.tmp.{os.getpid()}.mp4")
+
+    last_err = ""
+    for attempt in range(retries):
+        cmd = build_ffmpeg_command(input_path, temp_path, start, end, has_audio, cfg)
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=300)
+            if proc.returncode == 0 and temp_path.is_file() and temp_path.stat().st_size > 0:
+                os.replace(temp_path, output_path)
+                logger.info("Rendered highlight clip %s [%.2fs..%.2fs]", output_path.name, start, end)
+                return output_path
+            last_err = proc.stderr.strip() or f"ffmpeg exited with code {proc.returncode}"
+        except (subprocess.SubprocessError, OSError) as exc:
+            last_err = str(exc)
+        finally:
+            if temp_path.exists():
+                try:
+                    temp_path.unlink()
+                except OSError:
+                    pass
+
+        logger.warning(
+            "ffmpeg attempt %d/%d failed for %s: %s",
+            attempt + 1,
+            retries,
+            input_path.name,
+            last_err,
+        )
+        if attempt + 1 < retries:
+            time.sleep(backoff * (2**attempt))
+
+    raise RuntimeError(f"ffmpeg failed after {retries} attempts for {input_path.name}: {last_err}")
+
+
+def process_clip(
+    video_path: Path,
+    cfg: dict[str, Any] | None = None,
+    logger: logging.Logger | None = None,
+    *,
+    ram_override: dict[str, int] | None = None,
+) -> dict[str, Any]:
+    """Run full local clip highlight pipeline (probe -> transcribe -> pick window -> cut)."""
+    config = cfg or load_config()
+    ensure_runtime_dirs(config, include_clips=True)
+    log = logger or setup_logger("jarvis.clipper", get_path(config, "logs_dir") / "clipper.log")
+    assert_not_stopped(config, "process_clip")
+    require_ram_headroom(config, job_name="process_clip", meminfo_override=ram_override)
+    apply_process_memory_cap(cfg=config)
+
+    src = Path(video_path).expanduser().resolve()
+    if not src.is_file():
+        raise FileNotFoundError(f"Input video not found: {src}")
+
+    info = probe_video(src)
+    segments, whisper_model = transcribe_video(src, config, log, has_audio=info.has_audio)
+    selection = choose_highlight_window(segments, info.duration, config, log)
+
+    suffix = str(config.get("clips", {}).get("highlight_suffix", "-highlight"))
+    drafts_dir = get_path(config, "clips_drafts")
+    out_path = drafts_dir / f"{src.stem}{suffix}.mp4"
+
+    cut_vertical_highlight(
+        src,
+        out_path,
+        selection["start"],
+        selection["end"],
+        info.has_audio,
+        config,
+        log,
+    )
+
+    return {
+        "input": str(src),
+        "output": str(out_path),
+        "duration": round(info.duration, 2),
+        "start": selection["start"],
+        "end": selection["end"],
+        "selection_source": selection["source"],
+        "selection_reason": selection["reason"],
+        "brain_model": selection["model"],
+        "whisper_model": whisper_model,
+        "transcript_segments": len(segments),
+    }
+
+
+def publish_clip(
+    clip_path: Path,
+    *,
+    platform: str = "youtube_shorts",
+    caption: str = "",
+    cfg: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Approval-gated wrapper for posting a rendered clip publicly.
+
+    Cutting clips locally via process_clip() is NOT gated, while posting a clip
+    anywhere ALWAYS requires manual approval in approvals/approved/.
+    """
+    config = cfg or load_config()
+    ensure_runtime_dirs(config)
+    log = setup_logger("jarvis.clipper", get_path(config, "logs_dir") / "clipper.log")
+    resolved = Path(clip_path).expanduser().resolve()
+    if not resolved.is_file():
+        raise FileNotFoundError(f"Clip to publish not found: {resolved}")
+
+    payload = {
+        "clip_path": str(resolved),
+        "platform": platform,
+        "caption": caption,
+    }
+    decision = require_or_queue(
+        action_type="post_public",
+        source="jarvis.clipper",
+        description=f"Publish vertical highlight clip '{resolved.name}' to {platform}",
+        payload=payload,
+        match_key="clip_path",
+        cfg=config,
+    )
+    if not decision.approved:
+        log.info(
+            "Clip post gated pending manual approval: %s -> %s",
+            resolved.name,
+            decision.pending_file,
+        )
+        return {
+            "posted": False,
+            "status": "pending_approval",
+            "pending_file": str(decision.pending_file),
+            "message": "Action halted. Move the JSON file into approvals/approved/ to approve.",
+        }
+
+    # No automated social-media login/posting connector is enabled by safety policy.
+    mark_approved_executed(
+        decision.approved_file,
+        note="User-approved; upload connector intentionally disabled for manual posting safety.",
+    )
+    log.info("Approved clip post verified (%s); ready for manual upload.", decision.approved_file)
+    return {
+        "posted": False,
+        "status": "approved_no_connector",
+        "approved_file": str(decision.approved_file),
+        "message": "Approval verified. Upload manually or connect an authorized uploader.",
+    }
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Process one video into a vertical highlight clip.")
+    parser.add_argument("video", nargs="?", type=Path, help="Path to input MP4 file")
+    parser.add_argument("--queue-post", type=Path, help="Queue an approval request to post a rendered clip.")
+    parser.add_argument("--platform", type=str, default="youtube_shorts", help="Target platform for --queue-post.")
+    parser.add_argument("--caption", type=str, default="", help="Optional caption for --queue-post.")
+    args = parser.parse_args(argv)
+
+    if args.queue_post:
+        result = publish_clip(args.queue_post, platform=args.platform, caption=args.caption)
+        print(json.dumps(result, indent=2))
+        return 0
+
+    if not args.video:
+        parser.error("Provide a video path or --queue-post <clip_path>.")
+
+    result = process_clip(args.video)
+    print(json.dumps(result, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

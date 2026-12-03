@@ -1,0 +1,6 @@
+2026-12-03 03:25:50,667 [INFO] jarvis.scheduler: Starting scheduler daemon (check interval=15.0s)
+2026-12-03 03:25:50,667 [INFO] jarvis.scheduler: Running job 'nightly_clips_scan': /home/ahmedyidris/venv-ai/bin/python3 -m jarvis.watch_clips --once
+2026-12-03 03:25:50,734 [INFO] jarvis.scheduler: Job 'nightly_clips_scan' finished (rc=0, 0.07s): 2026-12-03 03:25:50,724 [INFO] jarvis.watcher: Single-pass scan finished: {"processed": 0, "skipped": 3, "failed": 0, "ignored": 0}
+2026-12-03 03:25:54,236 [INFO] jarvis.scheduler: Scheduler daemon stopped cleanly.
+2026-12-03 04:40:00,168 [INFO] jarvis.scheduler: Starting scheduler daemon (check interval=15.0s)
+2026-12-03 04:40:06,672 [INFO] jarvis.scheduler: Scheduler daemon stopped cleanly.

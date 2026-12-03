@@ -1,0 +1,3 @@
+2026-12-03 03:19:54,101 [INFO] test: Loading faster-whisper model 'base' (cpu, int8)
+2026-12-03 03:19:55,531 [INFO] test: Transcribed test.mp4: 0 speech segments (model=base)
+2026-12-03 03:20:05,906 [INFO] u: Rendered highlight clip clipper_unit_out.mp4 [2.00s..27.00s]

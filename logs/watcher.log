@@ -1,0 +1,51 @@
+2026-12-03 03:25:00,688 [INFO] jarvis.watcher: Starting single-pass inbox scan on /home/ahmedyidris/jarvis-clips/inbox
+2026-12-03 03:25:00,689 [INFO] jarvis.watcher: Detected candidate MP4 in inbox: WhatsApp Video 2026-11-30 at 11.09.43 PM.mp4 (size=5430492)
+2026-12-03 03:25:03,802 [INFO] jarvis.watcher: Loading faster-whisper model 'base' (cpu, int8)
+2026-12-03 03:25:05,207 [INFO] jarvis.watcher: Transcribed WhatsApp Video 2026-11-30 at 11.09.43 PM.mp4: 0 speech segments (model=base)
+2026-12-03 03:25:10,743 [INFO] jarvis.watcher: Rendered highlight clip WhatsApp Video 2026-11-30 at 11.09.43 PM-highlight.mp4 [0.00s..25.00s]
+2026-12-03 03:25:10,743 [INFO] jarvis.watcher: Successfully processed WhatsApp Video 2026-11-30 at 11.09.43 PM.mp4 -> WhatsApp Video 2026-11-30 at 11.09.43 PM-highlight.mp4 [0.00s..25.00s] (fallback_empty_transcript)
+2026-12-03 03:25:10,744 [INFO] jarvis.watcher: Detected candidate MP4 in inbox: jarvis_sample_40s.mp4 (size=893699)
+2026-12-03 03:25:12,815 [INFO] jarvis.watcher: Loading faster-whisper model 'base' (cpu, int8)
+2026-12-03 03:25:13,656 [INFO] jarvis.watcher: Transcribed jarvis_sample_40s.mp4: 0 speech segments (model=base)
+2026-12-03 03:25:15,722 [INFO] jarvis.watcher: Rendered highlight clip jarvis_sample_40s-highlight.mp4 [0.00s..25.00s]
+2026-12-03 03:25:15,722 [INFO] jarvis.watcher: Successfully processed jarvis_sample_40s.mp4 -> jarvis_sample_40s-highlight.mp4 [0.00s..25.00s] (fallback_empty_transcript)
+2026-12-03 03:25:15,722 [INFO] jarvis.watcher: Detected candidate MP4 in inbox: test.mp4 (size=836733)
+2026-12-03 03:25:17,788 [INFO] jarvis.watcher: Loading faster-whisper model 'base' (cpu, int8)
+2026-12-03 03:25:18,782 [INFO] jarvis.watcher: Transcribed test.mp4: 0 speech segments (model=base)
+2026-12-03 03:25:21,418 [INFO] jarvis.watcher: Rendered highlight clip test-highlight.mp4 [0.00s..25.00s]
+2026-12-03 03:25:21,419 [INFO] jarvis.watcher: Successfully processed test.mp4 -> test-highlight.mp4 [0.00s..25.00s] (fallback_empty_transcript)
+2026-12-03 03:25:21,419 [INFO] jarvis.watcher: Single-pass scan finished: {"processed": 3, "skipped": 0, "failed": 0, "ignored": 0}
+2026-12-03 03:25:21,830 [INFO] jarvis.watcher: Starting single-pass inbox scan on /home/ahmedyidris/jarvis-clips/inbox
+2026-12-03 03:25:21,831 [INFO] jarvis.watcher: Single-pass scan finished: {"processed": 0, "skipped": 3, "failed": 0, "ignored": 0}
+2026-12-03 03:25:50,689 [INFO] jarvis.watcher: Starting clip watcher daemon on /home/ahmedyidris/jarvis-clips/inbox (poll=3.0s)
+2026-12-03 03:25:50,723 [INFO] jarvis.watcher: Starting single-pass inbox scan on /home/ahmedyidris/jarvis-clips/inbox
+2026-12-03 03:25:50,724 [INFO] jarvis.watcher: Single-pass scan finished: {"processed": 0, "skipped": 3, "failed": 0, "ignored": 0}
+2026-12-03 03:25:53,690 [INFO] jarvis.watcher: Clip watcher daemon stopped cleanly.
+2026-12-03 04:40:00,197 [INFO] jarvis.watcher: Starting clip watcher daemon on /home/ahmedyidris/jarvis-clips/inbox (poll=3.0s)
+2026-12-03 04:40:00,197 [ERROR] jarvis.watcher: Unexpected error in watcher loop (recovering): [Errno 30] Read-only file system: '/home/ahmedyidris/jarvis-clips'
+Traceback (most recent call last):
+  File "/usr/lib/python3.13/pathlib/_local.py", line 724, in mkdir
+    os.mkdir(self, mode)
+    ~~~~~~~~^^^^^^^^^^^^
+FileNotFoundError: [Errno 2] No such file or directory: '/home/ahmedyidris/jarvis-clips/inbox'
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "/home/ahmedyidris/jarvis/jarvis/watch_clips.py", line 243, in run_watcher
+    scan_inbox_once(config, logger)
+    ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^
+  File "/home/ahmedyidris/jarvis/jarvis/watch_clips.py", line 115, in scan_inbox_once
+    ensure_runtime_dirs(cfg, include_clips=True)
+    ~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/ahmedyidris/jarvis/jarvis/config.py", line 85, in ensure_runtime_dirs
+    get_path(cfg, key).mkdir(parents=True, exist_ok=True)
+    ~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.13/pathlib/_local.py", line 728, in mkdir
+    self.parent.mkdir(parents=True, exist_ok=True)
+    ~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.13/pathlib/_local.py", line 724, in mkdir
+    os.mkdir(self, mode)
+    ~~~~~~~~^^^^^^^^^^^^
+OSError: [Errno 30] Read-only file system: '/home/ahmedyidris/jarvis-clips'
+2026-12-03 04:40:01,704 [INFO] jarvis.watcher: Clip watcher daemon stopped cleanly.

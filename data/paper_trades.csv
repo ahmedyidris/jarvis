@@ -1,0 +1,2 @@
+timestamp,symbol,side,shares,price,total_value,cash_after,short_sma,long_sma,reason
+2026-12-03T01:23:55+00:00,AAPL,PAPER_BUY,7.1187,351.19,2500.02,7499.98,354.676,350.265,SMA5 (354.68) > SMA20 (350.27)

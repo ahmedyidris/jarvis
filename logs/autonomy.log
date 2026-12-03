@@ -1,0 +1,2 @@
+2026-12-03 04:37:31,272 [INFO] jarvis.autonomy: Running in offline mode: GROQ_API_KEY not configured.
+2026-12-03 04:37:31,339 [INFO] jarvis.autonomy: Daily autonomy completed (offline_fallback): 3 proposals, 3 newly queued approvals

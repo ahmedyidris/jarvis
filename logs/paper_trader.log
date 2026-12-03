@@ -1,0 +1,4 @@
+2026-12-03 03:23:39,093 [WARNING] jarvis.paper_trader: Price fetch failed for SPY (offline or network error): <urlopen error [Errno -3] Temporary failure in name resolution>
+2026-12-03 03:23:39,093 [WARNING] jarvis.paper_trader: Price fetch failed for AAPL (offline or network error): <urlopen error [Errno -3] Temporary failure in name resolution>
+2026-12-03 03:23:39,093 [WARNING] jarvis.paper_trader: Price fetch failed for MSFT (offline or network error): <urlopen error [Errno -3] Temporary failure in name resolution>
+2026-12-03 03:23:56,091 [INFO] jarvis.paper_trader: PAPER_BUY AAPL: 7.1187 @ 351.19 (cash=7499.98)

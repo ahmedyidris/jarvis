@@ -1,0 +1,42 @@
+{
+  "date": "2026-12-03",
+  "generated_at": "2026-12-03T02:37:31+00:00",
+  "source": "offline_fallback",
+  "ram_available_mb": 3958,
+  "proposals": [
+    {
+      "id": "2026-12-03_income_1_outlier_prep",
+      "title": "Complete 1 async bilingual AI/micro-gig block (Bilingual AI Training & Arabic Micro-Gigs (Day-1 Cash Flow))",
+      "revenue_channel": "Outlier AI / Mindrift / Khamsat",
+      "why": "Shortest path to verified USD earnings with zero software dependencies.",
+      "prep_file": "/home/ahmedyidris/jarvis/data/drafts/20261203_daily-ai-training-checklist.md",
+      "approval": {
+        "status": "pending_approval",
+        "pending_file": "/home/ahmedyidris/jarvis/approvals/pending/20261203T023731Z_use_login_e5cb4d.json"
+      }
+    },
+    {
+      "id": "2026-12-03_income_2_clip_bounty",
+      "title": "Package highlight clip 'pending-inbox-highlight.mp4' for Whop Content Rewards / Shorts",
+      "revenue_channel": "Whop Content Rewards / YouTube Shorts",
+      "why": "Reuses already-rendered vertical highlights ($0.75-$2.50 CPM; 0 followers needed on Whop).",
+      "prep_file": "/home/ahmedyidris/jarvis/data/drafts/20261203_daily-clip-publishing-pack.md",
+      "approval": {
+        "status": "pending_approval",
+        "pending_file": "/home/ahmedyidris/jarvis/approvals/pending/20261203T023731Z_post_public_b01b78.json"
+      }
+    },
+    {
+      "id": "2026-12-03_income_3_b2b_outreach",
+      "title": "Draft 5 short B2B lead-gen / automation retainer pitches",
+      "revenue_channel": "Outbound B2B Retainers ($400-$750/mo)",
+      "why": "Asynchronous cold outreach drafted locally compounds recurring monthly retainers.",
+      "prep_file": "/home/ahmedyidris/jarvis/data/drafts/20261203_daily-b2b-outreach-drafts.md",
+      "approval": {
+        "status": "pending_approval",
+        "pending_file": "/home/ahmedyidris/jarvis/approvals/pending/20261203T023731Z_send_message_7be521.json"
+      }
+    }
+  ],
+  "newly_queued_approvals": 3
+}

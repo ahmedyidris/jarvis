@@ -1,0 +1,148 @@
+{
+  "paths": {
+    "jarvis_home": "/home/ahmedyidris/jarvis",
+    "clips_inbox": "/home/ahmedyidris/jarvis-clips/inbox",
+    "clips_drafts": "/home/ahmedyidris/jarvis-clips/drafts",
+    "logs_dir": "logs",
+    "data_dir": "data",
+    "approvals_pending_dir": "approvals/pending",
+    "approvals_approved_dir": "approvals/approved",
+    "memory_dir": "data/memory",
+    "stop_file": "STOP",
+    "env_file": "~/.config/jarvis/.env"
+  },
+  "brain": {
+    "endpoint": "https://api.groq.com/openai/v1/chat/completions",
+    "primary_model": "openai/gpt-oss-120b",
+    "fallback_model": "llama-3.3-70b-versatile",
+    "timeout_seconds": 30,
+    "max_retries": 3,
+    "backoff_base_seconds": 1.5,
+    "temperature": 0.2,
+    "max_tokens": 512
+  },
+  "clips": {
+    "whisper_model": "base",
+    "whisper_fallback_model": "tiny",
+    "whisper_compute_type": "int8",
+    "whisper_device": "cpu",
+    "min_clip_seconds": 15,
+    "max_clip_seconds": 30,
+    "default_clip_seconds": 25,
+    "output_width": 720,
+    "output_height": 1280,
+    "video_codec": "libx264",
+    "preset": "veryfast",
+    "crf": 23,
+    "pix_fmt": "yuv420p",
+    "audio_codec": "aac",
+    "ffmpeg_retries": 3,
+    "ffmpeg_retry_backoff_seconds": 1.5,
+    "highlight_suffix": "-highlight"
+  },
+  "watcher": {
+    "poll_interval_seconds": 3,
+    "stability_wait_seconds": 2,
+    "stability_checks": 2,
+    "allowed_extensions": [
+      ".mp4"
+    ]
+  },
+  "scheduler": {
+    "check_interval_seconds": 15,
+    "jobs": [
+      {
+        "name": "nightly_clips_scan",
+        "time_of_day": "02:00",
+        "heavy": true,
+        "command": [
+          "{python}",
+          "-m",
+          "jarvis.watch_clips",
+          "--once"
+        ],
+        "enabled": true
+      },
+      {
+        "name": "daily_autonomy",
+        "time_of_day": "07:00",
+        "command": [
+          "{python}",
+          "-m",
+          "jarvis.autonomy",
+          "--run"
+        ],
+        "enabled": true
+      },
+      {
+        "name": "daily_paper_trader",
+        "time_of_day": "18:00",
+        "command": [
+          "{python}",
+          "-m",
+          "jarvis.paper_trader"
+        ],
+        "enabled": true
+      },
+      {
+        "name": "daily_digest",
+        "time_of_day": "23:55",
+        "command": [
+          "{python}",
+          "-m",
+          "jarvis.digest"
+        ],
+        "enabled": true
+      }
+    ]
+  },
+  "paper_trader": {
+    "hard_limits_comment": "PAPER-ONLY BOT: Never connect real broker APIs, never send real orders, never store or use broker API keys, never touch real money.",
+    "paper_only": true,
+    "allow_real_orders": false,
+    "allow_real_broker_apis": false,
+    "require_no_api_keys": true,
+    "data_provider": "yahoo_chart",
+    "yahoo_url_template": "https://query1.finance.yahoo.com/v8/finance/chart/{symbol}?range=3mo&interval=1d",
+    "watchlist": [
+      "SPY",
+      "AAPL",
+      "MSFT"
+    ],
+    "starting_cash": 10000.0,
+    "short_window": 5,
+    "long_window": 20,
+    "max_position_pct": 0.25,
+    "request_timeout_seconds": 15
+  },
+  "core": {
+    "max_plan_steps": 5,
+    "max_task_queue_size": 200
+  },
+  "memory": {
+    "max_recall_results": 5,
+    "wiki_layout": "flat"
+  },
+  "voice": {
+    "stt_model": "tiny",
+    "stt_fallback_model": "base",
+    "stt_compute_type": "int8",
+    "stt_device": "cpu",
+    "tts_engine": "piper",
+    "piper_voice": "en_US-amy-medium",
+    "piper_arabic_voice": "ar_JO-kareem-medium",
+    "piper_voices_dir": "~/.local/share/piper-tts/voices",
+    "record_seconds": 6,
+    "sample_rate": 16000
+  },
+  "autonomy": {
+    "daily_max_proposals": 3,
+    "allow_auto_external_actions": false
+  },
+  "health": {
+    "min_free_ram_mb": 700,
+    "min_free_disk_mb": 1024,
+    "process_memory_cap_mb": 1536,
+    "heavy_job_min_available_ram_mb": 900
+  }
+}

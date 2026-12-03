@@ -1,0 +1,18 @@
+{
+  "cash": 7499.98,
+  "last_prices": {
+    "AAPL": 351.19,
+    "MSFT": 475.46,
+    "SPY": 739.05
+  },
+  "last_run_at": "2026-12-03T01:23:55+00:00",
+  "paper_only": true,
+  "positions": {
+    "AAPL": {
+      "avg_cost": 351.19,
+      "shares": 7.1187
+    }
+  },
+  "starting_cash": 10000.0,
+  "total_trades": 1
+}

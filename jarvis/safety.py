@@ -1,0 +1,284 @@
+"""Shared safety controls, kill switch, secret redaction, RAM caps, and append-only action log.
+
+Reuses the proven patterns from:
+- ~/jarvis-x/code/guard.js (STOP kill switch + append-only actions.jsonl with origin/actor)
+- ~/reference/mystic-oasis-core/crates/oasis-core/src/lib.rs (PII & key redaction)
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import re
+import resource
+import sys
+from typing import Any
+
+from jarvis.config import get_path, load_config
+
+SCHEMA_VERSION = "jarvis.action.v1"
+
+_SECRET_PATTERNS = (
+    re.compile(r"gsk_[A-Za-z0-9_-]{8,}"),
+    re.compile(r"AIza[A-Za-z0-9_-]{12,}"),
+    re.compile(r"sk-[A-Za-z0-9_-]{12,}"),
+    re.compile(r"ghp_[A-Za-z0-9]{12,}"),
+    re.compile(r"(Bearer\s+)[A-Za-z0-9._-]{8,}", re.IGNORECASE),
+)
+_SENSITIVE_KEY_WORDS = ("password", "secret", "token", "api_key", "apikey", "credential", "groq_api_key")
+
+
+class KillSwitchActiveError(RuntimeError):
+    """Raised when ~/jarvis/STOP exists and blocks execution."""
+
+
+class LowMemoryError(RuntimeError):
+    """Raised when available system RAM drops below the safety threshold for heavy jobs."""
+
+
+def get_stop_file(cfg: dict[str, Any] | None = None) -> Path:
+    """Return the configured kill-switch path (defaults to ~/jarvis/STOP)."""
+    config = cfg or load_config()
+    return get_path(config, "stop_file")
+
+
+def is_stopped(cfg: dict[str, Any] | None = None) -> bool:
+    """Return True if the kill switch file exists."""
+    return get_stop_file(cfg).exists()
+
+
+def assert_not_stopped(cfg: dict[str, Any] | None = None, context: str = "operation") -> None:
+    """Abort immediately if the kill switch file is present."""
+    stop_path = get_stop_file(cfg)
+    if stop_path.exists():
+        raise KillSwitchActiveError(
+            f"Kill switch active ({stop_path}); refusing {context}."
+        )
+
+
+def redact_text(text: str) -> str:
+    """Scrub API keys/tokens and user home directory paths from strings before logging or cloud sends."""
+    cleaned = str(text)
+    for pattern in _SECRET_PATTERNS:
+        if pattern.groups:
+            cleaned = pattern.sub(r"\1[REDACTED]", cleaned)
+        else:
+            cleaned = pattern.sub("[REDACTED]", cleaned)
+    try:
+        home_str = str(Path.home())
+        if home_str and home_str in cleaned:
+            cleaned = cleaned.replace(home_str, "<home>")
+    except Exception:
+        pass
+    return cleaned
+
+
+def sanitize_record(value: Any) -> Any:
+    """Recursively sanitize dicts/lists/strings so secrets never land in logs."""
+    if isinstance(value, dict):
+        sanitized: dict[str, Any] = {}
+        for k, v in value.items():
+            key_lower = str(k).lower()
+            if any(word in key_lower for word in _SENSITIVE_KEY_WORDS):
+                sanitized[k] = "[REDACTED]"
+            else:
+                sanitized[k] = sanitize_record(v)
+        return sanitized
+    if isinstance(value, list):
+        return [sanitize_record(item) for item in value]
+    if isinstance(value, str):
+        return redact_text(value)
+    return value
+
+
+def _detect_origin_and_actor() -> tuple[str, str]:
+    argv0 = sys.argv[0] if sys.argv else ""
+    base = Path(argv0).name if argv0 else "unknown"
+    is_test = (
+        base.startswith("test")
+        or "unittest" in sys.modules
+        or "pytest" in sys.modules
+        or bool(os.environ.get("PYTEST_CURRENT_TEST"))
+    )
+    origin = "test" if is_test else "app"
+    actor = Path(base).stem or "jarvis"
+    return origin, actor
+
+
+def append_action(
+    *,
+    action: str,
+    risk_level: str,
+    status: str,
+    detail: Any = None,
+    duration_ms: float | None = None,
+    cfg: dict[str, Any] | None = None,
+) -> Path:
+    """Append one sanitized audit record to logs/actions.jsonl."""
+    config = cfg or load_config()
+    logs_dir = get_path(config, "logs_dir")
+    logs_dir.mkdir(parents=True, exist_ok=True)
+    actions_path = logs_dir / "actions.jsonl"
+    origin, actor = _detect_origin_and_actor()
+
+    row: dict[str, Any] = {
+        "timestamp": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "schema": SCHEMA_VERSION,
+        "pid": os.getpid(),
+        "origin": origin,
+        "actor": actor,
+        "action": str(action),
+        "risk_level": str(risk_level),
+        "status": str(status),
+        "detail": sanitize_record(detail if detail is not None else {}),
+    }
+    if duration_ms is not None:
+        row["duration_ms"] = round(float(duration_ms), 2)
+
+    with actions_path.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(row, sort_keys=True) + "\n")
+    return actions_path
+
+
+def read_recent_actions(
+    cfg: dict[str, Any] | None = None,
+    *,
+    limit: int = 10,
+    include_tests: bool = True,
+) -> list[dict[str, Any]]:
+    """Return the most recent action records from logs/actions.jsonl."""
+    config = cfg or load_config()
+    actions_path = get_path(config, "logs_dir") / "actions.jsonl"
+    if not actions_path.is_file():
+        return []
+    rows: list[dict[str, Any]] = []
+    for line in actions_path.read_text(encoding="utf-8", errors="replace").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            item = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(item, dict):
+            continue
+        if not include_tests and item.get("origin") == "test":
+            continue
+        rows.append(item)
+    return rows[-max(1, int(limit)) :]
+
+
+def read_meminfo() -> dict[str, int]:
+    """Read MemTotal, MemFree, and MemAvailable in MB from /proc/meminfo."""
+    values_kb: dict[str, int] = {}
+    meminfo_path = Path("/proc/meminfo")
+    if meminfo_path.is_file():
+        for line in meminfo_path.read_text(encoding="utf-8", errors="replace").splitlines():
+            parts = line.split(":", 1)
+            if len(parts) != 2:
+                continue
+            key = parts[0].strip()
+            num_token = parts[1].strip().split()[0]
+            if num_token.isdigit():
+                values_kb[key] = int(num_token)
+    total_mb = values_kb.get("MemTotal", 0) // 1024
+    free_mb = values_kb.get("MemFree", 0) // 1024
+    avail_mb = values_kb.get("MemAvailable", free_mb * 1024) // 1024
+    return {
+        "total_mb": total_mb,
+        "free_mb": free_mb,
+        "available_mb": avail_mb,
+        "used_mb": max(0, total_mb - avail_mb),
+    }
+
+
+def read_self_rss_mb() -> float:
+    """Read current process VmRSS in MB from /proc/self/status."""
+    status_path = Path("/proc/self/status")
+    if status_path.is_file():
+        for line in status_path.read_text(encoding="utf-8", errors="replace").splitlines():
+            if line.startswith("VmRSS:"):
+                parts = line.split()
+                if len(parts) >= 2 and parts[1].isdigit():
+                    return round(int(parts[1]) / 1024.0, 2)
+    return 0.0
+
+
+def apply_process_memory_cap(
+    max_mb: int | None = None,
+    cfg: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Enforce a soft RLIMIT_DATA heap cap so Jarvis stays bounded on 14 GB / 0-swap hosts."""
+    config = cfg or load_config()
+    cap_mb = int(max_mb or config.get("health", {}).get("process_memory_cap_mb", 1536))
+    if cap_mb <= 0:
+        return {"applied": False, "reason": "disabled"}
+
+    cap_bytes = cap_mb * 1024 * 1024
+    try:
+        d_soft, d_hard = resource.getrlimit(resource.RLIMIT_DATA)
+        target_data = cap_bytes if d_hard == resource.RLIM_INFINITY else min(cap_bytes, d_hard)
+        if d_soft == resource.RLIM_INFINITY or d_soft > target_data:
+            resource.setrlimit(resource.RLIMIT_DATA, (target_data, d_hard))
+        return {
+            "applied": True,
+            "limit": "RLIMIT_DATA",
+            "cap_mb": round(target_data / (1024 * 1024), 1),
+            "current_rss_mb": read_self_rss_mb(),
+        }
+    except (OSError, ValueError) as exc:
+        return {"applied": False, "cap_mb": cap_mb, "error": str(exc)}
+
+
+def check_ram_headroom(
+    cfg: dict[str, Any] | None = None,
+    *,
+    heavy_job: bool = False,
+    meminfo_override: dict[str, int] | None = None,
+) -> dict[str, Any]:
+    """Check whether current MemAvailable satisfies configured safety thresholds."""
+    config = cfg or load_config()
+    health_cfg = config.get("health", {})
+    mem = meminfo_override if meminfo_override is not None else read_meminfo()
+    avail_mb = int(mem.get("available_mb", 0))
+    threshold_mb = int(
+        health_cfg.get("heavy_job_min_available_ram_mb", 900)
+        if heavy_job
+        else health_cfg.get("min_free_ram_mb", 700)
+    )
+    cap_mb = int(health_cfg.get("process_memory_cap_mb", 1536))
+    self_rss = read_self_rss_mb()
+    rss_ok = cap_mb <= 0 or self_rss <= cap_mb
+    ok = (avail_mb >= threshold_mb) and rss_ok
+    return {
+        "ok": ok,
+        "heavy_job": heavy_job,
+        "available_mb": avail_mb,
+        "threshold_mb": threshold_mb,
+        "self_rss_mb": self_rss,
+        "process_cap_mb": cap_mb,
+        "rss_ok": rss_ok,
+        "meminfo": mem,
+    }
+
+
+def require_ram_headroom(
+    cfg: dict[str, Any] | None = None,
+    *,
+    job_name: str = "heavy_job",
+    meminfo_override: dict[str, int] | None = None,
+) -> dict[str, Any]:
+    """Raise LowMemoryError if available RAM is below floor or process RSS exceeds cap."""
+    res = check_ram_headroom(cfg, heavy_job=True, meminfo_override=meminfo_override)
+    if not res["rss_ok"]:
+        raise LowMemoryError(
+            f"Jarvis RSS ({res['self_rss_mb']} MB) exceeded cap ({res['process_cap_mb']} MB); skipping '{job_name}'."
+        )
+    if not res["ok"]:
+        raise LowMemoryError(
+            f"Available RAM ({res['available_mb']} MB) is below safe threshold "
+            f"({res['threshold_mb']} MB); skipping '{job_name}'."
+        )
+    return res

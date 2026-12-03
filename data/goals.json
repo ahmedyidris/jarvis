@@ -1,0 +1,34 @@
+[
+  {
+    "id": "goal_bilingual_ai",
+    "title": "Bilingual AI Training & Arabic Micro-Gigs (Day-1 Cash Flow)",
+    "channel": "Outlier AI / Mindrift / Khamsat / Mostaql",
+    "priority": 1,
+    "status": "active",
+    "target_note": "$7.50-$15/hr async tasks + Cenoa/Elevate Pay/Grey USD ACH payout rail."
+  },
+  {
+    "id": "goal_short_form_clips",
+    "title": "Short-Form Vertical Highlights -> Whop Content Rewards & Shorts",
+    "channel": "Whop Content Rewards / YouTube Shorts / TikTok",
+    "priority": 2,
+    "status": "active",
+    "target_note": "Turn inbox MP4s into 720x1280 highlight clips and queue approved publish packs."
+  },
+  {
+    "id": "goal_b2b_retainers",
+    "title": "Outbound B2B Lead-Gen & Automation Retainers",
+    "channel": "Direct Outreach / Upwork / Mostaql",
+    "priority": 3,
+    "status": "active",
+    "target_note": "Draft clean outreach sequences and workflow scopes ($400-$750/mo); queue sends for approval."
+  },
+  {
+    "id": "goal_oasis_engineer",
+    "title": "Oasis Engineer PC Diagnostic Service ($39/$59/$89)",
+    "channel": "Direct Diagnostic + Fix Upsell",
+    "priority": 4,
+    "status": "active",
+    "target_note": "Prepare free diagnostic offer notes and 3 discovery call scripts."
+  }
+]

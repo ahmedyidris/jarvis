@@ -1,0 +1,27 @@
+{
+  "last_run_date": "2026-12-03",
+  "last_plan_file": "/home/ahmedyidris/jarvis/data/daily_income_plan_20261203.json",
+  "last_source": "offline_fallback",
+  "last_proposals": [
+    {
+      "title": "Complete 1 async bilingual AI/micro-gig block (Bilingual AI Training & Arabic Micro-Gigs (Day-1 Cash Flow))",
+      "channel": "Outlier AI / Mindrift / Khamsat",
+      "prep_file": "/home/ahmedyidris/jarvis/data/drafts/20261203_daily-ai-training-checklist.md"
+    },
+    {
+      "title": "Package highlight clip 'pending-inbox-highlight.mp4' for Whop Content Rewards / Shorts",
+      "channel": "Whop Content Rewards / YouTube Shorts",
+      "prep_file": "/home/ahmedyidris/jarvis/data/drafts/20261203_daily-clip-publishing-pack.md"
+    },
+    {
+      "title": "Draft 5 short B2B lead-gen / automation retainer pitches",
+      "channel": "Outbound B2B Retainers ($400-$750/mo)",
+      "prep_file": "/home/ahmedyidris/jarvis/data/drafts/20261203_daily-b2b-outreach-drafts.md"
+    }
+  ],
+  "queued_proposal_ids": [
+    "2026-12-03_income_1_outlier_prep",
+    "2026-12-03_income_2_clip_bounty",
+    "2026-12-03_income_3_b2b_outreach"
+  ]
+}

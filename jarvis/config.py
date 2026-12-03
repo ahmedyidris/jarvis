@@ -1,0 +1,104 @@
+"""Centralized configuration and logging helpers for Jarvis."""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+from pathlib import Path
+from typing import Any
+
+PACKAGE_DIR = Path(__file__).resolve().parent
+DEFAULT_HOME = PACKAGE_DIR.parent
+DEFAULT_CONFIG_PATH = DEFAULT_HOME / "config.json"
+
+
+def _expand(path_str: str, base_dir: Path) -> Path:
+    expanded = Path(os.path.expanduser(path_str))
+    if expanded.is_absolute():
+        return expanded
+    return (base_dir / expanded).resolve()
+
+
+def load_config(config_path: str | Path | None = None) -> dict[str, Any]:
+    """Load config.json and resolve configured directory paths."""
+    cfg_file = Path(config_path).expanduser().resolve() if config_path else DEFAULT_CONFIG_PATH
+    with cfg_file.open("r", encoding="utf-8") as fh:
+        cfg: dict[str, Any] = json.load(fh)
+
+    paths = cfg.setdefault("paths", {})
+    jarvis_home = Path(os.path.expanduser(paths.get("jarvis_home", str(cfg_file.parent)))).resolve()
+    paths["jarvis_home"] = str(jarvis_home)
+
+    resolved_paths = {
+        "jarvis_home": jarvis_home,
+        "clips_inbox": _expand(paths.get("clips_inbox", "~/jarvis-clips/inbox"), jarvis_home),
+        "clips_drafts": _expand(paths.get("clips_drafts", "~/jarvis-clips/drafts"), jarvis_home),
+        "logs_dir": _expand(paths.get("logs_dir", "logs"), jarvis_home),
+        "data_dir": _expand(paths.get("data_dir", "data"), jarvis_home),
+        "approvals_pending_dir": _expand(paths.get("approvals_pending_dir", "approvals/pending"), jarvis_home),
+        "approvals_approved_dir": _expand(paths.get("approvals_approved_dir", "approvals/approved"), jarvis_home),
+        "memory_dir": _expand(paths.get("memory_dir", "data/memory"), jarvis_home),
+        "stop_file": _expand(paths.get("stop_file", "STOP"), jarvis_home),
+        "env_file": _expand(paths.get("env_file", "~/.config/jarvis/.env"), jarvis_home),
+    }
+    cfg["_resolved_paths"] = resolved_paths
+    cfg["_config_path"] = cfg_file
+    return cfg
+
+
+def get_path(cfg: dict[str, Any], key: str) -> Path:
+    """Return a resolved Path for a configured path key."""
+    resolved = cfg.get("_resolved_paths")
+    if isinstance(resolved, dict) and key in resolved:
+        return resolved[key]
+    jarvis_home = Path(os.path.expanduser(cfg.get("paths", {}).get("jarvis_home", str(DEFAULT_HOME)))).resolve()
+    defaults = {
+        "clips_inbox": "~/jarvis-clips/inbox",
+        "clips_drafts": "~/jarvis-clips/drafts",
+        "logs_dir": "logs",
+        "data_dir": "data",
+        "approvals_pending_dir": "approvals/pending",
+        "approvals_approved_dir": "approvals/approved",
+        "memory_dir": "data/memory",
+        "stop_file": "STOP",
+        "env_file": "~/.config/jarvis/.env",
+    }
+    raw = cfg.get("paths", {}).get(key, defaults.get(key))
+    if raw is None:
+        raise KeyError(key)
+    return _expand(raw, jarvis_home)
+
+
+def ensure_runtime_dirs(cfg: dict[str, Any], *, include_clips: bool = False) -> None:
+    """Create non-secret runtime directories under Jarvis home if missing."""
+    keys = [
+        "logs_dir",
+        "data_dir",
+        "approvals_pending_dir",
+        "approvals_approved_dir",
+        "memory_dir",
+    ]
+    if include_clips:
+        keys.extend(["clips_inbox", "clips_drafts"])
+    for key in keys:
+        get_path(cfg, key).mkdir(parents=True, exist_ok=True)
+
+
+def setup_logger(name: str, log_file: Path, level: int = logging.INFO) -> logging.Logger:
+    """Configure a file + console logger without duplicating handlers."""
+    log_file.parent.mkdir(parents=True, exist_ok=True)
+    logger = logging.getLogger(name)
+    logger.setLevel(level)
+    logger.propagate = False
+
+    if not logger.handlers:
+        fmt = logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s")
+        fh = logging.FileHandler(log_file, encoding="utf-8")
+        fh.setFormatter(fmt)
+        logger.addHandler(fh)
+
+        sh = logging.StreamHandler()
+        sh.setFormatter(fmt)
+        logger.addHandler(sh)
+    return logger

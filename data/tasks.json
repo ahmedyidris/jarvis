@@ -1,0 +1,230 @@
+[
+  {
+    "id": "task_20261203_024106_73b93a",
+    "goal": "Check system health and list approvals",
+    "priority": 5,
+    "status": "done",
+    "metadata": {},
+    "created_at": "2026-12-03T02:41:06+00:00",
+    "updated_at": "2026-12-03T02:41:06+00:00",
+    "plan": {
+      "source": "offline_fallback",
+      "model": null,
+      "summary": "Offline rule plan for: Check system health and list approvals",
+      "steps": [
+        {
+          "tool": "get_system_health",
+          "args": {},
+          "why": "Inspect current RAM, disk, and service status."
+        },
+        {
+          "tool": "list_approvals",
+          "args": {},
+          "why": "Review pending human approval requests."
+        }
+      ]
+    },
+    "results": [
+      {
+        "tool": "get_system_health",
+        "risk_level": "read_only",
+        "status": "ok",
+        "ok": true,
+        "output": {
+          "timestamp": "2026-12-03T02:41:06+00:00",
+          "kill_switch": {
+            "halted": false,
+            "stop_file": "/home/ahmedyidris/jarvis/STOP"
+          },
+          "brain": {
+            "mode": "offline",
+            "key_configured": false,
+            "primary_model": "openai/gpt-oss-120b",
+            "fallback_model": "llama-3.3-70b-versatile",
+            "env_file": "/home/ahmedyidris/.config/jarvis/.env"
+          },
+          "ram": {
+            "total_mb": 14458,
+            "free_mb": 773,
+            "available_mb": 3933,
+            "used_mb": 10525,
+            "min_free_ram_mb": 700,
+            "heavy_job_min_available_ram_mb": 900,
+            "heavy_jobs_allowed": true,
+            "self_rss_mb": 25.18,
+            "process_cap_mb": 1536
+          },
+          "disk": {
+            "path": "/home/ahmedyidris/jarvis",
+            "total_gb": 71.8,
+            "used_gb": 61.0,
+            "free_gb": 9.72,
+            "free_mb": 9954,
+            "percent_used": 85.0,
+            "status": "warn"
+          },
+          "services": {
+            "jarvis_daemons": {
+              "watcher": {
+                "running": false,
+                "pid": null,
+                "rss_mb": 0.0,
+                "pid_file": "/home/ahmedyidris/jarvis/logs/watcher.pid"
+              },
+              "scheduler": {
+                "running": false,
+                "pid": null,
+                "rss_mb": 0.0,
+                "pid_file": "/home/ahmedyidris/jarvis/logs/scheduler.pid"
+              }
+            },
+            "visible_proc_services": []
+          },
+          "last_actions": [
+            {
+              "action": "voice_turn",
+              "actor": "voice",
+              "detail": {
+                "played": false,
+                "source": "offline_memory_fallback",
+                "spoken": false
+              },
+              "origin": "app",
+              "pid": 25,
+              "risk_level": "safe_local",
+              "schema": "jarvis.action.v1",
+              "status": "ok",
+              "timestamp": "2026-12-03T02:35:57+00:00"
+            },
+            {
+              "action": "daily_autonomy",
+              "actor": "autonomy",
+              "detail": {
+                "date": "2026-12-03",
+                "proposals": 3,
+                "queued_approvals": 3,
+                "source": "offline_fallback"
+              },
+              "origin": "app",
+              "pid": 148,
+              "risk_level": "safe_local",
+              "schema": "jarvis.action.v1",
+              "status": "ok",
+              "timestamp": "2026-12-03T02:37:31+00:00"
+            },
+            {
+              "action": "voice_turn",
+              "actor": "voice",
+              "detail": {
+                "played": false,
+                "source": "offline_memory_fallback",
+                "spoken": false
+              },
+              "origin": "app",
+              "pid": 197,
+              "risk_level": "safe_local",
+              "schema": "jarvis.action.v1",
+              "status": "ok",
+              "timestamp": "2026-12-03T02:40:11+00:00"
+            },
+            {
+              "action": "voice_turn",
+              "actor": "voice",
+              "detail": {
+                "played": false,
+                "source": "offline_memory_fallback",
+                "spoken": false
+              },
+              "origin": "app",
+              "pid": 148,
+              "risk_level": "safe_local",
+              "schema": "jarvis.action.v1",
+              "status": "ok",
+              "timestamp": "2026-12-03T02:41:05+00:00"
+            },
+            {
+              "action": "task_enqueue",
+              "actor": "core",
+              "detail": {
+                "goal": "Check system health and list approvals",
+                "task_id": "task_20261203_024106_73b93a"
+              },
+              "origin": "app",
+              "pid": 156,
+              "risk_level": "safe_local",
+              "schema": "jarvis.action.v1",
+              "status": "queued",
+              "timestamp": "2026-12-03T02:41:06+00:00"
+            },
+            {
+              "action": "plan_goal",
+              "actor": "core",
+              "detail": {
+                "error": "Running in offline mode: GROQ_API_KEY not configured.",
+                "goal": "Check system health and list approvals",
+                "step_count": 2
+              },
+              "origin": "app",
+              "pid": 156,
+              "risk_level": "read_only",
+              "schema": "jarvis.action.v1",
+              "status": "offline_fallback",
+              "timestamp": "2026-12-03T02:41:06+00:00"
+            }
+          ],
+          "approvals": {
+            "pending_count": 3,
+            "approved_count": 0,
+            "pending": [
+              {
+                "file": "20261203T023731Z_post_public_b01b78.json",
+                "action_type": "post_public",
+                "description": "Submit vertical clip 'pending-inbox-highlight.mp4' to Whop Content Rewards / YouTube Shorts"
+              },
+              {
+                "file": "20261203T023731Z_send_message_7be521.json",
+                "action_type": "send_message",
+                "description": "Send approved batch of B2B outreach drafts prepared on 2026-12-03"
+              },
+              {
+                "file": "20261203T023731Z_use_login_e5cb4d.json",
+                "action_type": "use_login",
+                "description": "Review & sign into Outlier / Mindrift / Khamsat portal to submit today's work (manual login only)."
+              }
+            ]
+          },
+          "warnings": [
+            "DISK WARN: 9.72 GB free (85.0% used)."
+          ]
+        }
+      },
+      {
+        "tool": "list_approvals",
+        "risk_level": "read_only",
+        "status": "ok",
+        "ok": true,
+        "output": {
+          "pending_count": 3,
+          "approved_count": 0,
+          "pending": [
+            {
+              "file": "20261203T023731Z_post_public_b01b78.json",
+              "action_type": "post_public",
+              "description": "Submit vertical clip 'pending-inbox-highlight.mp4' to Whop Content Rewards / YouTube Shorts"
+            },
+            {
+              "file": "20261203T023731Z_send_message_7be521.json",
+              "action_type": "send_message",
+              "description": "Send approved batch of B2B outreach drafts prepared on 2026-12-03"
+            },
+            {
+              "file": "20261203T023731Z_use_login_e5cb4d.json",
+              "action_type": "use_login",
+              "description": "Review & sign into Outlier / Mindrift / Khamsat portal to submit today's work (manual login only)."
+            }
+          ]
+        }
+      }
+    ]
+  }
+]

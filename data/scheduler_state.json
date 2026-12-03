@@ -1,0 +1,18 @@
+{
+  "daily_digest": {
+    "last_duration_seconds": 0.06,
+    "last_returncode": 0,
+    "last_run_epoch": 1796261154.705554,
+    "last_run_iso": "2026-12-03T03:25:54",
+    "last_run_local_date": "2026-12-03",
+    "last_summary": "Wrote daily digest to /home/ahmedyidris/jarvis/logs/digest-20261203.txt"
+  },
+  "nightly_clips_scan": {
+    "last_duration_seconds": 0.07,
+    "last_returncode": 0,
+    "last_run_epoch": 1796261150.667841,
+    "last_run_iso": "2026-12-03T03:25:50",
+    "last_run_local_date": "2026-12-03",
+    "last_summary": "2026-12-03 03:25:50,724 [INFO] jarvis.watcher: Single-pass scan finished: {\"processed\": 0, \"skipped\": 3, \"failed\": 0, \"ignored\": 0}"
+  }
+}
