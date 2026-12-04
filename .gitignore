@@ -1,1 +1,11 @@
 .aider*
+.env
+*.env
+approvals/
+logs/
+__pycache__/
+*.pyc
+*.wav
+*.onnx
+*.bin
+build.log
