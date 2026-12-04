@@ -1,4 +1,5 @@
-Work through these tasks in order, in small diff edits only, never rewriting a whole file, never deleting existing functions. After each task make sure the existing tests still pass.
-TASK 1: In jarvis/voice.py add Kokoro as the preferred text-to-speech engine using the kokoro-onnx package, with Piper kept as automatic fallback if Kokoro fails to load or run. Model file: /home/ahmedyidris/jarvis-x/models/kokoro/kokoro-v1.0.onnx. Voices file: /home/ahmedyidris/jarvis-x/models/kokoro/voices-v1.0.bin. Add a tts section to config.json with these paths, voice af_heart, speed 1.0, engine kokoro. Load the model lazily and cache it. Write the same WAV output location as the Piper path.
-TASK 2: In jarvis/voice.py and talk.sh add a continuous conversation mode, ./talk.sh --loop, that repeats listen, think, speak until I say stop or touch ~/jarvis/STOP. Keep the existing modes working.
-TASK 3: Add one unit test per task in tests/test_jarvis_core.py using mocks, with no network or audio.
+Work in small, safe steps. Never print or store secrets. Never change approvals logic.
+1. In jarvis/voice.py add Kokoro TTS as the preferred voice using kokoro-onnx with model ~/jarvis-x/models/kokoro/kokoro-v1.0.onnx and voices ~/jarvis-x/models/kokoro/voices-v1.0.bin, falling back to Piper amy, then to text if both fail.
+2. Add talk.sh with a --loop mode: listen or read a line, answer through the Groq brain, speak the reply, repeat until I say stop.
+3. Add tests for the new voice fallback order and the loop, and keep all existing tests passing.
+4. Update README.md and DECISIONS.md with what changed.

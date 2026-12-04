@@ -1,8 +1,0 @@
-2026-12-03 03:18:26,174 [INFO] jarvis.brain: Running in offline mode: GROQ_API_KEY not configured.
-2026-12-03 03:18:58,583 [INFO] jarvis.brain: Running in offline mode: GROQ_API_KEY not configured.
-2026-12-03 04:35:57,659 [INFO] jarvis.brain: Running in offline mode: GROQ_API_KEY not configured.
-2026-12-03 04:40:11,493 [INFO] jarvis.brain: Running in offline mode: GROQ_API_KEY not configured.
-2026-12-03 04:41:05,964 [INFO] jarvis.brain: Running in offline mode: GROQ_API_KEY not configured.
-2026-12-03 04:44:52,627 [INFO] jarvis.brain: Brain response succeeded using model=openai/gpt-oss-120b
-2026-12-03 04:47:54,052 [INFO] jarvis.brain: Brain response succeeded using model=openai/gpt-oss-120b
-2026-12-03 05:06:59,583 [INFO] jarvis.brain: Brain response succeeded using model=openai/gpt-oss-120b
