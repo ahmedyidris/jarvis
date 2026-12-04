@@ -1,18 +1,19 @@
 """Voice-first STT/TTS + Push-to-Talk CLI for Jarvis.
 
-Reuses the verified Chromebook fixes from ~/jarvis-x/code/{tts_engine,stt_engine}.py:
+Reuses the verified Chromebook fixes from ~/jarvis-x/code/{kokoro.js,tts_engine.py,stt_engine.py}:
 - Local STT via faster-whisper ('tiny' default, 'base' fallback, int8 CPU, local_files_only first).
-- Local TTS via piper-tts resolved from sys.executable sibling or ~/venv-ai/bin/piper
-  (explicitly skipping /usr/bin/piper, which is a Debian GTK mouse tool), passing explicit
-  --model / --config paths in ~/.local/share/piper-tts/voices/.
-- Clean text-first fallback (--text, --chat) and WAV mode (--audio) when mic/audio playback
-  is unavailable inside restricted containers.
+- Local TTS prefers Kokoro ONNX (kokoro-onnx + soundfile, cached lazily) using
+  ~/jarvis-x/models/kokoro/{kokoro-v1.0.onnx,voices-v1.0.bin}, falling back cleanly to
+  piper-tts ('en_US-amy-medium', skipping Debian's /usr/bin/piper GTK app), then plain text.
+- Clean text-first fallback (--text, --chat, --loop) and WAV mode (--audio) when mic/audio
+  playback is unavailable inside restricted containers.
 """
 
 from __future__ import annotations
 
 import argparse
 from datetime import datetime, timezone
+import inspect
 import io
 import json
 import os
@@ -36,6 +37,10 @@ from jarvis.safety import (
     redact_text,
     require_ram_headroom,
 )
+
+DEFAULT_KOKORO_MODEL = "~/jarvis-x/models/kokoro/kokoro-v1.0.onnx"
+DEFAULT_KOKORO_VOICES = "~/jarvis-x/models/kokoro/voices-v1.0.bin"
+_KOKORO_CACHE: dict[tuple[str, str, int], Any] = {}
 
 _ARABIC_RE = re.compile(r"[\u0600-\u06FF]")
 _ACTION_HINTS = (
@@ -103,15 +108,36 @@ def resolve_piper_voice(
     return None
 
 
+def resolve_kokoro_paths(cfg: dict[str, Any] | None = None) -> tuple[Path, Path] | None:
+    """Return (model_path, voices_path) if Kokoro ONNX model and voices files exist."""
+    config = cfg or load_config()
+    voice_cfg = config.get("voice", {})
+    model_path = Path(os.path.expanduser(str(voice_cfg.get("kokoro_model", DEFAULT_KOKORO_MODEL))))
+    voices_path = Path(os.path.expanduser(str(voice_cfg.get("kokoro_voices", DEFAULT_KOKORO_VOICES))))
+    if model_path.is_file() and voices_path.is_file():
+        return model_path, voices_path
+    return None
+
+
+def _get_kokoro_engine(kokoro_cls: Any, model_path: Path, voices_path: Path) -> Any:
+    """Lazily instantiate and cache Kokoro ONNX by file paths and class identity."""
+    key = (str(model_path), str(voices_path), id(kokoro_cls))
+    instance = _KOKORO_CACHE.get(key)
+    if instance is None:
+        instance = kokoro_cls(str(model_path), str(voices_path))
+        _KOKORO_CACHE[key] = instance
+    return instance
+
+
 def probe_voice_capabilities(cfg: dict[str, Any] | None = None) -> dict[str, Any]:
     """Report non-destructively what mic, STT, TTS, and playback capabilities exist."""
     config = cfg or load_config()
     voice_cfg = config.get("voice", {})
+    kokoro_paths = resolve_kokoro_paths(config)
     piper_bin = resolve_piper_binary()
     piper_voice = resolve_piper_voice("hello", config)
     recorder = next((b for b in ("arecord", "pw-record", "parec") if shutil.which(b)), None)
     player = next((b for b in ("aplay", "pw-play", "paplay", "ffplay") if shutil.which(b)), None)
-    espeak_bin = shutil.which("espeak-ng") or shutil.which("espeak")
     try:
         import faster_whisper  # noqa: F401
 
@@ -119,12 +145,22 @@ def probe_voice_capabilities(cfg: dict[str, Any] | None = None) -> dict[str, Any
     except ImportError:
         stt_available = False
 
+    try:
+        import kokoro_onnx  # noqa: F401
+        import soundfile  # noqa: F401
+
+        kokoro_pkg = True
+    except ImportError:
+        kokoro_pkg = False
+
     return {
         "stt_package_installed": stt_available,
         "stt_model": voice_cfg.get("stt_model", "tiny"),
+        "preferred_tts": voice_cfg.get("tts_engine", "kokoro"),
+        "kokoro_packages_installed": kokoro_pkg,
+        "kokoro_model_ready": str(kokoro_paths[0]) if kokoro_paths else None,
         "piper_binary": piper_bin,
         "piper_voice_ready": str(piper_voice[0]) if piper_voice else None,
-        "espeak_fallback": espeak_bin,
         "recorder_binary": recorder,
         "player_binary": player,
         "snd_devices_present": Path("/dev/snd").is_dir(),
@@ -194,6 +230,88 @@ def transcribe_audio(
     }
 
 
+def synthesize_with_kokoro(
+    text: str,
+    out_wav_path: Path,
+    cfg: dict[str, Any] | None = None,
+    *,
+    voice_override: str | None = None,
+    lang_override: str | None = None,
+) -> dict[str, Any]:
+    """Synthesize spoken audio using kokoro-onnx and soundfile."""
+    config = cfg or load_config()
+    voice_cfg = config.get("voice", {})
+    paths = resolve_kokoro_paths(config)
+    if not paths:
+        return {"ok": False, "engine": "kokoro", "wav_path": None, "reason": "Kokoro model/voices files missing"}
+
+    try:
+        from kokoro_onnx import Kokoro
+        import soundfile as sf
+    except ImportError as exc:
+        return {"ok": False, "engine": "kokoro", "wav_path": None, "reason": f"Kokoro dependencies missing: {exc}"}
+
+    model_path, voices_path = paths
+    k_voice = str(voice_override or voice_cfg.get("kokoro_voice", "af_heart"))
+    k_lang = str(lang_override or voice_cfg.get("kokoro_lang", "en-us"))
+    k_speed = float(voice_cfg.get("kokoro_speed", 1.0))
+
+    try:
+        kokoro = _get_kokoro_engine(Kokoro, model_path, voices_path)
+        create_kwargs: dict[str, Any] = {"voice": k_voice, "lang": k_lang}
+        try:
+            sig = inspect.signature(kokoro.create)
+            if "speed" in sig.parameters:
+                create_kwargs["speed"] = k_speed
+            # Avoid librosa.effects.trim when pandas/numpy ABI conflicts in venv-ai.
+            if "trim" in sig.parameters:
+                create_kwargs["trim"] = False
+        except (TypeError, ValueError):
+            pass
+
+        samples, sample_rate = kokoro.create(text, **create_kwargs)
+        sf.write(str(out_wav_path), samples, int(sample_rate))
+        if out_wav_path.is_file() and out_wav_path.stat().st_size > 44:
+            return {"ok": True, "engine": "kokoro", "voice": k_voice, "wav_path": str(out_wav_path)}
+        return {"ok": False, "engine": "kokoro", "wav_path": None, "reason": "Kokoro produced empty WAV"}
+    except Exception as exc:
+        return {"ok": False, "engine": "kokoro", "wav_path": None, "reason": str(exc)}
+
+
+def synthesize_with_piper(
+    text: str,
+    out_wav_path: Path,
+    cfg: dict[str, Any],
+    *,
+    voice_override: str | None = None,
+    language: str | None = None,
+    subprocess_run: Callable[..., Any] = subprocess.run,
+) -> dict[str, Any]:
+    """Synthesize spoken audio via local Piper ONNX CLI using explicit --model/--config paths."""
+    piper_bin = resolve_piper_binary()
+    voice_pair = resolve_piper_voice(text, cfg, voice_override=voice_override, language=language)
+    if not piper_bin or not voice_pair:
+        return {"ok": False, "engine": "piper", "wav_path": None, "reason": "Piper binary or voice pack unavailable"}
+
+    onnx_path, cfg_path = voice_pair
+    cmd = [
+        piper_bin,
+        "--model",
+        str(onnx_path),
+        "--config",
+        str(cfg_path),
+        "--output-file",
+        str(out_wav_path),
+    ]
+    try:
+        proc = subprocess_run(cmd, input=text.encode("utf-8"), capture_output=True, check=False, timeout=45)
+        if proc.returncode == 0 and out_wav_path.is_file() and out_wav_path.stat().st_size > 44:
+            return {"ok": True, "engine": "piper", "voice": onnx_path.stem, "wav_path": str(out_wav_path)}
+        return {"ok": False, "engine": "piper", "wav_path": None, "reason": "Piper exited without valid WAV"}
+    except (subprocess.SubprocessError, OSError) as exc:
+        return {"ok": False, "engine": "piper", "wav_path": None, "reason": str(exc)}
+
+
 def synthesize_speech(
     text: str,
     out_wav_path: Path,
@@ -203,7 +321,7 @@ def synthesize_speech(
     language: str | None = None,
     subprocess_run: Callable[..., Any] = subprocess.run,
 ) -> dict[str, Any]:
-    """Synthesize spoken audio via Piper ONNX (or espeak-ng fallback if Piper is unavailable)."""
+    """Synthesize speech: prefer Kokoro ONNX, fall back to Piper amy, then plain text."""
     config = cfg or load_config()
     assert_not_stopped(config, "voice synthesis")
     out_wav_path.parent.mkdir(parents=True, exist_ok=True)
@@ -211,45 +329,42 @@ def synthesize_speech(
     if not clean_text:
         return {"ok": False, "engine": "none", "wav_path": None, "reason": "empty text"}
 
-    piper_bin = resolve_piper_binary()
-    voice_pair = resolve_piper_voice(clean_text, config, voice_override=voice_override, language=language)
-    if piper_bin and voice_pair:
-        onnx_path, cfg_path = voice_pair
-        cmd = [
-            piper_bin,
-            "--model",
-            str(onnx_path),
-            "--config",
-            str(cfg_path),
-            "--output-file",
-            str(out_wav_path),
-        ]
-        try:
-            proc = subprocess_run(cmd, input=clean_text.encode("utf-8"), capture_output=True, check=False, timeout=45)
-            if proc.returncode == 0 and out_wav_path.is_file() and out_wav_path.stat().st_size > 44:
-                return {"ok": True, "engine": "piper", "voice": onnx_path.stem, "wav_path": str(out_wav_path)}
-        except (subprocess.SubprocessError, OSError):
-            pass
+    voice_cfg = config.get("voice", {})
+    is_ar = language == "ar" or (language is None and contains_arabic(clean_text))
+    kokoro_reason = ""
+    if (not is_ar) and voice_cfg.get("tts_engine", "kokoro") != "piper":
+        kokoro_res = synthesize_with_kokoro(
+            clean_text,
+            out_wav_path,
+            config,
+            voice_override=voice_override if voice_override and "_" in voice_override and not voice_override.startswith("en_") else None,
+        )
+        if kokoro_res.get("ok"):
+            return kokoro_res
+        kokoro_reason = str(kokoro_res.get("reason", "Kokoro failed"))
 
-    espeak_bin = shutil.which("espeak-ng") or shutil.which("espeak")
-    if espeak_bin:
-        try:
-            proc = subprocess_run(
-                [espeak_bin, "-w", str(out_wav_path), clean_text],
-                capture_output=True,
-                check=False,
-                timeout=30,
-            )
-            if proc.returncode == 0 and out_wav_path.is_file() and out_wav_path.stat().st_size > 44:
-                return {"ok": True, "engine": Path(espeak_bin).name, "voice": "default", "wav_path": str(out_wav_path)}
-        except (subprocess.SubprocessError, OSError):
-            pass
+    piper_res = synthesize_with_piper(
+        clean_text,
+        out_wav_path,
+        config,
+        voice_override=voice_override,
+        language=language,
+        subprocess_run=subprocess_run,
+    )
+    if piper_res.get("ok"):
+        return piper_res
 
+    logger = setup_logger("jarvis.voice", get_path(config, "logs_dir") / "voice.log")
+    logger.warning(
+        "TTS unavailable (kokoro=%s, piper=%s); falling back to plain text.",
+        kokoro_reason or "skipped",
+        piper_res.get("reason", "unavailable"),
+    )
     return {
         "ok": False,
         "engine": "text_only",
         "wav_path": None,
-        "reason": "Piper binary/voice pack unavailable in this Python environment (text answer still shown).",
+        "reason": "Kokoro and Piper unavailable; falling back to plain text.",
     }
 
 
@@ -401,7 +516,7 @@ def answer_query(
     play_res: dict[str, Any] = {"played": False}
     if speak:
         audio_dir = get_path(config, "data_dir") / "audio"
-        stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S_%f")
         out_wav = audio_dir / f"reply_{stamp}.wav"
         tts_res = synthesize_speech(
             reply_text,
@@ -431,11 +546,57 @@ def answer_query(
     }
 
 
+def run_voice_loop(
+    cfg: dict[str, Any] | None = None,
+    *,
+    speak: bool = True,
+    play: bool = True,
+    language: str | None = None,
+    brain: GroqBrain | None = None,
+    input_fn: Callable[[str], str] | None = None,
+    output_fn: Callable[[str], Any] | None = None,
+    subprocess_run: Callable[..., Any] = subprocess.run,
+    stop_words: tuple[str, ...] = ("stop", "exit", "quit", "bye"),
+) -> list[dict[str, Any]]:
+    """Read lines in a loop, answer via GroqBrain, and speak replies until 'stop'."""
+    config = cfg or load_config()
+    ensure_runtime_dirs(config)
+    read_line = input_fn or input
+    write_line = output_fn or print
+    client = brain or GroqBrain(config)
+    turns: list[dict[str, Any]] = []
+    write_line("Jarvis voice loop ready. Type 'stop' to quit.")
+    while True:
+        assert_not_stopped(config, "voice loop turn")
+        try:
+            raw_line = read_line("YOU> ")
+        except (EOFError, KeyboardInterrupt):
+            break
+        prompt = raw_line.strip()
+        if not prompt:
+            continue
+        if prompt.lower() in stop_words:
+            break
+        res = answer_query(
+            prompt,
+            config,
+            speak=speak,
+            play=play,
+            language=language,
+            brain=client,
+            subprocess_run=subprocess_run,
+        )
+        turns.append(res)
+        write_line(f"JARVIS ({res['source']}): {res['reply']}")
+    return turns
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Jarvis Voice-First & Text Assistant CLI")
-    parser.add_argument("--probe", action="store_true", help="Inspect STT, Piper TTS, mic, and audio playback support")
+    parser.add_argument("--probe", action="store_true", help="Inspect STT, Kokoro/Piper TTS, mic, and playback support")
     parser.add_argument("--text", type=str, help="Ask Jarvis once via text (optionally speaks reply aloud)")
-    parser.add_argument("--chat", action="store_true", help="Interactive text loop with spoken replies")
+    parser.add_argument("--loop", action="store_true", help="Read lines in a loop, answer via Groq, speak reply until 'stop'")
+    parser.add_argument("--chat", action="store_true", help="Alias for interactive --loop mode")
     parser.add_argument("--audio", type=Path, help="Transcribe a WAV file and answer via voice/text")
     parser.add_argument("--ptt", action="store_true", help="Push-to-talk microphone mode (falls back cleanly to text)")
     parser.add_argument("--seconds", type=int, default=0, help="Fixed recording length in seconds for --ptt (0=Enter to stop)")
@@ -487,18 +648,8 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"Microphone unavailable ({rec.get('error')}). Falling back to text mode.")
             args.chat = True
 
-        if args.chat or (not args.text and not args.audio):
-            print("Jarvis text/voice loop ready. Type 'exit' or Ctrl+C to quit.")
-            while True:
-                assert_not_stopped(cfg, "voice chat turn")
-                try:
-                    prompt = input("YOU> ").strip()
-                except EOFError:
-                    break
-                if not prompt or prompt.lower() in {"exit", "quit", "bye"}:
-                    break
-                res = answer_query(prompt, cfg, speak=speak, play=play, language=args.lang)
-                print(f"JARVIS> {res['reply']}")
+        if args.loop or args.chat or (not args.text and not args.audio):
+            run_voice_loop(cfg, speak=speak, play=play, language=args.lang)
             return 0
 
     except (KillSwitchActiveError, LowMemoryError) as exc:

@@ -26,7 +26,15 @@ from jarvis.safety import (
     read_recent_actions,
 )
 from jarvis.scheduler import execute_job, run_due_jobs
-from jarvis.voice import answer_query, probe_voice_capabilities, resolve_piper_binary, synthesize_speech, transcribe_audio
+from jarvis.voice import (
+    answer_query,
+    main as voice_main,
+    probe_voice_capabilities,
+    resolve_piper_binary,
+    run_voice_loop,
+    synthesize_speech,
+    transcribe_audio,
+)
 from jarvis.watch_clips import scan_inbox_once
 
 
@@ -200,6 +208,7 @@ class JarvisCorePhaseTests(unittest.TestCase):
         (voices_dir / "ar_JO-kareem-medium.onnx").write_bytes(b"fake-ar-onnx")
         (voices_dir / "ar_JO-kareem-medium.onnx.json").write_text("{}", encoding="utf-8")
         self.cfg["voice"]["piper_voices_dir"] = str(voices_dir)
+        self.cfg["voice"]["kokoro_model"] = str(self.tmp / "missing_kokoro.onnx")
 
         fake_piper = self.tmp / "fake_piper"
         fake_piper.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
@@ -343,6 +352,140 @@ class JarvisCorePhaseTests(unittest.TestCase):
             ram_override=low_ram,
         )
         self.assertEqual(rc, 3)
+
+    def test_voice_fallback_order_kokoro_piper_then_text(self) -> None:
+        kokoro_model = self.tmp / "kokoro-v1.0.onnx"
+        kokoro_voices = self.tmp / "voices-v1.0.bin"
+        kokoro_model.write_bytes(b"fake-kokoro-onnx")
+        kokoro_voices.write_bytes(b"fake-kokoro-voices")
+        self.cfg["voice"]["tts_engine"] = "kokoro"
+        self.cfg["voice"]["kokoro_model"] = str(kokoro_model)
+        self.cfg["voice"]["kokoro_voices"] = str(kokoro_voices)
+        self.cfg["voice"]["kokoro_voice"] = "af_heart"
+
+        voices_dir = self.tmp / "piper_voices"
+        voices_dir.mkdir(parents=True, exist_ok=True)
+        (voices_dir / "en_US-amy-medium.onnx").write_bytes(b"fake-amy")
+        (voices_dir / "en_US-amy-medium.onnx.json").write_text("{}", encoding="utf-8")
+        self.cfg["voice"]["piper_voices_dir"] = str(voices_dir)
+
+        fake_piper = self.tmp / "fake_piper"
+        fake_piper.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+
+        def fake_piper_run(cmd, input=None, capture_output=True, check=False, timeout=45):
+            out_idx = cmd.index("--output-file") + 1
+            Path(cmd[out_idx]).write_bytes(b"RIFF" + b"\x00" * 64)
+            return mock.MagicMock(returncode=0)
+
+        # 1) Preferred: Kokoro succeeds and caches instance cleanly
+        class FakeKokoro:
+            init_calls = 0
+
+            def __init__(self, mpath: str, vpath: str) -> None:
+                FakeKokoro.init_calls += 1
+
+            def create(self, text: str, voice: str = "af_heart", lang: str = "en-us", speed: float = 1.0, trim: bool = False):
+                return [0.1, -0.1] * 32, 24000
+
+        fake_sf = mock.MagicMock()
+
+        def fake_sf_write(path_str: str, samples, sr: int) -> None:
+            Path(path_str).write_bytes(b"RIFF" + b"\x00" * 64)
+
+        fake_sf.write.side_effect = fake_sf_write
+        fake_kokoro_mod = mock.MagicMock(Kokoro=FakeKokoro)
+
+        with mock.patch.dict("sys.modules", {"kokoro_onnx": fake_kokoro_mod, "soundfile": fake_sf}):
+            res1 = synthesize_speech("Kokoro preferred check", self.tmp / "k1.wav", self.cfg)
+            res2 = synthesize_speech("Kokoro second turn", self.tmp / "k2.wav", self.cfg)
+        self.assertTrue(res1["ok"])
+        self.assertEqual(res1["engine"], "kokoro")
+        self.assertEqual(res1["voice"], "af_heart")
+        self.assertTrue(Path(res1["wav_path"]).is_file())
+        self.assertTrue(res2["ok"])
+        self.assertEqual(FakeKokoro.init_calls, 1)
+
+        # 2) Fallback: Kokoro fails -> Piper amy takes over cleanly
+        class FailingKokoro:
+            def __init__(self, mpath: str, vpath: str) -> None:
+                raise RuntimeError("kokoro unavailable")
+
+        with mock.patch.dict("sys.modules", {"kokoro_onnx": mock.MagicMock(Kokoro=FailingKokoro), "soundfile": fake_sf}):
+            with mock.patch("jarvis.voice.resolve_piper_binary", return_value=str(fake_piper)):
+                res_piper = synthesize_speech(
+                    "Piper amy fallback",
+                    self.tmp / "p1.wav",
+                    self.cfg,
+                    subprocess_run=fake_piper_run,
+                )
+        self.assertTrue(res_piper["ok"])
+        self.assertEqual(res_piper["engine"], "piper")
+        self.assertEqual(res_piper["voice"], "en_US-amy-medium")
+
+        # 3) Fallback: Both Kokoro and Piper fail -> plain text mode without crash
+        with mock.patch.dict("sys.modules", {"kokoro_onnx": mock.MagicMock(Kokoro=FailingKokoro), "soundfile": fake_sf}):
+            with mock.patch("jarvis.voice.resolve_piper_binary", return_value=None):
+                res_text = synthesize_speech("Plain text fallback", self.tmp / "t1.wav", self.cfg)
+        self.assertFalse(res_text["ok"])
+        self.assertEqual(res_text["engine"], "text_only")
+        self.assertIsNone(res_text["wav_path"])
+
+    def test_voice_loop_reads_lines_answers_speaks_and_stops(self) -> None:
+        self.cfg["voice"]["kokoro_model"] = str(self.tmp / "missing_kokoro.onnx")
+        voices_dir = self.tmp / "piper_voices"
+        voices_dir.mkdir(parents=True, exist_ok=True)
+        (voices_dir / "en_US-amy-medium.onnx").write_bytes(b"fake-amy")
+        (voices_dir / "en_US-amy-medium.onnx.json").write_text("{}", encoding="utf-8")
+        self.cfg["voice"]["piper_voices_dir"] = str(voices_dir)
+
+        fake_piper = self.tmp / "fake_piper"
+        fake_piper.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+
+        def fake_piper_run(cmd, input=None, capture_output=True, check=False, timeout=45):
+            out_idx = cmd.index("--output-file") + 1
+            Path(cmd[out_idx]).write_bytes(b"RIFF" + b"\x00" * 64)
+            return mock.MagicMock(returncode=0)
+
+        mock_brain = mock.MagicMock()
+        mock_brain.chat.side_effect = [
+            mock.MagicMock(ok=True, offline=False, model="llama-3.3-70b-versatile", content="Focus on Whop clips today."),
+            mock.MagicMock(ok=True, offline=False, model="llama-3.3-70b-versatile", content="You have two ready drafts."),
+        ]
+
+        user_lines = iter(["   ", "What should I focus on?", "Any drafts ready?", "stop", "ignore after stop"])
+        outputs: list[str] = []
+
+        with mock.patch("jarvis.voice.resolve_piper_binary", return_value=str(fake_piper)):
+            with mock.patch("jarvis.voice.play_audio_file", return_value={"played": True, "player": "aplay"}) as play_mock:
+                turns = run_voice_loop(
+                    self.cfg,
+                    speak=True,
+                    play=True,
+                    brain=mock_brain,
+                    input_fn=lambda _prompt: next(user_lines),
+                    output_fn=outputs.append,
+                    subprocess_run=fake_piper_run,
+                )
+
+        self.assertEqual(len(turns), 2)
+        self.assertEqual(mock_brain.chat.call_count, 2)
+        self.assertEqual(play_mock.call_count, 2)
+        self.assertEqual(turns[0]["source"], "groq:llama-3.3-70b-versatile")
+        self.assertEqual(turns[0]["tts"]["engine"], "piper")
+        self.assertEqual(turns[0]["playback"]["played"], True)
+        self.assertTrue(any("Focus on Whop clips today." in line for line in outputs))
+
+        # CLI --loop stops cleanly when user types STOP (case-insensitive) and talk.sh syntax is valid
+        with mock.patch.dict(os.environ, {}, clear=True):
+            with mock.patch("jarvis.voice.load_config", return_value=self.cfg):
+                with mock.patch("jarvis.voice.resolve_piper_binary", return_value=None):
+                    with mock.patch("builtins.input", side_effect=["Hello Jarvis", "STOP"]):
+                        with mock.patch("builtins.print"):
+                            rc = voice_main(["--loop", "--no-play"])
+        self.assertEqual(rc, 0)
+
+        talk_sh = Path(__file__).resolve().parents[1] / "talk.sh"
+        self.assertIn("--loop", talk_sh.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

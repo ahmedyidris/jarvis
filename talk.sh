@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Jarvis voice & text launcher.
+# Modes: ./talk.sh --loop | ./talk.sh --ptt | ./talk.sh --text "..." | ./talk.sh --probe
 set -euo pipefail
 
 JARVIS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -10,8 +12,15 @@ else
   PYTHON_BIN="$(command -v python3)"
 fi
 
-if [ "$#" -eq 0 ]; then
-  exec "$PYTHON_BIN" -m jarvis.voice --ptt
-else
-  exec "$PYTHON_BIN" -m jarvis.voice "$@"
-fi
+case "${1:-}" in
+  "")
+    exec "$PYTHON_BIN" -m jarvis.voice --ptt
+    ;;
+  --loop)
+    shift
+    exec "$PYTHON_BIN" -m jarvis.voice --loop "$@"
+    ;;
+  *)
+    exec "$PYTHON_BIN" -m jarvis.voice "$@"
+    ;;
+esac

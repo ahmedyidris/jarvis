@@ -14,20 +14,21 @@ cd ~/jarvis && ./start.sh
 ```
 
 ### 2. Talk to Jarvis (voice first, text fallback)
+- **Conversation loop (type, hear reply via Kokoro TTS, type `stop` to quit):**
+  ```bash
+  cd ~/jarvis && ./talk.sh --loop
+  ```
+  *(Reads each line you type, answers through Groq + Second Brain memory, speaks aloud using Kokoro ONNX, falling back cleanly to Piper `amy` then plain text if audio isn't available. Type `stop` anytime to exit.)*
 - **Push-to-talk (speak & listen):**
   ```bash
   cd ~/jarvis && ./talk.sh
   ```
-  *(Press Enter to start/stop speaking. Uses ChromeOS mic via `arecord`, transcribes locally with `faster-whisper`, and speaks aloud with Piper neural TTS.)*
+  *(Press Enter to start/stop speaking. Uses ChromeOS mic via `arecord`, transcribes locally with `faster-whisper`, and speaks aloud with Kokoro ONNX -> Piper `amy` fallback.)*
 - **Quick single question via text:**
   ```bash
   cd ~/jarvis && ./talk.sh --text "What are my top 3 ways to earn today?"
   ```
-- **Interactive text chat:**
-  ```bash
-  cd ~/jarvis && ./talk.sh --chat
-  ```
-- **Check voice & mic hardware:**
+- **Check voice, Kokoro/Piper models & mic hardware:**
   ```bash
   cd ~/jarvis && ./talk.sh --probe
   ```
@@ -103,8 +104,8 @@ Jarvis **never** posts publicly, sends messages/emails, spends money, or logs in
 ## Microphone & Voice Notes on Chromebook (Crostini)
 
 1. In ChromeOS **Settings -> Developers -> Linux development environment**, make sure **"Allow Linux to access your microphone"** is turned **ON**.
-2. Always use `./talk.sh` (or `/home/ahmedyidris/venv-ai/bin/python3`) so Jarvis finds `faster-whisper`, the `piper` neural TTS binary (avoiding Debian's unrelated `/usr/bin/piper`), and your downloaded voice packs in `~/.local/share/piper-tts/voices/`.
-3. If no microphone or Piper voice is available in a headless terminal, `./talk.sh` automatically switches cleanly to text chat mode and prints clear answers on screen.
+2. Always use `./talk.sh` (or `/home/ahmedyidris/venv-ai/bin/python3`) so Jarvis finds `kokoro-onnx`, `soundfile`, `faster-whisper`, and the `piper` neural TTS binary (avoiding Debian's unrelated `/usr/bin/piper`), with Kokoro ONNX (`~/jarvis-x/models/kokoro/kokoro-v1.0.onnx`) as preferred voice and Piper `en_US-amy-medium` (`~/.local/share/piper-tts/voices/`) as fallback.
+3. If neither Kokoro nor Piper is available (or in a headless terminal without speakers), `./talk.sh --loop` automatically falls back to plain text answers and never crashes. Type `stop` anytime to quit `--loop`.
 
 ---
 

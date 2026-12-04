@@ -47,3 +47,19 @@
 12. **Safe RAM capping (`RLIMIT_DATA` + RSS check + `MemAvailable` guard) without `RLIMIT_AS` thread traps (Phase E)**:
    - **Decision**: Cap Jarvis heap via `RLIMIT_DATA` (`process_memory_cap_mb = 1536`) alongside active self-RSS and `/proc/meminfo` `MemAvailable` checks (`heavy_job_min_available_ram_mb = 900`), instead of aggressive `RLIMIT_AS`, and refuse heavy jobs (`process_clip`, `transcribe_audio`, `nightly_clips_scan`) when free RAM is low.
    - **Reason**: `ffmpeg`, `ctranslate2`/`faster-whisper`, and OpenMP threads reserve large virtual address space (`VAS`) while keeping physical `VmRSS` small; capping `RLIMIT_DATA` + `VmRSS` + `MemAvailable` prevents OOM kills on a 0-swap Chromebook without crashing pthread/mmap initialization.
+
+13. **Git checkpoint hygiene & `aider-build-1205` branch**:
+   - **Decision**: Expand `.gitignore` to exclude `.env`, `.env.*`, `*.env`, `approvals/`, `logs/`, `models/`, `**/models/`, `*.onnx*`, `*.bin`, `*.pth`, `*.pt`, `*.ckpt`, `*.safetensors`, `*.wav`, `*.mp3`, `*.ogg`, `*.flac`, `*.m4a`, `data/audio/`, `__pycache__/`, `*.pyc`, and `.pytest_cache/`. Untracked previously committed `logs/`, `data/audio/`, and `__pycache__/` paths from git index (`git rm --cached`) without deleting files on disk, committed checkpoint on `master`, and created branch `aider-build-1205`.
+   - **Reason**: Keeps secrets, approvals, logs, model binaries, and personal audio out of git history while preserving every file on disk.
+
+14. **Kokoro ONNX preferred TTS with strict Piper `amy` then plain-text fallback**:
+   - **Decision**: Prefer Kokoro ONNX (`kokoro-onnx` + `soundfile`, cached lazily by path and class identity) using `~/jarvis-x/models/kokoro/kokoro-v1.0.onnx` and `~/jarvis-x/models/kokoro/voices-v1.0.bin` (`af_heart`, `en-us`), falling back strictly to Piper (`en_US-amy-medium`, or `ar_JO-kareem-medium` for Arabic) and then plain text (`engine="text_only"`), removing the intermediate `espeak-ng` hop. Pass `trim=False` to `Kokoro.create()` when accepted by its signature.
+   - **Reason**: Live testing in `~/venv-ai` showed default `trim=True` imports `librosa.effects.trim -> sklearn -> pandas`, which fails with `ValueError: numpy.dtype size changed` under `numpy==2.4.6` / `pandas==1.5.3`. Passing `trim=False` runs clean ONNX synthesis (`~1.3s`) with zero package upgrades or breakage to shared `~/venv-ai` tools.
+
+15. **Continuous `--loop` conversation mode in `talk.sh` and `jarvis/voice.py`**:
+   - **Decision**: Add `run_voice_loop` in `jarvis/voice.py` (invoked by `./talk.sh --loop`) using existing `GroqBrain`, Second Brain recall, `synthesize_speech`, and `play_audio_file`. Resolve `input_fn`/`output_fn` inside the function (`input_fn or input`), ignore empty lines, re-check `~/jarvis/STOP` every turn, and exit cleanly on `stop` (case-insensitive) or EOF.
+   - **Reason**: Reuses the verified voice/brain pipeline without launching heavy local LLMs or new background services, while keeping `builtins.input` cleanly mockable in `pytest`.
+
+16. **Voice fallback & loop tests without host-weight coupling**:
+   - **Decision**: Isolate `test_phase_c`'s Piper flag test block from the host 325 MB Kokoro file via temp `kokoro_model` path while keeping all 12 existing assertions intact, and add `test_voice_fallback_order_kokoro_piper_then_text` plus `test_voice_loop_reads_lines_answers_speaks_and_stops`.
+   - **Reason**: Keeps unit tests fast, deterministic, and offline while proving Kokoro -> Piper `amy` -> plain-text fallback and `--loop` stop behavior.
