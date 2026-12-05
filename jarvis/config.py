@@ -34,6 +34,7 @@ def load_config(config_path: str | Path | None = None) -> dict[str, Any]:
 
     resolved_paths = {
         "jarvis_home": jarvis_home,
+        "clips_root": _expand(paths.get("clips_root", "~/jarvis-clips"), jarvis_home),
         "clips_inbox": _expand(paths.get("clips_inbox", "~/jarvis-clips/inbox"), jarvis_home),
         "clips_drafts": _expand(paths.get("clips_drafts", "~/jarvis-clips/drafts"), jarvis_home),
         "logs_dir": _expand(paths.get("logs_dir", "logs"), jarvis_home),
@@ -56,6 +57,7 @@ def get_path(cfg: dict[str, Any], key: str) -> Path:
         return resolved[key]
     jarvis_home = Path(os.path.expanduser(cfg.get("paths", {}).get("jarvis_home", str(DEFAULT_HOME)))).resolve()
     defaults = {
+        "clips_root": "~/jarvis-clips",
         "clips_inbox": "~/jarvis-clips/inbox",
         "clips_drafts": "~/jarvis-clips/drafts",
         "logs_dir": "logs",
