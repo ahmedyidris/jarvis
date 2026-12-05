@@ -31,6 +31,7 @@ def _temp_cfg(base_dir: Path) -> dict:
     cfg["paths"]["jarvis_home"] = str(base_dir)
     cfg["_resolved_paths"] = {
         "jarvis_home": base_dir,
+        "clips_root": base_dir / "clips_root",
         "clips_inbox": base_dir / "inbox",
         "clips_drafts": base_dir / "drafts",
         "logs_dir": base_dir / "logs",
@@ -781,17 +782,86 @@ class JarvisAutonomyTests(unittest.TestCase):
         self.assertIn("data/drafts", res_zero["reason"])
         self.assertIn("logs", res_zero["reason"])
 
-        # 4) Verify real ~/jarvis repository resolves "drafts" specifically to ~/jarvis/data/drafts
+        # 4) Verify real ~/jarvis repository resolves "drafts" to ~/jarvis/data/drafts when clips_root is empty
         real_home = Path(__file__).resolve().parents[1]
         real_res = task_runner.resolve_listing_folder(
             "list the clips in drafts",
-            {"paths": {"jarvis_home": str(real_home)}},
+            {"paths": {"jarvis_home": str(real_home), "clips_root": str(self.tmp / "empty_clips_root")}},
         )
         self.assertIsNotNone(real_res)
         assert real_res is not None
         self.assertTrue(real_res["ok"], real_res.get("error"))
         self.assertEqual(real_res["matched_rel"], "data/drafts")
         self.assertEqual(Path(real_res["matched_path"]).resolve(), (real_home / "data" / "drafts").resolve())
+
+    def test_runner_listing_drafts_resolves_to_clips_root_when_clips_mentioned(self) -> None:
+        # Verify default config key `clips_root` expands ~/jarvis-clips cleanly
+        default_cfg = load_config()
+        self.assertIn("clips_root", default_cfg["paths"])
+        self.assertEqual(
+            default_cfg["_resolved_paths"]["clips_root"],
+            Path(os.path.expanduser("~/jarvis-clips")).resolve(),
+        )
+
+        repo_dir = self.tmp / "jarvis"
+        clips_dir = self.tmp / "jarvis-clips"
+        (repo_dir / "data" / "drafts").mkdir(parents=True, exist_ok=True)
+        (repo_dir / "data" / "drafts" / "20261203_note.md").write_text("markdown note", encoding="utf-8")
+        (clips_dir / "drafts").mkdir(parents=True, exist_ok=True)
+        (clips_dir / "drafts" / "real_clip_01.mp4").write_bytes(b"mp4")
+
+        both_cfg = _temp_cfg(repo_dir)
+        both_cfg["paths"]["clips_root"] = str(clips_dir)
+        both_cfg["_resolved_paths"]["clips_root"] = clips_dir
+
+        task_queue.add("list the clips in drafts", cfg=both_cfg)
+        claimed = task_queue.next(cfg=both_cfg)
+        never_brain = mock.MagicMock()
+        never_brain.ask_json.side_effect = AssertionError("model must not be called for listing goals")
+
+        with mock.patch("jarvis.runner.plan_task_steps", side_effect=AssertionError("planner must not be called")):
+            res = task_runner.run_task(claimed, both_cfg, brain=never_brain)
+
+        never_brain.ask_json.assert_not_called()
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["status"], "completed")
+        self.assertEqual(res["source"], "deterministic:listing")
+        self.assertEqual(res["resolved_root"], "clips_root")
+        self.assertEqual(res["resolved_folder"], "jarvis-clips/drafts")
+        self.assertEqual(Path(res["resolved_path"]).resolve(), (clips_dir / "drafts").resolve())
+        self.assertIn("real_clip_01.mp4", res["output"])
+        self.assertNotIn("20261203_note.md", res["output"])
+
+    def test_runner_listing_multi_root_conflict_refuses_and_names_all_candidates(self) -> None:
+        repo_dir = self.tmp / "jarvis"
+        clips_dir = self.tmp / "jarvis-clips"
+        (repo_dir / "data" / "drafts").mkdir(parents=True, exist_ok=True)
+        (repo_dir / "inbox").mkdir(parents=True, exist_ok=True)
+        (clips_dir / "drafts").mkdir(parents=True, exist_ok=True)
+        (clips_dir / "inbox").mkdir(parents=True, exist_ok=True)
+
+        both_cfg = _temp_cfg(repo_dir)
+        both_cfg["paths"]["clips_root"] = str(clips_dir)
+        both_cfg["_resolved_paths"]["clips_root"] = clips_dir
+
+        never_brain = mock.MagicMock()
+        never_brain.ask_json.side_effect = AssertionError("model must not be called for ambiguous listing")
+
+        for goal, expected_a, expected_b in [
+            ("list drafts", repo_dir / "data" / "drafts", clips_dir / "drafts"),
+            ("show what is in inbox", repo_dir / "inbox", clips_dir / "inbox"),
+        ]:
+            task_queue.add(goal, cfg=both_cfg)
+            claimed = task_queue.next(cfg=both_cfg)
+            with mock.patch("jarvis.runner.plan_task_steps", side_effect=AssertionError("planner must not be called")):
+                res = task_runner.run_task(claimed, both_cfg, brain=never_brain)
+
+            self.assertFalse(res["ok"], goal)
+            self.assertEqual(res["status"], "failed", goal)
+            self.assertEqual(res["source"], "deterministic:listing", goal)
+            self.assertIn(str(expected_a.resolve()), res["reason"], goal)
+            self.assertIn(str(expected_b.resolve()), res["reason"], goal)
+            self.assertEqual(sorted(res["candidates"]), sorted([str(expected_a.resolve()), str(expected_b.resolve())]))
 
 
 if __name__ == "__main__":
