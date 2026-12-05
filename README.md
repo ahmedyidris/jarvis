@@ -44,10 +44,11 @@ cd ~/jarvis && ./status.sh
 ```
 
 ### 4. Autonomous Background Daemon & Morning Report
-- **Queue a task for Jarvis to run on its own:**
+- **Queue a task for Jarvis to run on its own (`./jarvis-queue add / list / done`):**
   ```bash
-  cd ~/jarvis && python3 -m jarvis.queue add "Summarize today's clip drafts"
-  cd ~/jarvis && python3 -m jarvis.queue list
+  cd ~/jarvis && ./jarvis-queue add "Summarize today's clip drafts"
+  cd ~/jarvis && ./jarvis-queue list
+  cd ~/jarvis && ./jarvis-queue done <task_id>
   ```
 - **Start / check / stop the single autonomous daemon (`jarvisd` -> `data/jarvisd.pid`, logs to `logs/daemon.log` & `logs/runner/YYYY-MM-DD.log`):**
   ```bash
@@ -102,7 +103,7 @@ Jarvis runs safely offline out of the box using local rules and Second Brain sea
 - **Core Settings**: [config.json](file:///home/ahmedyidris/jarvis/config.json) (models, voice, memory, safety RAM limits, schedule, clip size, paper watchlist) and [config/voice-manifest.json](file:///home/ahmedyidris/jarvis/config/voice-manifest.json)
 - **Skills Catalog & On-Demand Loader**: [jarvis/skills.py](file:///home/ahmedyidris/jarvis/jarvis/skills.py) + `~/jarvis/skills/` (`python3 -m jarvis.skills --list` lists all skills by name & description; `python3 -m jarvis.skills --load <skill-name>` prints a skill's `SKILL.md`)
 - **Voice Routing & Arabic Optional Engine**: [jarvis/voice_router.py](file:///home/ahmedyidris/jarvis/jarvis/voice_router.py) (routes by language, accent, and gender with safe default fallback) and [jarvis/engines/egtts.py](file:///home/ahmedyidris/jarvis/jarvis/engines/egtts.py) (optional lazy-loaded Arabic TTS)
-- **Autonomous Queue, Runner & Report**: [jarvis/queue.py](file:///home/ahmedyidris/jarvis/jarvis/queue.py) (`data/queue.json`), [jarvis/runner.py](file:///home/ahmedyidris/jarvis/jarvis/runner.py) (`logs/runner/YYYY-MM-DD.log`), [jarvis-daemon](file:///home/ahmedyidris/jarvis/jarvis-daemon) (`data/jarvisd.pid`), [jarvis/report.py](file:///home/ahmedyidris/jarvis/jarvis/report.py) / [jarvis-report](file:///home/ahmedyidris/jarvis/jarvis-report)
+- **Autonomous Queue, Runner & Report**: [jarvis-queue](file:///home/ahmedyidris/jarvis/jarvis-queue) / [jarvis/queue.py](file:///home/ahmedyidris/jarvis/jarvis/queue.py) (`data/queue.json`), [jarvis/runner.py](file:///home/ahmedyidris/jarvis/jarvis/runner.py) (`logs/actions.jsonl` + `logs/runner/YYYY-MM-DD.log`), [jarvis-daemon](file:///home/ahmedyidris/jarvis/jarvis-daemon) (`data/jarvisd.pid`), [jarvis/report.py](file:///home/ahmedyidris/jarvis/jarvis/report.py) / [jarvis-report](file:///home/ahmedyidris/jarvis/jarvis-report)
 - **Task Core & Safe Executor**: [jarvis/core.py](file:///home/ahmedyidris/jarvis/jarvis/core.py) (`python3 -m jarvis.core --goal "..."`, `--list-tools`, `--list-tasks`)
 - **Second Brain Memory**: `~/jarvis/data/memory/` ([index.md](file:///home/ahmedyidris/jarvis/data/memory/index.md), `wiki/`, `raw/`, `log.md`, `memory.sqlite` FTS5 search)
 - **Daily Income Autonomy**: [jarvis/autonomy.py](file:///home/ahmedyidris/jarvis/jarvis/autonomy.py) (`python3 -m jarvis.autonomy --run` proposes today's Top 3 income actions and saves local drafts in `~/jarvis/data/drafts/`)

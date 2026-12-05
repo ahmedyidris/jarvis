@@ -19,7 +19,7 @@ from jarvis import report as task_report
 from jarvis import runner as task_runner
 from jarvis.approvals import list_requests
 from jarvis.config import load_config
-from jarvis.safety import KillSwitchActiveError
+from jarvis.safety import KillSwitchActiveError, read_recent_actions
 
 
 def _temp_cfg(base_dir: Path) -> dict:
@@ -49,11 +49,12 @@ class JarvisAutonomyTests(unittest.TestCase):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def test_queue_atomic_writes_single_pickup_and_lifecycle(self) -> None:
-        # Enqueue tasks and verify schema fields: id, goal, status, created, attempts, result
+        # Enqueue tasks and verify schema fields: id, text, status, created_at, attempts, result (plus goal/created)
         t1 = task_queue.add("Summarize clips", cfg=self.cfg)
         t2 = task_queue.add("Draft newsletter", cfg=self.cfg)
-        for field in ("id", "goal", "status", "created", "attempts", "result"):
+        for field in ("id", "text", "goal", "status", "created_at", "created", "attempts", "result"):
             self.assertIn(field, t1)
+        self.assertEqual(t1["text"], "Summarize clips")
         self.assertEqual(t1["status"], "queued")
         self.assertEqual(t1["attempts"], 0)
         self.assertIsNone(t1["result"])
@@ -96,11 +97,21 @@ class JarvisAutonomyTests(unittest.TestCase):
         task_queue._atomic_write_unlocked(q_file, raw)
         self.assertIsNone(task_queue.next(cfg=self.cfg))
 
-        # CLI add/list/complete/fail smoke check
+        # CLI add/list/done smoke check + executable ./jarvis-queue wrapper syntax check
         with mock.patch("jarvis.queue.load_config", return_value=self.cfg):
             with mock.patch("builtins.print"):
                 self.assertEqual(task_queue.main(["add", "CLI task"]), 0)
                 self.assertEqual(task_queue.main(["list"]), 0)
+                claimed_cli = task_queue.next(cfg=self.cfg)
+                self.assertIsNotNone(claimed_cli)
+                self.assertEqual(task_queue.main(["done", claimed_cli["id"]]), 0)
+                done_items = [t for t in task_queue.list(cfg=self.cfg) if t["id"] == claimed_cli["id"]]
+                self.assertEqual(done_items[0]["status"], "completed")
+
+        queue_sh = Path(__file__).resolve().parents[1] / "jarvis-queue"
+        self.assertTrue(queue_sh.is_file())
+        q_syn = subprocess.run(["bash", "-n", str(queue_sh)], capture_output=True, text=True, check=False)
+        self.assertEqual(q_syn.returncode, 0, q_syn.stderr)
 
     def test_runner_safe_ops_log_and_approval_refusals(self) -> None:
         # Prepare a safe file inside temp jarvis_home to read
@@ -127,12 +138,20 @@ class JarvisAutonomyTests(unittest.TestCase):
         self.assertEqual(res["steps_executed"], 3)
         self.assertEqual((self.tmp / "data" / "drafts" / "out.md").read_text(encoding="utf-8"), "done")
 
-        # Verify logs/runner/YYYY-MM-DD.log recorded steps cleanly and redacted secret
+        # Verify logs/runner/YYYY-MM-DD.log AND existing action log (logs/actions.jsonl) recorded every step cleanly
         log_file = self.tmp / "logs" / "runner" / f"{datetime.now(timezone.utc).strftime('%Y-%m-%d')}.log"
         self.assertTrue(log_file.is_file())
         log_text = log_file.read_text(encoding="utf-8")
         self.assertNotIn("gsk_1234567890", log_text)
         self.assertIn("completed", log_text)
+
+        actions = read_recent_actions(self.cfg, limit=20)
+        action_names = [a.get("action", "") for a in actions]
+        self.assertTrue(any("runner_read_file" in name for name in action_names))
+        self.assertTrue(any("runner_write_file" in name for name in action_names))
+        self.assertTrue(any("runner_shell" in name for name in action_names))
+        self.assertTrue(any("runner_task_done" in name for name in action_names))
+        self.assertNotIn("gsk_1234567890", (self.tmp / "logs" / "actions.jsonl").read_text(encoding="utf-8"))
 
         # Verify EVERY forbidden category refuses & queues a pending approval without touching approved/
         refusal_cases = [

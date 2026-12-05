@@ -124,8 +124,9 @@ def log_runner_step(
     status: str,
     action: str,
     detail: Any = None,
+    emit_action: bool = True,
 ) -> Path:
-    """Append a single redacted runner step record to logs/runner/YYYY-MM-DD.log."""
+    """Append a redacted step record to logs/runner/YYYY-MM-DD.log and actions.jsonl."""
     log_path = get_runner_log_path(cfg)
     entry = {
         "ts": datetime.now(timezone.utc).isoformat(),
@@ -137,7 +138,20 @@ def log_runner_step(
     }
     with open(log_path, "a", encoding="utf-8") as fh:
         fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    if emit_action:
+        risk = "risky" if status == "refused_needs_approval" else "safe_local"
+        append_action(
+            action=f"runner_{redact_text(action)}",
+            risk_level=risk,
+            status=status,
+            detail={"task_id": task_id, "step": step_num, "detail": sanitize_record(detail)},
+            cfg=cfg,
+        )
     return log_path
+
+
+def _task_text(task: dict[str, Any]) -> str:
+    return str(task.get("text") or task.get("goal") or "").strip()
 
 
 def _is_relative_to(path: Path, parent: Path) -> bool:
@@ -253,7 +267,7 @@ def _queue_refusal(
         description=f"Runner refused step for task {task['id']}: {wanted}",
         payload={
             "task_id": task["id"],
-            "goal": task["goal"],
+            "goal": _task_text(task),
             "wanted_to_do": wanted,
             "why": reason,
             "step": sanitize_record(step),
@@ -267,6 +281,7 @@ def _queue_refusal(
         status="refused_needs_approval",
         action=wanted,
         detail={"reason": reason, "pending_approval": str(pending_path)},
+        emit_action=False,
     )
     append_action(
         action="runner_refusal_queued",
@@ -313,13 +328,14 @@ def plan_task_steps(task: dict[str, Any], cfg: dict[str, Any], brain: GroqBrain 
         "and shell (read-only single command without pipes/chaining).\n"
         "Never exceed 20 steps. Return valid JSON: {\"summary\": str, \"steps\": [{\"action\": str, ...}]}"
     )
-    user_prompt = f"Task ID: {task['id']}\nGoal: {task['goal']}"
+    task_text = _task_text(task)
+    user_prompt = f"Task ID: {task['id']}\nGoal: {task_text}"
     res = client.ask_json(system_prompt, user_prompt, max_tokens=900)
     if res.ok and isinstance(res.parsed_json, dict) and isinstance(res.parsed_json.get("steps"), list):
         steps = [s for s in res.parsed_json["steps"] if isinstance(s, dict)]
         if steps:
             return steps, f"groq:{res.model}"
-    return _fallback_plan(task["goal"]), "offline_fallback"
+    return _fallback_plan(task_text), "offline_fallback"
 
 
 def execute_runner_step(
@@ -332,7 +348,7 @@ def execute_runner_step(
 ) -> dict[str, Any]:
     """Validate and execute one step cleanly, or refuse + queue pending approval."""
     action = str(step.get("action") or "").strip().lower()
-    why = str(step.get("why") or step.get("reason") or task.get("goal") or "").strip()
+    why = str(step.get("why") or step.get("reason") or _task_text(task) or "").strip()
 
     # Catch explicitly named risky actions upfront
     for key, approval_type in _FORBIDDEN_ACTION_WORDS.items():

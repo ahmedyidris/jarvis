@@ -50,6 +50,19 @@ def _queue_lock(path: Path) -> Iterator[None]:
             fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
 
 
+def _normalize_task(item: Dict[str, Any]) -> Dict[str, Any]:
+    task = dict(item)
+    text_val = task.get("text") if task.get("text") is not None else task.get("goal")
+    created_val = task.get("created_at") if task.get("created_at") is not None else task.get("created")
+    if text_val is not None:
+        task["text"] = text_val
+        task["goal"] = text_val
+    if created_val is not None:
+        task["created_at"] = created_val
+        task["created"] = created_val
+    return task
+
+
 def _read_unlocked(path: Path) -> List[Dict[str, Any]]:
     if not path.is_file():
         return []
@@ -59,9 +72,9 @@ def _read_unlocked(path: Path) -> List[Dict[str, Any]]:
     data = json.loads(raw_text)
     if isinstance(data, Dict):
         items = data.get("tasks", [])
-        return _builtin_list(items) if isinstance(items, _builtin_list) else []
+        return [_normalize_task(item) for item in items if isinstance(item, dict)] if isinstance(items, _builtin_list) else []
     if isinstance(data, _builtin_list):
-        return [item for item in data if isinstance(item, dict)]
+        return [_normalize_task(item) for item in data if isinstance(item, dict)]
     return []
 
 
@@ -95,11 +108,14 @@ def add(
 
     path = resolve_queue_path(cfg, queue_path=queue_path)
     now = datetime.now(timezone.utc)
+    stamp = now.isoformat()
     task = {
         "id": f"task_{now.strftime('%Y%m%dT%H%M%SZ')}_{uuid.uuid4().hex[:6]}",
+        "text": clean_goal,
         "goal": clean_goal,
         "status": "queued",
-        "created": now.isoformat(),
+        "created_at": stamp,
+        "created": stamp,
         "attempts": 0,
         "result": None,
     }
@@ -228,6 +244,10 @@ def main(argv: List[str] | None = None) -> int:
     p_complete.add_argument("task_id", type=str)
     p_complete.add_argument("--result", type=str, default="completed")
 
+    p_done = sub.add_parser("done", help="Mark task done (completed)")
+    p_done.add_argument("task_id", type=str)
+    p_done.add_argument("--result", type=str, default="done")
+
     p_fail = sub.add_parser("fail", help="Mark task failed")
     p_fail.add_argument("task_id", type=str)
     p_fail.add_argument("--result", type=str, default="failed")
@@ -239,7 +259,7 @@ def main(argv: List[str] | None = None) -> int:
     if args.cmd == "next":
         print(json.dumps(_builtin_next(iter([next()])) if False else next(), indent=2, ensure_ascii=False))
         return 0
-    if args.cmd == "complete":
+    if args.cmd in ("complete", "done"):
         print(json.dumps(complete(args.task_id, args.result), indent=2, ensure_ascii=False))
         return 0
     if args.cmd == "fail":

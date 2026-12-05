@@ -73,15 +73,33 @@ def generate_report(cfg: dict[str, Any] | None = None, *, log_limit: int = 20) -
                 "waiting_approval_tasks": len(waiting_tasks),
                 "queued": len(queued),
             },
-            "ran": [{"id": t["id"], "goal": t["goal"], "status": t["status"], "attempts": t.get("attempts", 0)} for t in ran],
-            "completed": [{"id": t["id"], "goal": t["goal"]} for t in completed],
+            "ran": [
+                {
+                    "id": t["id"],
+                    "goal": t.get("text") or t.get("goal") or "",
+                    "status": t["status"],
+                    "attempts": t.get("attempts", 0),
+                }
+                for t in ran
+            ],
+            "completed": [{"id": t["id"], "goal": t.get("text") or t.get("goal") or ""} for t in completed],
             "failed": [
-                {"id": t["id"], "goal": t["goal"], "result": t.get("result")}
+                {"id": t["id"], "goal": t.get("text") or t.get("goal") or "", "result": t.get("result")}
                 for t in failed
             ],
             "waiting_approvals": pending_approvals,
-            "waiting_approval_tasks": [{"id": t["id"], "goal": t["goal"], "result": t.get("result")} for t in waiting_tasks],
-            "queued": [{"id": t["id"], "goal": t["goal"], "created": t.get("created")} for t in queued],
+            "waiting_approval_tasks": [
+                {"id": t["id"], "goal": t.get("text") or t.get("goal") or "", "result": t.get("result")}
+                for t in waiting_tasks
+            ],
+            "queued": [
+                {
+                    "id": t["id"],
+                    "goal": t.get("text") or t.get("goal") or "",
+                    "created": t.get("created_at") or t.get("created"),
+                }
+                for t in queued
+            ],
             "recent_runner_steps": recent_logs,
         }
     )

@@ -103,3 +103,7 @@
 26. **Morning report & startup summary (`jarvis/report.py`, `./jarvis-report`)**:
    - **Decision**: Implemented `jarvis/report.py` and `./jarvis-report` summarizing queued, ran, completed, failed, and pending approval items from `data/queue.json`, `logs/runner/*.log`, and `approvals/pending/`. Wired `./jarvis-daemon start`, `./start.sh`, and `jarvis.runner` `run_loop` to print it once at startup.
    - **Reason**: Gives immediate visibility into what Jarvis did autonomously and what requires manual approval whenever Jarvis is started.
+
+27. **CLI wrapper `./jarvis-queue`, dual task schema (`text`/`goal`, `created_at`/`created`), and action log mirroring**:
+   - **Decision**: Added executable `./jarvis-queue` (`add`, `list`, `done`) alongside `python3 -m jarvis.queue`, stored both `text`/`created_at` and `goal`/`created` in `data/queue.json` tasks, and updated `log_runner_step` in `jarvis/runner.py` to also append every runner step to `logs/actions.jsonl` via `jarvis/safety.py:append_action()`.
+   - **Reason**: Matches the exact CLI/schema expectations without breaking backward compatibility and unifies runner step observability inside Jarvis's main redacted action log.
