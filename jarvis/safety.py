@@ -58,24 +58,25 @@ def assert_not_stopped(cfg: dict[str, Any] | None = None, context: str = "operat
         )
 
 
-def redact_text(text: str) -> str:
-    """Scrub API keys/tokens and user home directory paths from strings before logging or cloud sends."""
+def redact_text(text: str, *, preserve_home: bool = False) -> str:
+    """Scrub API keys/tokens (and optionally home paths) from strings before logging or cloud sends."""
     cleaned = str(text)
     for pattern in _SECRET_PATTERNS:
         if pattern.groups:
             cleaned = pattern.sub(r"\1[REDACTED]", cleaned)
         else:
             cleaned = pattern.sub("[REDACTED]", cleaned)
-    try:
-        home_str = str(Path.home())
-        if home_str and home_str in cleaned:
-            cleaned = cleaned.replace(home_str, "<home>")
-    except Exception:
-        pass
+    if not preserve_home:
+        try:
+            home_str = str(Path.home())
+            if home_str and home_str in cleaned:
+                cleaned = cleaned.replace(home_str, "<home>")
+        except Exception:
+            pass
     return cleaned
 
 
-def sanitize_record(value: Any) -> Any:
+def sanitize_record(value: Any, *, preserve_home: bool = False) -> Any:
     """Recursively sanitize dicts/lists/strings so secrets never land in logs."""
     if isinstance(value, dict):
         sanitized: dict[str, Any] = {}
@@ -84,12 +85,12 @@ def sanitize_record(value: Any) -> Any:
             if any(word in key_lower for word in _SENSITIVE_KEY_WORDS):
                 sanitized[k] = "[REDACTED]"
             else:
-                sanitized[k] = sanitize_record(v)
+                sanitized[k] = sanitize_record(v, preserve_home=preserve_home)
         return sanitized
     if isinstance(value, list):
-        return [sanitize_record(item) for item in value]
+        return [sanitize_record(item, preserve_home=preserve_home) for item in value]
     if isinstance(value, str):
-        return redact_text(value)
+        return redact_text(value, preserve_home=preserve_home)
     return value
 
 

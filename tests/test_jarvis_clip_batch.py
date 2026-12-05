@@ -722,6 +722,57 @@ class ClipBatchTests(unittest.TestCase):
         self.assertEqual(Path(saved["entries"][1]["source"]).name, "02_crash.mp4")
         self.assertEqual(saved["entries"][1]["gate"], "in_progress")
 
+    def test_manifest_preserves_real_openable_paths_under_home_and_redacts_secrets(self) -> None:
+        inbox = self.cfg["_resolved_paths"]["clips_inbox"]
+        drafts = self.cfg["_resolved_paths"]["clips_drafts"]
+        done = self.cfg["_resolved_paths"]["clips_done"]
+        data_dir = self.cfg["_resolved_paths"]["data_dir"]
+        inbox.mkdir(parents=True, exist_ok=True)
+
+        valid = inbox / "home_path_valid.mp4"
+        secret_err = inbox / "home_path_err.mp4"
+        _make_tiny_mp4(valid, duration=2.0)
+        _make_tiny_mp4(secret_err, duration=2.0)
+
+        words = [{"word": "Open", "start": 0.2, "end": 0.9}, {"word": "path.", "start": 0.9, "end": 1.6}]
+
+        def fake_transcribe(video_path, _cfg, _logger, *, has_audio=True, meta_out=None):
+            if Path(video_path).name == "home_path_err.mp4":
+                raise RuntimeError(f"failed reading {video_path} with key=gsk_supersecret1234567890")
+            if meta_out is not None:
+                meta_out.update({"detected_language": "en", "language_probability": 0.95, "gate": "passed"})
+            return ([{"start": 0.0, "end": 2.0, "text": "Open path.", "words": words}], "base")
+
+        def fixed_window(_segments, duration, _cfg, _logger):
+            return [{"start": 0.0, "end": round(duration, 2), "words": words, "text": "Open path."}]
+
+        # Treat self.tmp as Path.home() so redaction would have rewritten paths to <home> previously.
+        with patch("pathlib.Path.home", return_value=self.tmp):
+            with patch("jarvis.clip_batch.transcribe_video", side_effect=fake_transcribe):
+                manifest = run_clip_batch(
+                    self.cfg,
+                    inbox_dir=inbox,
+                    drafts_dir=drafts,
+                    done_dir=done,
+                    data_dir=data_dir,
+                    ram_override={"total_mb": 8192, "available_mb": 4096},
+                    segment_selector=fixed_window,
+                )
+
+        saved = json.loads(Path(manifest["latest_manifest_path"]).read_text(encoding="utf-8"))
+        raw_text = json.dumps(saved)
+        self.assertNotIn("<home>", raw_text)
+        self.assertNotIn("gsk_supersecret1234567890", raw_text)
+        self.assertEqual(saved["drafts_dir"], str(drafts.resolve()))
+        by_name = {Path(e["source"]).name: e for e in saved["entries"]}
+        ok_entry = by_name["home_path_valid.mp4"]
+        self.assertTrue(Path(ok_entry["output_paths"][0]).is_file())
+        self.assertTrue(Path(ok_entry["verification_pngs"][0]).is_file())
+        self.assertTrue(Path(ok_entry["moved_to"]).is_file())
+        err_entry = by_name["home_path_err.mp4"]
+        self.assertTrue(Path(err_entry["source"]).is_file())
+        self.assertIn(str(self.tmp), err_entry["error"])
+
 
 if __name__ == "__main__":
     unittest.main()

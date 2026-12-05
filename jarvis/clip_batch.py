@@ -37,7 +37,7 @@ def deterministic_clip_name(source_stem: str, index: int, start_s: float, end_s:
 def _atomic_write_json(path: Path, data: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = path.parent / f".{path.name}.{os.getpid()}.tmp"
-    text = json.dumps(sanitize_record(data), indent=2, ensure_ascii=False) + "\n"
+    text = json.dumps(sanitize_record(data, preserve_home=True), indent=2, ensure_ascii=False) + "\n"
     with open(tmp_path, "w", encoding="utf-8") as fh:
         fh.write(text)
         fh.flush()
@@ -180,7 +180,7 @@ def run_clip_batch(
 
             if meta.get("skipped") or meta.get("gate") in ("low_confidence", "language_mismatch", "skipped"):
                 gate_name = str(meta.get("gate") or "skipped")
-                skip_reason = redact_text(str(meta.get("skip_reason") or f"Clip skipped by gate '{gate_name}'"))
+                skip_reason = redact_text(str(meta.get("skip_reason") or f"Clip skipped by gate '{gate_name}'"), preserve_home=True)
                 entry["gate"] = gate_name
                 entry["reason"] = skip_reason
                 low_conf_total += 1
@@ -191,7 +191,8 @@ def run_clip_batch(
                         str(
                             meta.get("error")
                             or ("Transcription produced zero words" if used_model else "faster-whisper unavailable or model load failed")
-                        )
+                        ),
+                        preserve_home=True,
                     )
                     log.error("Clip transcription rejected for %s: %s", src.name, fail_reason)
                     entry["gate"] = "failed"
@@ -294,13 +295,13 @@ def run_clip_batch(
                                         leftover.unlink(missing_ok=True)
                             raise
         except CaptionVerificationError as exc:
-            err_txt = redact_text(str(exc))
+            err_txt = redact_text(str(exc), preserve_home=True)
             log.error("Frame check failed for %s (no draft written): %s", src.name, err_txt)
             entry["gate"] = "failed"
             entry["error"] = err_txt
             errors_total += 1
         except Exception as exc:
-            err_txt = redact_text(str(exc))
+            err_txt = redact_text(str(exc), preserve_home=True)
             log.error("Batch error processing %s (continuing batch): %s", src.name, err_txt)
             entry["gate"] = "error"
             entry["error"] = err_txt
