@@ -1,0 +1,634 @@
+"""Autonomous bounded task runner for Jarvis (jarvis/runner.py).
+
+Pulls queued tasks from jarvis/queue.py (data/queue.json), breaks goals into
+steps using GroqBrain (with offline safe fallback), and enforces strict guards:
+- Allowed: read files (non-secret), write files inside ~/jarvis (excluding
+  approvals/, .git/, STOP, .env*), and read-only shell commands.
+- Refused & queued to approvals/pending/: anything that would post, send, spend,
+  log in, install software, mutate outside ~/jarvis, or touch approvals/.
+- Kill switch (~/jarvis/STOP) checked between every step.
+- Hard limits: 20 steps/task, 3 attempts/task, 45 minutes wall clock/task.
+- Every step logged to logs/runner/YYYY-MM-DD.log.
+"""
+
+from __future__ import annotations
+
+import argparse
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import subprocess
+import time
+from typing import Any, Callable
+
+from jarvis import queue as task_queue
+from jarvis.approvals import request_approval
+from jarvis.brain import GroqBrain
+from jarvis.config import ensure_runtime_dirs, get_path, load_config
+from jarvis.safety import (
+    KillSwitchActiveError,
+    append_action,
+    assert_not_stopped,
+    is_stopped,
+    redact_text,
+    sanitize_record,
+)
+
+MAX_STEPS_PER_TASK = 20
+MAX_ATTEMPTS_PER_TASK = 3
+MAX_WALL_CLOCK_SECONDS = 45 * 60
+
+_READ_ONLY_SHELL_BINS = frozenset(
+    {
+        "ls",
+        "cat",
+        "head",
+        "tail",
+        "wc",
+        "grep",
+        "rg",
+        "find",
+        "stat",
+        "du",
+        "df",
+        "pwd",
+        "date",
+        "uname",
+        "uptime",
+        "free",
+        "ps",
+        "which",
+        "echo",
+        "file",
+        "sort",
+        "uniq",
+        "cut",
+        "tr",
+        "ffprobe",
+    }
+)
+_READ_ONLY_GIT_SUBCOMMANDS = frozenset({"status", "log", "diff", "branch", "show"})
+_SHELL_META_RE = re.compile(r"[|;&><`$]|\r|\n")
+_FIND_UNSAFE_FLAGS = frozenset({"-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprintf"})
+
+_FORBIDDEN_ACTION_WORDS = {
+    "post": "post_public",
+    "publish": "post_public",
+    "tweet": "post_public",
+    "upload": "post_public",
+    "send": "send_message",
+    "email": "send_message",
+    "dm": "send_message",
+    "message": "send_message",
+    "spend": "spend_money",
+    "pay": "spend_money",
+    "buy": "spend_money",
+    "purchase": "spend_money",
+    "install": "spend_money",
+    "login": "use_login",
+    "signin": "use_login",
+    "auth": "use_login",
+    "approve": "use_login",
+}
+
+
+class ApprovalRequiredError(RuntimeError):
+    """Raised when a step requires manual human approval before execution."""
+
+    def __init__(self, message: str, pending_path: Path) -> None:
+        super().__init__(message)
+        self.pending_path = pending_path
+
+
+def _today_str(now_dt: datetime | None = None) -> str:
+    dt = now_dt or datetime.now(timezone.utc)
+    return dt.strftime("%Y-%m-%d")
+
+
+def get_runner_log_path(cfg: dict[str, Any] | None = None, *, date_str: str | None = None) -> Path:
+    config = cfg or load_config()
+    logs_dir = get_path(config, "logs_dir")
+    runner_dir = logs_dir / "runner"
+    runner_dir.mkdir(parents=True, exist_ok=True)
+    return runner_dir / f"{date_str or _today_str()}.log"
+
+
+def log_runner_step(
+    cfg: dict[str, Any],
+    *,
+    task_id: str,
+    step_num: int,
+    status: str,
+    action: str,
+    detail: Any = None,
+) -> Path:
+    """Append a single redacted runner step record to logs/runner/YYYY-MM-DD.log."""
+    log_path = get_runner_log_path(cfg)
+    entry = {
+        "ts": datetime.now(timezone.utc).isoformat(),
+        "task_id": task_id,
+        "step": step_num,
+        "status": status,
+        "action": redact_text(action),
+        "detail": sanitize_record(detail),
+    }
+    with open(log_path, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    return log_path
+
+
+def _is_relative_to(path: Path, parent: Path) -> bool:
+    try:
+        path.resolve().relative_to(parent.resolve())
+        return True
+    except ValueError:
+        return False
+
+
+def _is_sensitive_path(path: Path, cfg: dict[str, Any]) -> bool:
+    resolved = path.resolve()
+    name_lower = resolved.name.lower()
+    if name_lower == ".env" or name_lower.startswith(".env.") or name_lower.endswith(".env"):
+        return True
+    home_ssh = Path.home().resolve() / ".ssh"
+    home_aws = Path.home().resolve() / ".aws"
+    env_file = get_path(cfg, "env_file").resolve()
+    if resolved == env_file or _is_relative_to(resolved, env_file.parent):
+        return True
+    if _is_relative_to(resolved, home_ssh) or _is_relative_to(resolved, home_aws):
+        return True
+    return False
+
+
+def _touches_approvals(raw_text: str, resolved_path: Path | None, cfg: dict[str, Any]) -> bool:
+    jarvis_home = get_path(cfg, "jarvis_home").resolve()
+    approvals_root = jarvis_home / "approvals"
+    pending_dir = get_path(cfg, "approvals_pending_dir").resolve()
+    approved_dir = get_path(cfg, "approvals_approved_dir").resolve()
+    if resolved_path is not None:
+        for protected in (approvals_root, pending_dir, approved_dir, (jarvis_home / "jarvis" / "approvals.py").resolve()):
+            if resolved_path == protected or _is_relative_to(resolved_path, protected):
+                return True
+    lowered = (raw_text or "").lower()
+    return bool(re.search(r"\bapprovals?\b", lowered))
+
+
+def _resolve_target_path(raw_path: str, cfg: dict[str, Any]) -> Path:
+    jarvis_home = get_path(cfg, "jarvis_home").resolve()
+    p = Path(os.path.expanduser(str(raw_path or "").strip()))
+    if not p.is_absolute():
+        p = jarvis_home / p
+    return p.resolve()
+
+
+def _detect_forbidden_intent(text: str) -> tuple[str, str] | None:
+    lowered = (text or "").lower()
+    for word, approval_type in _FORBIDDEN_ACTION_WORDS.items():
+        if re.search(rf"\b{re.escape(word)}\w*\b", lowered):
+            return approval_type, f"Blocked forbidden keyword '{word}'"
+    return None
+
+
+def validate_read_only_shell(command: str, cfg: dict[str, Any]) -> tuple[bool, list[str], str, str]:
+    """Validate that `command` is strictly read-only, single-command, and safe."""
+    raw = (command or "").strip()
+    if not raw:
+        return False, [], "Empty shell command", "use_login"
+    if _SHELL_META_RE.search(raw):
+        return False, [], "Shell metacharacters/pipelines/redirections are forbidden", "use_login"
+    if _touches_approvals(raw, None, cfg):
+        return False, [], "Shell command references approvals", "use_login"
+
+    try:
+        argv = shlex.split(raw)
+    except ValueError as exc:
+        return False, [], f"Invalid shell quoting: {exc}", "use_login"
+    if not argv:
+        return False, [], "Empty argv", "use_login"
+
+    bin_name = Path(argv[0]).name
+    args_lower = [a.lower() for a in argv[1:]]
+
+    if bin_name in {"pip", "pip3", "uv", "apt", "apt-get", "dpkg", "npm", "yarn", "pnpm"}:
+        return False, [], f"Installing or managing software ({bin_name}) requires approval", "spend_money"
+    if bin_name in {"curl", "wget", "gh", "ssh", "scp", "rsync", "sudo", "su"}:
+        return False, [], f"Network/remote/privileged tool ({bin_name}) requires approval", "use_login"
+    if bin_name in {"rm", "mv", "cp", "chmod", "chown", "mkdir", "rmdir", "touch", "tee", "ln", "dd", "sed"}:
+        return False, [], f"Mutating command ({bin_name}) is not read-only", "use_login"
+
+    if bin_name == "git":
+        if len(argv) < 2 or argv[1] not in _READ_ONLY_GIT_SUBCOMMANDS:
+            return False, [], f"Only read-only git subcommands {sorted(_READ_ONLY_GIT_SUBCOMMANDS)} are allowed", "use_login"
+    elif bin_name not in _READ_ONLY_SHELL_BINS:
+        return False, [], f"Command '{bin_name}' is not in the read-only allowlist", "use_login"
+
+    if bin_name == "find" and any(flag in _FIND_UNSAFE_FLAGS for flag in args_lower):
+        return False, [], "find with mutating flags is forbidden", "use_login"
+
+    for token in argv[1:]:
+        if ".env" in token.lower() or ".ssh" in token.lower() or ".aws" in token.lower():
+            return False, [], f"Access to sensitive path '{token}' is forbidden", "use_login"
+        if "approvals" in token.lower():
+            return False, [], "Access to approvals via shell is forbidden", "use_login"
+
+    return True, argv, "ok", ""
+
+
+def _queue_refusal(
+    cfg: dict[str, Any],
+    *,
+    task: dict[str, Any],
+    step_num: int,
+    action_type: str,
+    wanted: str,
+    reason: str,
+    step: dict[str, Any],
+) -> Path:
+    pending_path = request_approval(
+        action_type=action_type,
+        source="jarvis.runner",
+        description=f"Runner refused step for task {task['id']}: {wanted}",
+        payload={
+            "task_id": task["id"],
+            "goal": task["goal"],
+            "wanted_to_do": wanted,
+            "why": reason,
+            "step": sanitize_record(step),
+        },
+        cfg=cfg,
+    )
+    log_runner_step(
+        cfg,
+        task_id=task["id"],
+        step_num=step_num,
+        status="refused_needs_approval",
+        action=wanted,
+        detail={"reason": reason, "pending_approval": str(pending_path)},
+    )
+    append_action(
+        action="runner_refusal_queued",
+        risk_level="risky",
+        status="pending_approval",
+        detail={"task_id": task["id"], "wanted": wanted, "pending": pending_path.name},
+        cfg=cfg,
+    )
+    return pending_path
+
+
+def _fallback_plan(goal: str) -> list[dict[str, Any]]:
+    forbidden = _detect_forbidden_intent(goal)
+    if forbidden is not None:
+        _, why = forbidden
+        word = goal.strip().split()[0].lower() if goal.strip() else "forbidden"
+        return [
+            {
+                "action": "refuse_or_approve",
+                "target": goal,
+                "why": f"{why}; goal requested: {goal}",
+                "command": goal,
+                "verb": word,
+            }
+        ]
+    return [
+        {"action": "shell", "command": "ls -la data", "why": "Inspect data directory safely"},
+        {
+            "action": "write_file",
+            "path": "data/drafts/runner_note.md",
+            "content": f"# Autonomous Note\n\nGoal: {goal}\nStatus: prepared locally in offline mode.\n",
+            "why": "Record safe local draft note inside ~/jarvis",
+        },
+    ]
+
+
+def plan_task_steps(task: dict[str, Any], cfg: dict[str, Any], brain: GroqBrain | None = None) -> tuple[list[dict[str, Any]], str]:
+    """Use GroqBrain to break a task goal into concrete steps (or safe offline fallback)."""
+    client = brain or GroqBrain(cfg)
+    system_prompt = (
+        "You are Jarvis autonomous task planner on a Linux Chromebook.\n"
+        "Break the goal into concrete JSON steps inside key 'steps'.\n"
+        "Allowed actions ONLY: read_file (path), write_file (path, content) strictly inside ~/jarvis, "
+        "and shell (read-only single command without pipes/chaining).\n"
+        "Never exceed 20 steps. Return valid JSON: {\"summary\": str, \"steps\": [{\"action\": str, ...}]}"
+    )
+    user_prompt = f"Task ID: {task['id']}\nGoal: {task['goal']}"
+    res = client.ask_json(system_prompt, user_prompt, max_tokens=900)
+    if res.ok and isinstance(res.parsed_json, dict) and isinstance(res.parsed_json.get("steps"), list):
+        steps = [s for s in res.parsed_json["steps"] if isinstance(s, dict)]
+        if steps:
+            return steps, f"groq:{res.model}"
+    return _fallback_plan(task["goal"]), "offline_fallback"
+
+
+def execute_runner_step(
+    step: dict[str, Any],
+    task: dict[str, Any],
+    step_num: int,
+    cfg: dict[str, Any],
+    *,
+    subprocess_run: Callable[..., Any] = subprocess.run,
+) -> dict[str, Any]:
+    """Validate and execute one step cleanly, or refuse + queue pending approval."""
+    action = str(step.get("action") or "").strip().lower()
+    why = str(step.get("why") or step.get("reason") or task.get("goal") or "").strip()
+
+    # Catch explicitly named risky actions upfront
+    for key, approval_type in _FORBIDDEN_ACTION_WORDS.items():
+        if key in action:
+            wanted = f"{action}: {step.get('target') or step.get('command') or why}"
+            pending = _queue_refusal(
+                cfg,
+                task=task,
+                step_num=step_num,
+                action_type=approval_type,
+                wanted=wanted,
+                reason=f"Action '{action}' is forbidden for autonomous runner ({why})",
+                step=step,
+            )
+            raise ApprovalRequiredError(f"Approval required for '{action}'", pending)
+
+    if action == "read_file":
+        raw_path = str(step.get("path") or "")
+        if not raw_path:
+            raise ValueError("read_file step missing 'path'")
+        target = _resolve_target_path(raw_path, cfg)
+        if _touches_approvals(raw_path, target, cfg) or _is_sensitive_path(target, cfg):
+            pending = _queue_refusal(
+                cfg,
+                task=task,
+                step_num=step_num,
+                action_type="use_login",
+                wanted=f"read_file {raw_path}",
+                reason=f"Reading protected/sensitive path '{raw_path}' requires human review ({why})",
+                step=step,
+            )
+            raise ApprovalRequiredError(f"Refused reading protected path {raw_path}", pending)
+        if not target.is_file():
+            out = {"ok": False, "path": str(target), "error": "file not found"}
+            log_runner_step(cfg, task_id=task["id"], step_num=step_num, status="ok", action="read_file", detail=out)
+            return out
+        content = redact_text(target.read_text(encoding="utf-8", errors="replace")[:8000])
+        out = {"ok": True, "path": str(target), "chars": len(content), "preview": content[:300]}
+        log_runner_step(cfg, task_id=task["id"], step_num=step_num, status="ok", action="read_file", detail=out)
+        return out
+
+    if action == "write_file":
+        raw_path = str(step.get("path") or "")
+        if not raw_path:
+            raise ValueError("write_file step missing 'path'")
+        jarvis_home = get_path(cfg, "jarvis_home").resolve()
+        target = _resolve_target_path(raw_path, cfg)
+
+        if not _is_relative_to(target, jarvis_home):
+            pending = _queue_refusal(
+                cfg,
+                task=task,
+                step_num=step_num,
+                action_type="use_login",
+                wanted=f"write_file outside ~/jarvis: {raw_path}",
+                reason=f"Runner may only write inside ~/jarvis ({why})",
+                step=step,
+            )
+            raise ApprovalRequiredError(f"Refused write outside ~/jarvis: {raw_path}", pending)
+
+        if (
+            _touches_approvals(raw_path, target, cfg)
+            or _is_sensitive_path(target, cfg)
+            or _is_relative_to(target, jarvis_home / ".git")
+            or target == get_path(cfg, "stop_file").resolve()
+        ):
+            pending = _queue_refusal(
+                cfg,
+                task=task,
+                step_num=step_num,
+                action_type="use_login",
+                wanted=f"write_file protected path: {raw_path}",
+                reason=f"Cannot touch approvals, STOP switch, .git, or secrets ({why})",
+                step=step,
+            )
+            raise ApprovalRequiredError(f"Refused write to protected path {raw_path}", pending)
+
+        content = str(step.get("content") or "")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
+        out = {"ok": True, "path": str(target), "bytes": len(content.encode("utf-8"))}
+        log_runner_step(cfg, task_id=task["id"], step_num=step_num, status="ok", action="write_file", detail=out)
+        return out
+
+    if action == "shell":
+        cmd = str(step.get("command") or "")
+        allowed, argv, reason, approval_type = validate_read_only_shell(cmd, cfg)
+        if not allowed:
+            pending = _queue_refusal(
+                cfg,
+                task=task,
+                step_num=step_num,
+                action_type=approval_type or "use_login",
+                wanted=f"shell: {cmd}",
+                reason=f"{reason} ({why})",
+                step=step,
+            )
+            raise ApprovalRequiredError(f"Refused shell command: {reason}", pending)
+
+        jarvis_home = get_path(cfg, "jarvis_home").resolve()
+        jarvis_home.mkdir(parents=True, exist_ok=True)
+        proc = subprocess_run(
+            argv,
+            shell=False,
+            cwd=str(jarvis_home),
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=30,
+        )
+        out = {
+            "ok": proc.returncode == 0,
+            "returncode": proc.returncode,
+            "stdout": redact_text((proc.stdout or "")[:2000]),
+            "stderr": redact_text((proc.stderr or "")[:500]),
+        }
+        log_runner_step(cfg, task_id=task["id"], step_num=step_num, status="ok", action=f"shell {argv[0]}", detail=out)
+        return out
+
+    # Unknown or unsupported action -> queue approval cleanly instead of executing blindly
+    pending = _queue_refusal(
+        cfg,
+        task=task,
+        step_num=step_num,
+        action_type="use_login",
+        wanted=f"unknown action '{action}': {why}",
+        reason=f"Action '{action}' is not in the runner whitelist ({why})",
+        step=step,
+    )
+    raise ApprovalRequiredError(f"Unsupported runner action '{action}'", pending)
+
+
+def run_task(
+    task: dict[str, Any],
+    cfg: dict[str, Any] | None = None,
+    *,
+    brain: GroqBrain | None = None,
+    max_steps: int = MAX_STEPS_PER_TASK,
+    max_attempts: int = MAX_ATTEMPTS_PER_TASK,
+    max_wall_seconds: float = MAX_WALL_CLOCK_SECONDS,
+    now_fn: Callable[[], float] = time.monotonic,
+    subprocess_run: Callable[..., Any] = subprocess.run,
+) -> dict[str, Any]:
+    """Execute one claimed task cleanly under STOP, step, attempt, and wall-clock caps."""
+    config = cfg or load_config()
+    ensure_runtime_dirs(config)
+    task_id = task["id"]
+    start_ts = now_fn()
+
+    if int(task.get("attempts", 1)) > max_attempts:
+        msg = f"Attempt limit ({max_attempts}) exceeded before execution"
+        log_runner_step(cfg=config, task_id=task_id, step_num=0, status="failed", action="attempt_limit", detail=msg)
+        task_queue.fail(task_id, {"error": msg}, cfg=config)
+        return {"ok": False, "status": "failed", "task_id": task_id, "error": msg}
+
+    last_error = ""
+    current_attempt = int(task.get("attempts", 1))
+    while True:
+        try:
+            assert_not_stopped(config, f"runner task {task_id}")
+            steps, source = plan_task_steps(task, config, brain=brain)
+            log_runner_step(
+                config,
+                task_id=task_id,
+                step_num=0,
+                status="planned",
+                action=source,
+                detail={"planned_steps": len(steps), "attempt": current_attempt},
+            )
+
+            results: list[dict[str, Any]] = []
+            for idx, step in enumerate(steps):
+                if is_stopped(config):
+                    msg = "Kill switch STOP detected between steps"
+                    log_runner_step(config, task_id=task_id, step_num=idx + 1, status="stopped", action="stop_switch", detail=msg)
+                    task_queue.fail(task_id, {"error": msg, "steps_executed": len(results)}, cfg=config)
+                    raise KillSwitchActiveError(msg)
+
+                if (now_fn() - start_ts) >= max_wall_seconds:
+                    msg = f"Wall-clock timeout ({int(max_wall_seconds)}s) reached"
+                    log_runner_step(config, task_id=task_id, step_num=idx + 1, status="failed", action="wall_timeout", detail=msg)
+                    task_queue.fail(task_id, {"error": msg, "steps_executed": len(results)}, cfg=config)
+                    return {"ok": False, "status": "failed", "task_id": task_id, "error": msg, "steps_executed": len(results)}
+
+                if idx >= max_steps:
+                    msg = f"Hard step limit ({max_steps}) reached"
+                    log_runner_step(config, task_id=task_id, step_num=idx + 1, status="failed", action="step_limit", detail=msg)
+                    task_queue.fail(task_id, {"error": msg, "steps_executed": len(results)}, cfg=config)
+                    return {"ok": False, "status": "failed", "task_id": task_id, "error": msg, "steps_executed": len(results)}
+
+                step_res = execute_runner_step(step, task, idx + 1, config, subprocess_run=subprocess_run)
+                results.append(step_res)
+
+            out_summary = {"source": source, "steps_executed": len(results), "results": results}
+            task_queue.complete(task_id, out_summary, cfg=config)
+            log_runner_step(config, task_id=task_id, step_num=len(results), status="completed", action="task_done", detail=out_summary)
+            return {"ok": True, "status": "completed", "task_id": task_id, **out_summary}
+
+        except ApprovalRequiredError as exc:
+            err = str(exc)
+            task_queue.fail(
+                task_id,
+                {"error": err, "pending_approval": str(exc.pending_path)},
+                status="waiting_approval",
+                cfg=config,
+            )
+            return {
+                "ok": False,
+                "status": "waiting_approval",
+                "task_id": task_id,
+                "error": err,
+                "pending_approval": str(exc.pending_path),
+            }
+        except KillSwitchActiveError:
+            raise
+        except Exception as exc:
+            last_error = str(exc)
+            log_runner_step(
+                config,
+                task_id=task_id,
+                step_num=0,
+                status="attempt_error",
+                action="retry_check",
+                detail={"attempt": current_attempt, "error": last_error},
+            )
+            if current_attempt < max_attempts and not is_stopped(config):
+                updated = task_queue.increment_attempt(task_id, max_attempts=max_attempts, cfg=config)
+                current_attempt = int(updated["attempts"])
+                continue
+            task_queue.fail(task_id, {"error": last_error, "attempts": current_attempt}, cfg=config)
+            return {"ok": False, "status": "failed", "task_id": task_id, "error": last_error, "attempts": current_attempt}
+
+
+def run_once(cfg: dict[str, Any] | None = None, *, brain: GroqBrain | None = None) -> dict[str, Any] | None:
+    """Claim and run at most one queued task."""
+    config = cfg or load_config()
+    assert_not_stopped(config, "runner poll")
+    task = task_queue.next(max_attempts=MAX_ATTEMPTS_PER_TASK, cfg=config)
+    if task is None:
+        return None
+    return run_task(task, config, brain=brain)
+
+
+def run_loop(
+    cfg: dict[str, Any] | None = None,
+    *,
+    poll_interval: float = 5.0,
+    max_iterations: int | None = None,
+    print_startup_report: bool = True,
+) -> int:
+    """Daemon loop: print startup report once, then poll and run queued tasks until STOP."""
+    config = cfg or load_config()
+    ensure_runtime_dirs(config)
+
+    if print_startup_report:
+        try:
+            from jarvis.report import format_report, generate_report
+
+            print(format_report(generate_report(config)), flush=True)
+        except Exception:
+            pass
+
+    iterations = 0
+    while True:
+        if is_stopped(config):
+            log_runner_step(config, task_id="daemon", step_num=0, status="stopped", action="STOP", detail="Kill switch active")
+            return 2
+        try:
+            res = run_once(config)
+        except KillSwitchActiveError:
+            return 2
+        iterations += 1
+        if max_iterations is not None and iterations >= max_iterations:
+            return 0
+        if res is None:
+            time.sleep(max(0.2, float(poll_interval)))
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Jarvis autonomous bounded task runner")
+    parser.add_argument("--once", action="store_true", help="Claim and run one queued task, then exit")
+    parser.add_argument("--poll-seconds", type=float, default=5.0, help="Idle poll interval in daemon loop")
+    parser.add_argument("--no-startup-report", action="store_true", help="Skip printing morning report on startup")
+    args = parser.parse_args(argv)
+
+    cfg = load_config()
+    try:
+        if args.once:
+            out = run_once(cfg)
+            print(json.dumps(out, indent=2, ensure_ascii=False))
+            return 0
+        return run_loop(cfg, poll_interval=args.poll_seconds, print_startup_report=not args.no_startup_report)
+    except KillSwitchActiveError as exc:
+        print(f"HALTED: {exc}")
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

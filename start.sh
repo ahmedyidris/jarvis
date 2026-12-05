@@ -53,3 +53,7 @@ case "$TARGET" in
     exit 1
     ;;
 esac
+
+if [ -f "$JARVIS_DIR/jarvis/report.py" ]; then
+  "$PYTHON_BIN" -m jarvis.report || true
+fi

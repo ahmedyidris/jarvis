@@ -83,3 +83,23 @@
 21. **Hands-free `--voice` microphone loop using pure-stdlib PCM silence & keypress detection (`jarvis/voice.py`, `talk.sh`)**:
    - **Decision**: Added `record_voice_turn()` (using `arecord -t raw -f S16_LE -r 16000 -c 1`, `array('h')` RMS energy calculation to stop after trailing silence or non-blocking `select` keypress, then writing WAV via stdlib `wave`) and extended `run_voice_loop(..., voice=True)` + `./talk.sh --voice` while keeping `--loop` unchanged and injecting mockable `record_fn`/`transcribe_fn`/`popen_fn`/`keypress_fn` parameters.
    - **Reason**: Works across Python 3.11 and 3.13 without deprecated `audioop` or external recording packages, tolerates headless non-TTY containers, and stops cleanly when speaking or typing `stop`.
+
+22. **Autonomy checkpoint & `autonomy-1206` branch**:
+   - **Decision**: Preserved the user's `config.json` change (`stt_model: "small"`), updated `test_phase_c`'s isolated test setup to pin `stt_model = "tiny"` without altering test assertions, added `*.pid` to `.gitignore`, and created checkpoint commit `f9f670a` on branch `autonomy-1206`.
+   - **Reason**: Keeps the user's live Whisper preference intact while isolating unit tests and keeping runtime `data/jarvisd.pid` out of git.
+
+23. **Atomic file-locked task queue (`jarvis/queue.py`, `data/queue.json`)**:
+   - **Decision**: Implemented `jarvis/queue.py` (`add`, `list`, `next`, `complete`, `fail`, `increment_attempt`, plus CLI) backed by `data/queue.json`, using `fcntl.flock` on a sibling lockfile and atomic temp-file writes (`mkstemp` + `flush` + `os.fsync` + `os.replace`). Claiming via `next()` transitions `status` from `"queued"` to `"running"` inside the lock before returning.
+   - **Reason**: Guarantees no two workers or calls can claim the same task twice and prevents partial JSON corruption on crash or disk errors.
+
+24. **Strict runner sandbox, refusal-to-approval queue, STOP & hard caps (`jarvis/runner.py`)**:
+   - **Decision**: Restricted runner actions to non-secret `read_file`, `write_file` strictly inside `~/jarvis` (excluding `approvals/`, `.git/`, `STOP`, and `.env*`), and `shell=False` single-command execution against a read-only allowlist (rejecting pipes, redirections, `pip`/`apt`/mutators, or `approvals` references). Refused steps call `request_approval()` in `jarvis/approvals.py` directly (never touching `approvals/approved/`), check `STOP` before every step, and enforce 20 steps/task, 3 attempts/task, and 45 minutes wall-clock/task with JSON-line logs in `logs/runner/YYYY-MM-DD.log`.
+   - **Reason**: Gives Jarvis autonomous progress using `GroqBrain` (or safe local offline fallback) without letting Jarvis approve itself, install packages, post externally, or run indefinitely.
+
+25. **Single-instance `jarvisd` daemon launcher (`./jarvis-daemon`) & isolated `JARVIS_CONFIG` env hook**:
+   - **Decision**: Built executable `./jarvis-daemon {start|stop|status}` using `nohup "$PYTHON_BIN" -m jarvis.runner`, `data/jarvisd.pid`, `/proc/$pid/cmdline` verification (`jarvis.runner`), and `logs/daemon.log`, starting nothing else. Added optional `JARVIS_CONFIG` lookup in `jarvis/config.py`.
+   - **Reason**: Prevents duplicate `jarvisd` instances or stale PID collisions without `systemd`, `supervisord`, or extra workers, while letting tests exercise real `nohup` start/status/stop cleanly in temp directories.
+
+26. **Morning report & startup summary (`jarvis/report.py`, `./jarvis-report`)**:
+   - **Decision**: Implemented `jarvis/report.py` and `./jarvis-report` summarizing queued, ran, completed, failed, and pending approval items from `data/queue.json`, `logs/runner/*.log`, and `approvals/pending/`. Wired `./jarvis-daemon start`, `./start.sh`, and `jarvis.runner` `run_loop` to print it once at startup.
+   - **Reason**: Gives immediate visibility into what Jarvis did autonomously and what requires manual approval whenever Jarvis is started.

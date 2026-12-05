@@ -22,7 +22,9 @@ def _expand(path_str: str, base_dir: Path) -> Path:
 
 def load_config(config_path: str | Path | None = None) -> dict[str, Any]:
     """Load config.json and resolve configured directory paths."""
-    cfg_file = Path(config_path).expanduser().resolve() if config_path else DEFAULT_CONFIG_PATH
+    env_cfg = os.environ.get("JARVIS_CONFIG", "").strip()
+    selected = config_path or env_cfg or None
+    cfg_file = Path(selected).expanduser().resolve() if selected else DEFAULT_CONFIG_PATH
     with cfg_file.open("r", encoding="utf-8") as fh:
         cfg: dict[str, Any] = json.load(fh)
 

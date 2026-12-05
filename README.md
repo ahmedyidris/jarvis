@@ -4,7 +4,7 @@ Jarvis is a lightweight, free-first AI assistant built for your Chromebook Linux
 
 ---
 
-## Quick Start: The 4 Essential Commands
+## Quick Start: The 5 Essential Commands
 
 Open your terminal inside `~/jarvis`:
 
@@ -43,7 +43,25 @@ cd ~/jarvis && ./start.sh
 cd ~/jarvis && ./status.sh
 ```
 
-### 4. Stop Jarvis (normal stop vs. emergency kill switch)
+### 4. Autonomous Background Daemon & Morning Report
+- **Queue a task for Jarvis to run on its own:**
+  ```bash
+  cd ~/jarvis && python3 -m jarvis.queue add "Summarize today's clip drafts"
+  cd ~/jarvis && python3 -m jarvis.queue list
+  ```
+- **Start / check / stop the single autonomous daemon (`jarvisd` -> `data/jarvisd.pid`, logs to `logs/daemon.log` & `logs/runner/YYYY-MM-DD.log`):**
+  ```bash
+  cd ~/jarvis && ./jarvis-daemon start
+  cd ~/jarvis && ./jarvis-daemon status
+  cd ~/jarvis && ./jarvis-daemon stop
+  ```
+  *(Prints the morning report once on startup. The runner may read files, write inside `~/jarvis`, and run read-only shell commands, with hard caps of 20 steps, 3 attempts, and 45 minutes per task. Anything that would post, send, spend, log in, install software, write outside `~/jarvis`, or touch `approvals/` is refused and written to `approvals/pending/`.)*
+- **Read the morning report anytime:**
+  ```bash
+  cd ~/jarvis && ./jarvis-report
+  ```
+
+### 5. Stop Jarvis (normal stop vs. emergency kill switch)
 - **Stop background services normally:**
   ```bash
   cd ~/jarvis && ./stop.sh
@@ -84,6 +102,7 @@ Jarvis runs safely offline out of the box using local rules and Second Brain sea
 - **Core Settings**: [config.json](file:///home/ahmedyidris/jarvis/config.json) (models, voice, memory, safety RAM limits, schedule, clip size, paper watchlist) and [config/voice-manifest.json](file:///home/ahmedyidris/jarvis/config/voice-manifest.json)
 - **Skills Catalog & On-Demand Loader**: [jarvis/skills.py](file:///home/ahmedyidris/jarvis/jarvis/skills.py) + `~/jarvis/skills/` (`python3 -m jarvis.skills --list` lists all skills by name & description; `python3 -m jarvis.skills --load <skill-name>` prints a skill's `SKILL.md`)
 - **Voice Routing & Arabic Optional Engine**: [jarvis/voice_router.py](file:///home/ahmedyidris/jarvis/jarvis/voice_router.py) (routes by language, accent, and gender with safe default fallback) and [jarvis/engines/egtts.py](file:///home/ahmedyidris/jarvis/jarvis/engines/egtts.py) (optional lazy-loaded Arabic TTS)
+- **Autonomous Queue, Runner & Report**: [jarvis/queue.py](file:///home/ahmedyidris/jarvis/jarvis/queue.py) (`data/queue.json`), [jarvis/runner.py](file:///home/ahmedyidris/jarvis/jarvis/runner.py) (`logs/runner/YYYY-MM-DD.log`), [jarvis-daemon](file:///home/ahmedyidris/jarvis/jarvis-daemon) (`data/jarvisd.pid`), [jarvis/report.py](file:///home/ahmedyidris/jarvis/jarvis/report.py) / [jarvis-report](file:///home/ahmedyidris/jarvis/jarvis-report)
 - **Task Core & Safe Executor**: [jarvis/core.py](file:///home/ahmedyidris/jarvis/jarvis/core.py) (`python3 -m jarvis.core --goal "..."`, `--list-tools`, `--list-tasks`)
 - **Second Brain Memory**: `~/jarvis/data/memory/` ([index.md](file:///home/ahmedyidris/jarvis/data/memory/index.md), `wiki/`, `raw/`, `log.md`, `memory.sqlite` FTS5 search)
 - **Daily Income Autonomy**: [jarvis/autonomy.py](file:///home/ahmedyidris/jarvis/jarvis/autonomy.py) (`python3 -m jarvis.autonomy --run` proposes today's Top 3 income actions and saves local drafts in `~/jarvis/data/drafts/`)
