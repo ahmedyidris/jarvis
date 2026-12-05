@@ -18,10 +18,119 @@ from jarvis.clipper import probe_video
 SAFE_TOP_PX = 128
 SAFE_BOTTOM_PX = 1024
 MIN_SIDE_EDGE_PX = 8
+CAPTION_MARGIN_LR_PX = 40
+DEFAULT_MAX_FONT_SIZE = 46
+DEFAULT_MIN_FONT_SIZE = 24
+DEFAULT_FIT_GROUP_FONT_SIZE = 34
 MIN_SAFE_INK_PX = 40
 DIFF_CHANNEL_SUM_THRESHOLD = 75
 DEFAULT_WIDTH = 720
 DEFAULT_HEIGHT = 1280
+
+# Per-character advance ratios (width / font_size) calibrated for DejaVu Sans Bold with Margin/Outline slack.
+_CHAR_EM_ADVANCES: dict[str, float] = {
+    " ": 0.34,
+    "!": 0.40,
+    '"': 0.50,
+    "'": 0.30,
+    ",": 0.34,
+    "-": 0.42,
+    ".": 0.34,
+    ":": 0.36,
+    ";": 0.36,
+    "?": 0.54,
+    "I": 0.38,
+    "J": 0.42,
+    "L": 0.62,
+    "M": 1.00,
+    "W": 1.08,
+    "i": 0.34,
+    "j": 0.36,
+    "l": 0.34,
+    "f": 0.42,
+    "r": 0.46,
+    "t": 0.44,
+    "m": 1.00,
+    "w": 0.88,
+}
+
+
+def _char_em_width(ch: str) -> float:
+    if ch in _CHAR_EM_ADVANCES:
+        return _CHAR_EM_ADVANCES[ch]
+    if "A" <= ch <= "Z":
+        if ch in ("G", "O", "Q", "D", "C"):
+            return 0.82
+        if ch in ("F", "P", "E", "T", "Z", "S"):
+            return 0.68
+        return 0.78
+    if "0" <= ch <= "9":
+        return 0.66
+    return 0.64
+
+
+def estimate_line_width_px(
+    line: str,
+    font_size: int | float,
+    *,
+    outline_px: int = 4,
+    shadow_px: int = 2,
+) -> float:
+    """Estimate rendered width in pixels for DejaVu Sans Bold including outline and shadow."""
+    if not line:
+        return 0.0
+    em_sum = sum(_char_em_width(ch) for ch in line)
+    return (em_sum * float(font_size) * 1.06) + (2.0 * outline_px) + float(shadow_px)
+
+
+def fit_phrase_to_two_lines(
+    text: str,
+    *,
+    width: int = DEFAULT_WIDTH,
+    margin_px: int = CAPTION_MARGIN_LR_PX,
+    max_font_size: int = DEFAULT_MAX_FONT_SIZE,
+    min_font_size: int = DEFAULT_MIN_FONT_SIZE,
+    outline_px: int = 4,
+    shadow_px: int = 2,
+) -> tuple[list[str], int]:
+    """Wrap phrase into <=2 balanced lines and pick largest font_size fitting inside width - 2*margin_px."""
+    tokens = [tok for tok in text.split() if tok]
+    if not tokens:
+        return [], max_font_size
+
+    max_line_px = max(120.0, float(width - (2 * margin_px)))
+    one_line = " ".join(tokens)
+
+    # Compute the most balanced two-line split if multiple words exist.
+    best_two_lines = [one_line]
+    if len(tokens) > 1:
+        best_score = float("inf")
+        for split_idx in range(1, len(tokens)):
+            l1 = " ".join(tokens[:split_idx])
+            l2 = " ".join(tokens[split_idx:])
+            w1 = estimate_line_width_px(l1, 100.0, outline_px=0, shadow_px=0)
+            w2 = estimate_line_width_px(l2, 100.0, outline_px=0, shadow_px=0)
+            widest = max(w1, w2)
+            imbalance = abs(w1 - w2) * 0.15
+            score = widest + imbalance
+            if score < best_score:
+                best_score = score
+                best_two_lines = [l1, l2]
+
+    # Prefer 1 line only when it fits comfortably at full max_font_size.
+    if estimate_line_width_px(one_line, max_font_size, outline_px=outline_px, shadow_px=shadow_px) <= max_line_px:
+        return [one_line], max_font_size
+
+    candidate_lines = best_two_lines if len(tokens) > 1 else [one_line]
+    for fs in range(max_font_size, min_font_size - 1, -1):
+        widest_px = max(
+            estimate_line_width_px(ln, fs, outline_px=outline_px, shadow_px=shadow_px)
+            for ln in candidate_lines
+        )
+        if widest_px <= max_line_px:
+            return candidate_lines, fs
+
+    return candidate_lines, min_font_size
 
 
 class CaptionVerificationError(RuntimeError):
@@ -62,10 +171,12 @@ def _group_words_into_phrases(
     window_start: float,
     window_end: float,
     *,
-    max_words: int = 4,
-    max_chars: int = 32,
+    max_words: int = 6,
+    width: int = DEFAULT_WIDTH,
+    margin_px: int = CAPTION_MARGIN_LR_PX,
+    min_group_font_size: int = DEFAULT_FIT_GROUP_FONT_SIZE,
 ) -> list[dict[str, Any]]:
-    """Convert word timestamps inside [window_start, window_end] into display phrases."""
+    """Convert word timestamps inside [window_start, window_end] into width-fitted <=2-line phrases."""
     clip_len = max(0.1, round(window_end - window_start, 3))
     clipped: list[dict[str, Any]] = []
     for item in words:
@@ -90,10 +201,22 @@ def _group_words_into_phrases(
 
     phrases: list[dict[str, Any]] = []
     buf: list[dict[str, Any]] = []
-    buf_chars = 0
+    max_line_px = max(120.0, float(width - (2 * margin_px)))
+
+    def _fits_buf(cand_words: list[dict[str, Any]]) -> bool:
+        lines, fs = fit_phrase_to_two_lines(
+            " ".join(x["word"] for x in cand_words),
+            width=width,
+            margin_px=margin_px,
+            min_font_size=min_group_font_size,
+        )
+        if not lines or len(lines) > 2:
+            return False
+        widest = max(estimate_line_width_px(ln, fs) for ln in lines)
+        return fs >= min_group_font_size and widest <= max_line_px
 
     def _flush() -> None:
-        nonlocal buf, buf_chars
+        nonlocal buf
         if not buf:
             return
         phrases.append(
@@ -104,15 +227,13 @@ def _group_words_into_phrases(
             }
         )
         buf = []
-        buf_chars = 0
 
     for w in clipped:
         tok = w["word"]
-        projected = buf_chars + (1 if buf else 0) + len(tok)
-        if buf and (len(buf) >= max_words or projected > max_chars):
+        cand = buf + [w]
+        if buf and (len(cand) > max_words or not _fits_buf(cand)):
             _flush()
         buf.append(w)
-        buf_chars += (1 if len(buf) > 1 else 0) + len(tok)
         if tok.rstrip("\"'”’)]").endswith((".", "!", "?", ",", ";", ":")) and len(buf) >= 2:
             _flush()
     _flush()
@@ -138,18 +259,18 @@ def build_ass_subtitles(
     *,
     width: int = DEFAULT_WIDTH,
     height: int = DEFAULT_HEIGHT,
-    words_per_phrase: int = 4,
+    margin_lr: int = CAPTION_MARGIN_LR_PX,
+    words_per_phrase: int = 6,
 ) -> tuple[str, int]:
-    """Generate ASS subtitle script centered in safe band (y strictly inside 128..1024)."""
-    font_size = max(42, int(round(width * 0.072)))
-    margin_lr = max(40, int(round(width * 0.08)))
-    safe_y = int(round(height * 0.5))
+    """Generate ASS subtitle script wrapped to <=2 lines, fitted inside horizontal margins."""
+    max_font = max(32, min(DEFAULT_MAX_FONT_SIZE, int(round(width * 0.064))))
+    min_font = DEFAULT_MIN_FONT_SIZE
 
     header = "\n".join(
         [
             "[Script Info]",
             "ScriptType: v4.00+",
-            "WrapStyle: 2",
+            "WrapStyle: 0",
             "ScaledBorderAndShadow: yes",
             f"PlayResX: {width}",
             f"PlayResY: {height}",
@@ -162,7 +283,7 @@ def build_ass_subtitles(
                 "Alignment, MarginL, MarginR, MarginV, Encoding"
             ),
             (
-                f"Style: Default,DejaVu Sans,{font_size},&H00FFFFFF,&H0000FFFF,"
+                f"Style: Default,DejaVu Sans,{max_font},&H00FFFFFF,&H0000FFFF,"
                 f"&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,4,2,5,"
                 f"{margin_lr},{margin_lr},40,1"
             ),
@@ -177,18 +298,28 @@ def build_ass_subtitles(
         window_start,
         window_end,
         max_words=words_per_phrase,
+        width=width,
+        margin_px=margin_lr,
     )
 
     dialogue_lines: list[str] = []
-    pos_x = width // 2
     for ph in phrases:
-        txt = _escape_ass_text(ph["text"])
-        if not txt:
+        lines, fs = fit_phrase_to_two_lines(
+            ph["text"],
+            width=width,
+            margin_px=margin_lr,
+            max_font_size=max_font,
+            min_font_size=min_font,
+        )
+        escaped_lines = [_escape_ass_text(ln) for ln in lines if _escape_ass_text(ln)]
+        if not escaped_lines:
             continue
+        rendered_text = r"\N".join(escaped_lines[:2])
         start_str = _format_ass_time(ph["start"])
         end_str = _format_ass_time(ph["end"])
+        prefix = f"{{\\fs{fs}}}" if fs != max_font else ""
         dialogue_lines.append(
-            f"Dialogue: 0,{start_str},{end_str},Default,,0,0,0,,{{\\an5\\pos({pos_x},{safe_y})}}{txt}"
+            f"Dialogue: 0,{start_str},{end_str},Default,,{margin_lr},{margin_lr},40,,{prefix}{rendered_text}"
         )
 
     full_ass = header + ("\n" + "\n".join(dialogue_lines) if dialogue_lines else "") + "\n"
@@ -513,7 +644,7 @@ def render_window_captions(
     if event_count == 0:
         raise CaptionVerificationError("Frame check failed: ASS subtitle builder produced zero dialogue events")
 
-    phrases = _group_words_into_phrases(words, start_s, end_s)
+    phrases = _group_words_into_phrases(words, start_s, end_s, width=width)
     clip_mid = max(0.0, (end_s - start_s) * 0.5)
     sample_t = clip_mid
     if phrases:

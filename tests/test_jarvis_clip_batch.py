@@ -14,6 +14,7 @@ from unittest.mock import patch
 
 import logging
 from jarvis.captions import (
+    CAPTION_MARGIN_LR_PX,
     CaptionVerificationError,
     SAFE_BOTTOM_PX,
     SAFE_TOP_PX,
@@ -21,6 +22,7 @@ from jarvis.captions import (
     burn_captions_ass,
     compute_word_error_rate,
     extract_verification_frame,
+    fit_phrase_to_two_lines,
     inspect_caption_frame_diff,
     render_window_captions,
 )
@@ -292,7 +294,7 @@ class ClipBatchTests(unittest.TestCase):
         _make_tiny_mp4(talk, duration=22.0)
         _make_tiny_mp4(short, duration=10.0)
 
-        talk_segs = self._build_timed_sentences([(0.0, 21.5, ["First", "short", "part.", "Second", "part", "done."])])
+        talk_segs = self._build_timed_sentences([(0.0, 21.5, ["Complete", "twenty", "one", "second", "thought."])])
         short_segs = self._build_timed_sentences([(0.0, 9.5, ["Too", "short", "clip."])])
 
         def fake_transcribe(video_path, _cfg, _logger, *, has_audio=True, meta_out=None):
@@ -344,7 +346,9 @@ class ClipBatchTests(unittest.TestCase):
         self.assertIn("PlayResX: 720", ass_text)
         self.assertIn("PlayResY: 1280", ass_text)
         self.assertIn("DejaVu Sans", ass_text)
-        self.assertIn(r"\pos(360,640)", ass_text)
+        self.assertIn("WrapStyle: 0", ass_text)
+        self.assertNotIn("WrapStyle: 2", ass_text)
+        self.assertIn(",40,40,40,1", ass_text)
 
     def test_frame_diff_check_blank_bright_unsafe_and_valid(self) -> None:
         log = logging.getLogger("test.captions")
@@ -489,6 +493,91 @@ class ClipBatchTests(unittest.TestCase):
         )
         self.assertEqual(compute_word_error_rate("one two three four", "one two nine four"), 0.25)
         self.assertEqual(compute_word_error_rate("", ""), 0.0)
+
+    def test_ten_real_phrases_fit_two_lines_within_40px_margins(self) -> None:
+        log = logging.getLogger("test.captions.fit")
+        phrases = [
+            "What most people never understand",
+            "WHY WOULD ANYONE WATCH THIS NOW",
+            "MOM WANTS MORE MONEY MONTHLY NOW",
+            "This is the part nobody tells you",
+            "I tried it for thirty days",
+            "Here is what happened next",
+            "Nobody expected this to work",
+            "The first attempt failed completely",
+            "Watch what happens at the end",
+            "This changed everything for me",
+        ]
+
+        # 1) Static fitter guarantees <=2 lines & no character-count truncation
+        for phrase in phrases:
+            lines, fs = fit_phrase_to_two_lines(phrase, width=720, margin_px=CAPTION_MARGIN_LR_PX)
+            self.assertGreaterEqual(len(lines), 1)
+            self.assertLessEqual(len(lines), 2, msg=f"Phrase wrapped to >2 lines: {lines}")
+            self.assertEqual(" ".join(lines), phrase)
+            self.assertGreaterEqual(fs, 24)
+
+        # 2) Build a single 5s clip holding all 10 phrases cleanly (0.5s each), burn once, inspect every frame's ink
+        words: list[dict] = []
+        for idx, phrase in enumerate(phrases):
+            t0 = idx * 0.5
+            tokens = phrase.split()
+            step = 0.44 / len(tokens)
+            for w_idx, tok in enumerate(tokens):
+                # End last token of phrase with period boundary or flush naturally via 0.5s buckets?
+                # Build separate Dialogue events per phrase using sentence-like end punctuation OR direct helper test.
+                tok_text = tok if w_idx + 1 < len(tokens) else f"{tok}"
+                words.append({"word": tok_text, "start": round(t0 + w_idx * step, 3), "end": round(t0 + (w_idx + 0.9) * step, 3)})
+
+        base_mp4 = self.tmp / "fit_ten_base.mp4"
+        _make_tiny_mp4(base_mp4, duration=len(phrases) * 0.5, size="720x1280", color="navy")
+        before_png = extract_verification_frame(base_mp4, self.tmp / "fit_before.png", timestamp_s=0.25)
+
+        # Build ASS with one phrase per 0.5s slot explicitly via build_ass_subtitles (one phrase per window call)
+        slot_mp4 = self.tmp / "fit_ten_burned.mp4"
+        shutil.copy2(base_mp4, slot_mp4)
+        all_header: str | None = None
+        all_dialogues: list[str] = []
+        for idx, phrase in enumerate(phrases):
+            t0 = idx * 0.5
+            p_words = [
+                {"word": tok, "start": round(t0 + w_idx * (0.44 / len(phrase.split())), 3), "end": round(t0 + (w_idx + 0.9) * (0.44 / len(phrase.split())), 3)}
+                for w_idx, tok in enumerate(phrase.split())
+            ]
+            # Use max_words >= len(tokens) default (7/phrase here max 7 words in "This is the part nobody tells you")
+            slot_ass, cnt = build_ass_subtitles(p_words, t0, t0 + 0.5, words_per_phrase=8)
+            self.assertEqual(cnt, 1, msg=f"Expected 1 subtitle event for phrase {phrase!r}, got {cnt}")
+            lines = slot_ass.splitlines()
+            if all_header is None:
+                ev_idx = lines.index("[Events]")
+                all_header = "\n".join(lines[: ev_idx + 2])
+            for dl in lines:
+                if dl.startswith("Dialogue:"):
+                    # Offset relative Dialogue times (0:00:00.xx) to slot t0
+                    parts = dl.split(",", 9)
+                    h0, m0, s0 = t0 // 3600, (t0 % 3600) // 60, t0 % 60
+                    t1 = t0 + 0.45
+                    h1, m1, s1 = t1 // 3600, (t1 % 3600) // 60, t1 % 60
+                    parts[1] = f"{int(h0)}:{int(m0):02d}:{s0:05.2f}"
+                    parts[2] = f"{int(h1)}:{int(m1):02d}:{s1:05.2f}"
+                    all_dialogues.append(",".join(parts))
+
+        merged_ass = f"{all_header}\n" + "\n".join(all_dialogues) + "\n"
+        burn_captions_ass(slot_mp4, merged_ass, self.cfg, log)
+
+        for idx, phrase in enumerate(phrases):
+            after_png = extract_verification_frame(slot_mp4, self.tmp / f"fit_after_{idx}.png", timestamp_s=idx * 0.5 + 0.22)
+            diff_res = inspect_caption_frame_diff(
+                before_png,
+                after_png,
+                min_side_edge_px=CAPTION_MARGIN_LR_PX,
+            )
+            self.assertTrue(diff_res["passed"], msg=f"Phrase {phrase!r} failed margin check: {diff_res}")
+            self.assertGreaterEqual(diff_res["left_margin_px"], CAPTION_MARGIN_LR_PX, msg=f"{phrase!r}: {diff_res}")
+            self.assertGreaterEqual(diff_res["right_margin_px"], CAPTION_MARGIN_LR_PX, msg=f"{phrase!r}: {diff_res}")
+            self.assertEqual(diff_res["top_band_ink_px"], 0)
+            self.assertEqual(diff_res["bottom_band_ink_px"], 0)
+            self.assertGreaterEqual(diff_res["safe_band_ink_px"], 40)
 
 
 if __name__ == "__main__":
