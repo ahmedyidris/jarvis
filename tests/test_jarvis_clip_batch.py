@@ -13,6 +13,7 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 import logging
+from jarvis import benchmark_clips
 from jarvis.captions import (
     CAPTION_MARGIN_LR_PX,
     CaptionVerificationError,
@@ -830,6 +831,63 @@ class ClipBatchTests(unittest.TestCase):
         self.assertEqual(list(drafts.glob("*.mp4")), [])
         self.assertEqual(manifest["entries"][0]["gate"], "error")
         self.assertIn("refusing to overwrite", manifest["entries"][0]["error"].lower())
+
+    def test_benchmark_script_generates_reproducible_markdown_doc(self) -> None:
+        import wave
+
+        doc_out = self.tmp / "BENCHMARK.md"
+
+        def fake_synth(text: str, out_wav: Path, _cfg: dict, **_kw) -> dict:
+            out_wav.parent.mkdir(parents=True, exist_ok=True)
+            with wave.open(str(out_wav), "wb") as wf:
+                wf.setnchannels(1)
+                wf.setsampwidth(2)
+                wf.setframerate(16000)
+                wf.writeframes(b"\x00\x00" * 16000)
+            return {"ok": True, "engine": "mock_tts", "voice": "test_voice", "wav_path": str(out_wav)}
+
+        def fake_batch(_work_dir: Path, _src_mp4: Path, _ram_override=None) -> dict:
+            return {
+                "video_duration_s": 1.0,
+                "transcribe_seconds": 0.25,
+                "batch_wall_seconds": 0.6,
+                "rtf": 0.25,
+                "model_used": "base",
+                "detected_language": "en",
+                "language_probability": 0.99,
+                "gate": "passed",
+                "segments_produced": 1,
+                "caption_events": 2,
+                "frame_checks": [
+                    {
+                        "passed": True,
+                        "safe_band_ink_px": 5000,
+                        "top_band_ink_px": 0,
+                        "bottom_band_ink_px": 0,
+                        "min_ink_x": 80,
+                        "max_ink_x": 639,
+                        "left_margin_px": 80,
+                        "right_margin_px": 80,
+                    }
+                ],
+                "peak_rss_mb": 420.5,
+                "hypothesis_text": "Today we are testing the pipeline.",
+                "outputs_produced": 1,
+            }
+
+        res = benchmark_clips.run_benchmark(
+            output_doc=doc_out,
+            synth_fn=fake_synth,
+            batch_fn=fake_batch,
+        )
+        self.assertTrue(doc_out.is_file())
+        md = doc_out.read_text(encoding="utf-8")
+        self.assertIn("Benchmark Metrics", md)
+        self.assertIn("Standalone peak RSS", md)
+        self.assertIn("420.5 MB", md)
+        self.assertIn("L=80px`, `R=80px", md)
+        self.assertIn("Caveat", md)
+        self.assertEqual(res["gate"], "passed")
 
 
 if __name__ == "__main__":
