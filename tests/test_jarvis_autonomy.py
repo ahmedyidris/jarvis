@@ -488,7 +488,11 @@ class JarvisAutonomyTests(unittest.TestCase):
         self.assertIn("Phases:", text)
         self.assertIn("[done]", text)
         self.assertIn("[partial]", text)
-        self.assertIn("[not started]", text)
+        self.assertIn("Clip Batching, Captions & Campaign Outreach", text)
+        empty_root = self.tmp / "empty_code_root"
+        empty_root.mkdir(parents=True, exist_ok=True)
+        empty_st = project_status.collect_project_status(self.cfg, code_root=empty_root, test_count_override=0, today_str=today_str)
+        self.assertIn("[not started]", project_status.format_project_status(empty_st))
         self.assertIn("Tests: 25", text)
         self.assertIn("jarvisd: stopped", text)
         self.assertIn("Disk free:", text)

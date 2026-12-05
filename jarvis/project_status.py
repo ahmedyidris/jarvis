@@ -89,9 +89,9 @@ def _detect_phases(code_root: Path) -> list[dict[str, Any]]:
         },
         {
             "phase": "Clip Batching, Captions & Campaign Outreach",
-            "status": "not started",
+            "status": "partial" if has("jarvis/clip_batch.py", "jarvis/captions.py", "jarvis-clips-batch") else "not started",
             "weight": 6,
-            "earned": 0,
+            "earned": 4 if has("jarvis/clip_batch.py", "jarvis/captions.py", "jarvis-clips-batch") else 0,
         },
     ]
     return phases
