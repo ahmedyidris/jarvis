@@ -416,6 +416,17 @@ def build_context(cfg: dict[str, Any] | None = None, *, max_lines: int = 60) -> 
     else:
         lines.append("  (missing)")
 
+    data_subdirs: list[Path] = []
+    lines.append(f"{data_dir}:")
+    if data_dir.is_dir():
+        for name in _iter_dir_entries(data_dir):
+            child = data_dir / name.rstrip("/")
+            lines.append(f"  {child}{'/' if name.endswith('/') else ''}")
+            if child.is_dir():
+                data_subdirs.append(child)
+    else:
+        lines.append("  (missing)")
+
     if drafts_dir.is_dir():
         lines.append(f"{drafts_dir}:")
         draft_entries = _iter_dir_entries(drafts_dir)
@@ -425,23 +436,13 @@ def build_context(cfg: dict[str, Any] | None = None, *, max_lines: int = 60) -> 
         else:
             lines.append("  (empty)")
 
-    lines.append(f"{data_dir}:")
-    if data_dir.is_dir():
-        data_subdirs: list[Path] = []
-        for name in _iter_dir_entries(data_dir):
-            child = data_dir / name.rstrip("/")
-            lines.append(f"  {child}{'/' if name.endswith('/') else ''}")
-            if child.is_dir():
-                data_subdirs.append(child)
-        # Put data/audio last so WAV recordings do not crowd out data/drafts or data/memory files.
-        data_subdirs.sort(key=lambda p: (p.name == "audio", p.name.lower()))
-        for subdir in data_subdirs:
-            lines.append(f"{subdir}:")
-            for subname in _iter_dir_entries(subdir):
-                sub = subdir / subname.rstrip("/")
-                lines.append(f"  {sub}{'/' if subname.endswith('/') else ''}")
-    else:
-        lines.append("  (missing)")
+    # Put data/audio last so WAV recordings do not crowd out data/drafts or data/memory files.
+    data_subdirs.sort(key=lambda p: (p.name == "audio", p.name.lower()))
+    for subdir in data_subdirs:
+        lines.append(f"{subdir}:")
+        for subname in _iter_dir_entries(subdir):
+            sub = subdir / subname.rstrip("/")
+            lines.append(f"  {sub}{'/' if subname.endswith('/') else ''}")
 
     if len(lines) > max_lines:
         return "\n".join(lines[: max(1, max_lines - 1)] + ["[truncated]"])
