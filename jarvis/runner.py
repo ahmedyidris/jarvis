@@ -276,6 +276,12 @@ def validate_read_only_shell(command: str, cfg: dict[str, Any]) -> tuple[bool, l
         return False, [], "find with mutating flags is forbidden", "use_login"
 
     jarvis_home = get_path(cfg, "jarvis_home").resolve()
+    clips_root = get_path(cfg, "clips_root").resolve()
+    allowed_shell_roots = (jarvis_home, clips_root)
+
+    def _in_shell_roots(candidate: Path) -> bool:
+        return any(_is_relative_to(candidate, root) for root in allowed_shell_roots)
+
     normalized_argv = [argv[0]]
     for token in argv[1:]:
         if ".env" in token.lower() or ".ssh" in token.lower() or ".aws" in token.lower():
@@ -293,8 +299,8 @@ def validate_read_only_shell(command: str, cfg: dict[str, Any]) -> tuple[bool, l
                     if Path(expanded_val).is_absolute()
                     else (jarvis_home / expanded_val).resolve()
                 )
-                if not _is_relative_to(resolved_val, jarvis_home):
-                    return False, [], f"Path '{token}' resolves outside ~/jarvis", "use_login"
+                if not _in_shell_roots(resolved_val):
+                    return False, [], f"Path '{token}' resolves outside ~/jarvis and clips_root", "use_login"
                 if _touches_approvals(expanded_val, resolved_val, cfg) or _is_sensitive_path(resolved_val, cfg):
                     return False, [], f"Protected path '{token}' is forbidden", "use_login"
                 normalized_argv.append(f"{opt_name}={resolved_val}" if was_tilde else token)
@@ -309,8 +315,8 @@ def validate_read_only_shell(command: str, cfg: dict[str, Any]) -> tuple[bool, l
                 if Path(expanded_tok).is_absolute()
                 else (jarvis_home / expanded_tok).resolve()
             )
-            if not _is_relative_to(resolved_tok, jarvis_home):
-                return False, [], f"Path '{token}' resolves outside ~/jarvis", "use_login"
+            if not _in_shell_roots(resolved_tok):
+                return False, [], f"Path '{token}' resolves outside ~/jarvis and clips_root", "use_login"
             if _touches_approvals(expanded_tok, resolved_tok, cfg) or _is_sensitive_path(resolved_tok, cfg):
                 return False, [], f"Protected path '{token}' is forbidden", "use_login"
             normalized_argv.append(str(resolved_tok) if was_tilde else token)
@@ -449,7 +455,24 @@ def extract_listing_folder_query(goal: str) -> str | None:
         return None
     if folder_ref.startswith("~/jarvis/"):
         folder_ref = folder_ref[len("~/jarvis/") :]
+    elif folder_ref.startswith("~/jarvis-clips/"):
+        folder_ref = "jarvis-clips/" + folder_ref[len("~/jarvis-clips/") :]
     return folder_ref.rstrip("/") or folder_ref
+
+
+def _goal_mentions_clips(goal: str) -> bool:
+    return bool(re.search(r"\bclips?\b", goal or "", re.IGNORECASE))
+
+
+def _format_candidate_labels(
+    items: list[tuple[str, Path, Path]],
+    *,
+    jarvis_home: Path,
+) -> list[str]:
+    roots_present = {rk for rk, _, _ in items}
+    if roots_present <= {"jarvis_home"}:
+        return sorted(d.relative_to(jarvis_home).as_posix() for _, _, d in items)
+    return sorted(str(d) for _, _, d in items)
 
 
 def resolve_listing_folder(
@@ -458,14 +481,15 @@ def resolve_listing_folder(
     *,
     max_depth: int = 3,
 ) -> dict[str, Any] | None:
-    """Match a listing goal's folder word against real directories up to depth 3 inside jarvis_home.
+    """Match a listing goal's folder word against real directories up to depth 3 across jarvis_home and clips_root.
 
     Returns None when the goal is not a listing intent. Otherwise returns a structured dict:
-      - ok: True iff exactly one directory matches
+      - ok: True iff resolved cleanly to a single directory
       - query: extracted folder token
+      - matched_root: 'jarvis_home' or 'clips_root' (when ok=True)
       - matched_path: resolved Path (when ok=True)
-      - matched_rel: relative posix path (when ok=True)
-      - candidates: list of matching/available relative directory strings
+      - matched_rel: relative path string (when ok=True)
+      - candidates: list of matching/available candidate directory strings
       - error: clear failure message naming real candidates (when ok=False)
     """
     query = extract_listing_folder_query(goal)
@@ -474,65 +498,91 @@ def resolve_listing_folder(
 
     config = cfg or load_config()
     jarvis_home = get_path(config, "jarvis_home").resolve()
+    clips_root = get_path(config, "clips_root").resolve()
+
     if ".." in query or query.startswith(("/", "~")):
         return {
             "ok": False,
             "query": query,
+            "matched_root": None,
             "matched_path": None,
             "matched_rel": None,
             "candidates": [],
-            "error": f"Folder '{query}' is outside ~/jarvis and cannot be listed.",
+            "error": f"Folder '{query}' is outside ~/jarvis and clips_root and cannot be listed.",
             "outside_or_protected": True,
         }
 
-    all_dirs = collect_workspace_dirs(jarvis_home, max_depth=max_depth)
-    all_rels = sorted(
-        (d.relative_to(jarvis_home).as_posix() for d in all_dirs),
-        key=lambda rel: (len(Path(rel).parts), rel.lower()),
-    )
+    # Walk both roots up to depth 3; deduplicate so nested clip dirs under a temp home belong solely to clips_root.
+    entries_by_path: dict[Path, tuple[str, Path, Path]] = {}
+    for d in collect_workspace_dirs(jarvis_home, max_depth=max_depth):
+        entries_by_path[d] = ("jarvis_home", jarvis_home, d)
+    if clips_root != jarvis_home:
+        for d in collect_workspace_dirs(clips_root, max_depth=max_depth):
+            entries_by_path[d] = ("clips_root", clips_root, d)
+    all_entries = list(entries_by_path.values())
 
     q_norm = query.strip().strip("/").lower()
     if "/" in q_norm:
-        matches = [
-            d
-            for d in all_dirs
-            if (rel := d.relative_to(jarvis_home).as_posix().lower()) == q_norm or rel.endswith("/" + q_norm)
-        ]
+        matches: list[tuple[str, Path, Path]] = []
+        for rk, rpath, d in all_entries:
+            rel_lower = d.relative_to(rpath).as_posix().lower()
+            root_prefixed = f"{rpath.name}/{rel_lower}".lower()
+            if (
+                rel_lower == q_norm
+                or rel_lower.endswith("/" + q_norm)
+                or root_prefixed == q_norm
+                or root_prefixed.endswith("/" + q_norm)
+            ):
+                matches.append((rk, rpath, d))
     else:
-        matches = [d for d in all_dirs if d.name.lower() == q_norm]
+        matches = [(rk, rpath, d) for rk, rpath, d in all_entries if d.name.lower() == q_norm]
 
-    match_rels = sorted(d.relative_to(jarvis_home).as_posix() for d in matches)
+    # Disambiguate "drafts" (or another folder) across roots only when the request mentions clips and clips_root has 1 match.
+    if len(matches) > 1 and _goal_mentions_clips(goal):
+        clips_matches = [m for m in matches if m[0] == "clips_root"]
+        if len(clips_matches) == 1:
+            matches = clips_matches
+
     if len(matches) == 1:
-        chosen = matches[0]
-        rel = chosen.relative_to(jarvis_home).as_posix()
+        chosen_root_key, chosen_root, chosen_dir = matches[0]
+        inner_rel = chosen_dir.relative_to(chosen_root).as_posix()
+        rel_label = inner_rel if chosen_root_key == "jarvis_home" else f"{chosen_root.name}/{inner_rel}"
         return {
             "ok": True,
             "query": query,
-            "matched_path": chosen,
-            "matched_rel": rel,
-            "candidates": [rel],
+            "matched_root": chosen_root_key,
+            "matched_path": chosen_dir,
+            "matched_rel": rel_label,
+            "candidates": [rel_label],
             "error": None,
         }
 
     if len(matches) > 1:
+        conflict_labels = _format_candidate_labels(matches, jarvis_home=jarvis_home)
         return {
             "ok": False,
             "query": query,
+            "matched_root": None,
             "matched_path": None,
             "matched_rel": None,
-            "candidates": match_rels,
-            "error": f"Ambiguous folder '{query}' matched multiple directories: {', '.join(match_rels)}",
+            "candidates": conflict_labels,
+            "error": f"Ambiguous folder '{query}' matched multiple directories: {', '.join(conflict_labels)}",
         }
 
+    all_labels = sorted(
+        _format_candidate_labels(all_entries, jarvis_home=jarvis_home),
+        key=lambda item: (item.count("/"), item.lower()),
+    )
     return {
         "ok": False,
         "query": query,
+        "matched_root": None,
         "matched_path": None,
         "matched_rel": None,
-        "candidates": all_rels,
+        "candidates": all_labels,
         "error": (
-            f"Folder '{query}' did not match any directory under {jarvis_home}; "
-            f"real directories: {', '.join(all_rels) if all_rels else '(none)'}"
+            f"Folder '{query}' did not match any directory under {jarvis_home} or {clips_root}; "
+            f"real directories: {', '.join(all_labels) if all_labels else '(none)'}"
         ),
     }
 
@@ -601,12 +651,13 @@ def run_deterministic_listing(
         return {"ok": False, "status": "failed", "task_id": task_id, **fail_summary}
 
     rel_folder = str(resolution["matched_rel"])
+    matched_root = str(resolution.get("matched_root") or "jarvis_home")
     target_dir: Path = resolution["matched_path"]
-    quoted_rel = shlex.quote(rel_folder)
+    cmd_target = rel_folder if matched_root == "jarvis_home" else str(target_dir)
     steps = [
         {
             "action": "shell",
-            "command": f"ls -la {quoted_rel}",
+            "command": f"ls -la {shlex.quote(cmd_target)}",
             "why": f"Deterministic listing of {rel_folder}",
         }
     ]
@@ -622,7 +673,12 @@ def run_deterministic_listing(
         step_num=0,
         status="planned",
         action="deterministic:listing",
-        detail={"resolved_folder": rel_folder, "resolved_path": str(target_dir), "planned_steps": len(steps)},
+        detail={
+            "resolved_root": matched_root,
+            "resolved_folder": rel_folder,
+            "resolved_path": str(target_dir),
+            "planned_steps": len(steps),
+        },
     )
     step_res = execute_runner_step(steps[0], task, 1, cfg, subprocess_run=subprocess_run)
     results = [step_res]
@@ -630,6 +686,7 @@ def run_deterministic_listing(
         reason = str(step_res.get("error") or step_res.get("stderr") or f"Failed to list {rel_folder}")
         fail_summary = {
             "source": "deterministic:listing",
+            "resolved_root": matched_root,
             "resolved_folder": rel_folder,
             "reason": reason,
             "error": reason,
@@ -650,6 +707,7 @@ def run_deterministic_listing(
     listing_output = str(step_res.get("stdout") or "")
     out_summary = {
         "source": "deterministic:listing",
+        "resolved_root": matched_root,
         "resolved_folder": rel_folder,
         "resolved_path": str(target_dir),
         "output": listing_output,
