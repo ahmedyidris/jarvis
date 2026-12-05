@@ -1,6 +1,7 @@
 {
   "paths": {
     "jarvis_home": "/home/ahmedyidris/jarvis",
+    "clips_root": "~/jarvis-clips",
     "clips_inbox": "/home/ahmedyidris/jarvis-clips/inbox",
     "clips_drafts": "/home/ahmedyidris/jarvis-clips/drafts",
     "logs_dir": "logs",
@@ -129,8 +130,8 @@
     "stt_compute_type": "int8",
     "stt_device": "cpu",
     "tts_engine": "kokoro",
-    "kokoro_model": "~/jarvis-x/models/kokoro/kokoro-v1.0.onnx",
-    "kokoro_voices": "~/jarvis-x/models/kokoro/voices-v1.0.bin",
+    "kokoro_model": "data/models/kokoro/kokoro-v1.0.onnx",
+    "kokoro_voices": "data/models/kokoro/voices-v1.0.bin",
     "kokoro_voice": "af_heart",
     "kokoro_lang": "en-us",
     "kokoro_speed": 1.0,
