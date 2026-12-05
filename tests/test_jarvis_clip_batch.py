@@ -13,6 +13,14 @@ import unittest
 from unittest.mock import patch
 
 import logging
+from jarvis.captions import (
+    SAFE_BOTTOM_PX,
+    SAFE_TOP_PX,
+    build_ass_subtitles,
+    burn_captions_ass,
+    extract_verification_frame,
+    inspect_png_bright_pixel_bands,
+)
 from jarvis.clip_batch import deterministic_clip_name, run_clip_batch
 from jarvis.clipper import (
     SEGMENT_HARD_DISCARD_S,
@@ -45,7 +53,7 @@ def _make_batch_cfg(base_dir: Path) -> dict:
     return cfg
 
 
-def _make_tiny_mp4(dest: Path, duration: float = 2.0) -> None:
+def _make_tiny_mp4(dest: Path, duration: float = 2.0, size: str = "160x120") -> None:
     cmd = [
         "ffmpeg",
         "-y",
@@ -55,7 +63,7 @@ def _make_tiny_mp4(dest: Path, duration: float = 2.0) -> None:
         "-f",
         "lavfi",
         "-i",
-        f"color=c=navy:s=160x120:r=5:d={duration}",
+        f"color=c=navy:s={size}:r=5:d={duration}",
         "-f",
         "lavfi",
         "-i",
@@ -281,6 +289,56 @@ class ClipBatchTests(unittest.TestCase):
         self.assertEqual(by_name["short_10s.mp4"]["gate"], "no_segments")
         self.assertTrue(short.is_file())
         self.assertTrue((done / "talk_22s.mp4").is_file())
+        self.assertGreater(by_name["talk_22s.mp4"]["caption_events"], 0)
+        verify_pngs = by_name["talk_22s.mp4"]["verification_pngs"]
+        self.assertEqual(len(verify_pngs), 1)
+        self.assertTrue(Path(verify_pngs[0]).is_file())
+
+    def test_build_ass_subtitles_event_count_and_safe_band(self) -> None:
+        words = [
+            {"word": "First", "start": 0.0, "end": 0.4},
+            {"word": "phrase", "start": 0.4, "end": 0.8},
+            {"word": "is", "start": 0.8, "end": 1.1},
+            {"word": "short.", "start": 1.1, "end": 1.5},
+            {"word": "Second", "start": 1.7, "end": 2.1},
+            {"word": "phrase", "start": 2.1, "end": 2.5},
+            {"word": "stays", "start": 2.5, "end": 2.8},
+            {"word": "centered.", "start": 2.8, "end": 3.2},
+        ]
+        ass_text, count = build_ass_subtitles(words, 0.0, 3.5)
+        self.assertEqual(count, 2)
+        dialogue_rows = [line for line in ass_text.splitlines() if line.startswith("Dialogue:")]
+        self.assertEqual(len(dialogue_rows), 2)
+        self.assertIn("PlayResX: 720", ass_text)
+        self.assertIn("PlayResY: 1280", ass_text)
+        self.assertIn("DejaVu Sans", ass_text)
+        self.assertIn(r"\pos(360,640)", ass_text)
+
+    def test_burn_captions_ass_and_extract_verification_frame_pixels(self) -> None:
+        log = logging.getLogger("test.captions")
+        mp4_path = self.tmp / "vertical_sample.mp4"
+        png_path = self.tmp / "vertical_sample.verify.png"
+        _make_tiny_mp4(mp4_path, duration=3.0, size="720x1280")
+
+        words = [
+            {"word": "BRIGHT", "start": 0.2, "end": 0.9},
+            {"word": "CENTERED", "start": 0.9, "end": 1.8},
+            {"word": "CAPTIONS.", "start": 1.8, "end": 2.7},
+        ]
+        ass_text, count = build_ass_subtitles(words, 0.0, 3.0)
+        self.assertEqual(count, 1)
+
+        out_mp4 = burn_captions_ass(mp4_path, ass_text, self.cfg, log)
+        self.assertTrue(out_mp4.is_file())
+
+        extracted = extract_verification_frame(out_mp4, png_path, timestamp_s=1.4)
+        self.assertTrue(extracted.is_file())
+        bands = inspect_png_bright_pixel_bands(extracted)
+        self.assertEqual(bands["width"], 720)
+        self.assertEqual(bands["height"], 1280)
+        self.assertEqual(bands["top_unsafe_bright_px"], 0, msg=f"Top unsafe zone <= {SAFE_TOP_PX}px polluted")
+        self.assertEqual(bands["bottom_unsafe_bright_px"], 0, msg=f"Bottom unsafe zone >= {SAFE_BOTTOM_PX}px polluted")
+        self.assertGreater(bands["safe_band_bright_px"], 100)
 
 
 if __name__ == "__main__":

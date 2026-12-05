@@ -13,6 +13,7 @@ import shutil
 from typing import Any, Callable
 import uuid
 
+from jarvis.captions import render_window_captions
 from jarvis.clipper import (
     _apply_clip_memory_cap,
     choose_highlight_window,
@@ -165,6 +166,9 @@ def run_clip_batch(
                 continue
 
             rendered_paths: list[str] = []
+            verification_pngs: list[str] = []
+            caption_events = 0
+            renderer = caption_renderer or render_window_captions
             for idx, win in enumerate(windows, start=1):
                 start_s = float(win["start"])
                 end_s = float(win["end"])
@@ -179,14 +183,19 @@ def run_clip_batch(
                     config,
                     log,
                 )
-                if caption_renderer is not None:
-                    caption_renderer(out_path, win, config, log)
+                cap_info = renderer(out_path, win, config, log)
+                if isinstance(cap_info, dict):
+                    caption_events += int(cap_info.get("events", 0))
+                    if cap_info.get("verification_png"):
+                        verification_pngs.append(str(cap_info["verification_png"]))
                 rendered_paths.append(str(out_path))
                 if ledger_recorder is not None:
                     ledger_recorder(out_path, win, config, log)
 
             entry["segments_produced"] = len(rendered_paths)
             entry["output_paths"] = rendered_paths
+            entry["caption_events"] = caption_events
+            entry["verification_pngs"] = verification_pngs
             outputs_total += len(rendered_paths)
 
             if rendered_paths:
