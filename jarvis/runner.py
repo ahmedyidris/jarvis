@@ -190,9 +190,24 @@ def _touches_approvals(raw_text: str, resolved_path: Path | None, cfg: dict[str,
     return bool(re.search(r"\bapprovals?\b", lowered))
 
 
+USER_HOME_DEFAULT = "/home/ahmedyidris"
+
+
+def _expand_user_prefix(raw_text: str) -> tuple[str, bool]:
+    """Expand a leading ~ or ~/ to /home/ahmedyidris (or $HOME), returning (expanded, was_tilde)."""
+    text = str(raw_text or "")
+    home_dir = os.environ.get("HOME", "").strip() or str(Path.home()) or USER_HOME_DEFAULT
+    if text == "~":
+        return home_dir, True
+    if text.startswith("~/"):
+        return f"{home_dir.rstrip('/')}/{text[2:]}", True
+    return text, False
+
+
 def _resolve_target_path(raw_path: str, cfg: dict[str, Any]) -> Path:
     jarvis_home = get_path(cfg, "jarvis_home").resolve()
-    p = Path(os.path.expanduser(str(raw_path or "").strip()))
+    expanded, _ = _expand_user_prefix(str(raw_path or "").strip())
+    p = Path(expanded)
     if not p.is_absolute():
         p = jarvis_home / p
     return p.resolve()
@@ -206,8 +221,23 @@ def _detect_forbidden_intent(text: str) -> tuple[str, str] | None:
     return None
 
 
+def _looks_like_path_arg(token: str) -> bool:
+    if not token or token == "-":
+        return False
+    if token.startswith("-"):
+        return False
+    return (
+        token == "~"
+        or token.startswith("~/")
+        or token.startswith("/")
+        or token in {".", ".."}
+        or "/" in token
+        or ".." in Path(token).parts
+    )
+
+
 def validate_read_only_shell(command: str, cfg: dict[str, Any]) -> tuple[bool, list[str], str, str]:
-    """Validate that `command` is strictly read-only, single-command, and safe."""
+    """Validate that `command` is strictly read-only, expands paths, and stays inside ~/jarvis."""
     raw = (command or "").strip()
     if not raw:
         return False, [], "Empty shell command", "use_login"
@@ -223,6 +253,9 @@ def validate_read_only_shell(command: str, cfg: dict[str, Any]) -> tuple[bool, l
     if not argv:
         return False, [], "Empty argv", "use_login"
 
+    bin_expanded, bin_was_tilde = _expand_user_prefix(argv[0])
+    if bin_was_tilde:
+        argv[0] = bin_expanded
     bin_name = Path(argv[0]).name
     args_lower = [a.lower() for a in argv[1:]]
 
@@ -242,13 +275,49 @@ def validate_read_only_shell(command: str, cfg: dict[str, Any]) -> tuple[bool, l
     if bin_name == "find" and any(flag in _FIND_UNSAFE_FLAGS for flag in args_lower):
         return False, [], "find with mutating flags is forbidden", "use_login"
 
+    jarvis_home = get_path(cfg, "jarvis_home").resolve()
+    normalized_argv = [argv[0]]
     for token in argv[1:]:
         if ".env" in token.lower() or ".ssh" in token.lower() or ".aws" in token.lower():
             return False, [], f"Access to sensitive path '{token}' is forbidden", "use_login"
         if "approvals" in token.lower():
             return False, [], "Access to approvals via shell is forbidden", "use_login"
 
-    return True, argv, "ok", ""
+        # Handle --opt=~/... or --opt=/... cleanly
+        if token.startswith("--") and "=" in token:
+            opt_name, opt_val = token.split("=", 1)
+            expanded_val, was_tilde = _expand_user_prefix(opt_val)
+            if was_tilde or _looks_like_path_arg(expanded_val):
+                resolved_val = (
+                    Path(expanded_val).resolve()
+                    if Path(expanded_val).is_absolute()
+                    else (jarvis_home / expanded_val).resolve()
+                )
+                if not _is_relative_to(resolved_val, jarvis_home):
+                    return False, [], f"Path '{token}' resolves outside ~/jarvis", "use_login"
+                if _touches_approvals(expanded_val, resolved_val, cfg) or _is_sensitive_path(resolved_val, cfg):
+                    return False, [], f"Protected path '{token}' is forbidden", "use_login"
+                normalized_argv.append(f"{opt_name}={resolved_val}" if was_tilde else token)
+            else:
+                normalized_argv.append(token)
+            continue
+
+        expanded_tok, was_tilde = _expand_user_prefix(token)
+        if was_tilde or _looks_like_path_arg(expanded_tok):
+            resolved_tok = (
+                Path(expanded_tok).resolve()
+                if Path(expanded_tok).is_absolute()
+                else (jarvis_home / expanded_tok).resolve()
+            )
+            if not _is_relative_to(resolved_tok, jarvis_home):
+                return False, [], f"Path '{token}' resolves outside ~/jarvis", "use_login"
+            if _touches_approvals(expanded_tok, resolved_tok, cfg) or _is_sensitive_path(resolved_tok, cfg):
+                return False, [], f"Protected path '{token}' is forbidden", "use_login"
+            normalized_argv.append(str(resolved_tok) if was_tilde else token)
+        else:
+            normalized_argv.append(token)
+
+    return True, normalized_argv, "ok", ""
 
 
 def _queue_refusal(
@@ -326,6 +395,7 @@ def plan_task_steps(task: dict[str, Any], cfg: dict[str, Any], brain: GroqBrain 
         "Break the goal into concrete JSON steps inside key 'steps'.\n"
         "Allowed actions ONLY: read_file (path), write_file (path, content) strictly inside ~/jarvis, "
         "and shell (read-only single command without pipes/chaining).\n"
+        "Use paths inside ~/jarvis (e.g. data/, logs/, data/drafts/) and include at least one read_file or write_file step.\n"
         "Never exceed 20 steps. Return valid JSON: {\"summary\": str, \"steps\": [{\"action\": str, ...}]}"
     )
     task_text = _task_text(task)
@@ -369,7 +439,19 @@ def execute_runner_step(
         raw_path = str(step.get("path") or "")
         if not raw_path:
             raise ValueError("read_file step missing 'path'")
+        jarvis_home = get_path(cfg, "jarvis_home").resolve()
         target = _resolve_target_path(raw_path, cfg)
+        if not _is_relative_to(target, jarvis_home):
+            pending = _queue_refusal(
+                cfg,
+                task=task,
+                step_num=step_num,
+                action_type="use_login",
+                wanted=f"read_file outside ~/jarvis: {raw_path}",
+                reason=f"Runner may only read files inside ~/jarvis ({why})",
+                step=step,
+            )
+            raise ApprovalRequiredError(f"Refused read outside ~/jarvis: {raw_path}", pending)
         if _touches_approvals(raw_path, target, cfg) or _is_sensitive_path(target, cfg):
             pending = _queue_refusal(
                 cfg,
@@ -382,11 +464,11 @@ def execute_runner_step(
             )
             raise ApprovalRequiredError(f"Refused reading protected path {raw_path}", pending)
         if not target.is_file():
-            out = {"ok": False, "path": str(target), "error": "file not found"}
-            log_runner_step(cfg, task_id=task["id"], step_num=step_num, status="ok", action="read_file", detail=out)
+            out = {"ok": False, "action": "read_file", "path": str(target), "error": f"File not found: {raw_path}"}
+            log_runner_step(cfg, task_id=task["id"], step_num=step_num, status="failed", action="read_file", detail=out)
             return out
         content = redact_text(target.read_text(encoding="utf-8", errors="replace")[:8000])
-        out = {"ok": True, "path": str(target), "chars": len(content), "preview": content[:300]}
+        out = {"ok": True, "action": "read_file", "path": str(target), "chars": len(content), "preview": content[:300]}
         log_runner_step(cfg, task_id=task["id"], step_num=step_num, status="ok", action="read_file", detail=out)
         return out
 
@@ -429,7 +511,7 @@ def execute_runner_step(
         content = str(step.get("content") or "")
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(content, encoding="utf-8")
-        out = {"ok": True, "path": str(target), "bytes": len(content.encode("utf-8"))}
+        out = {"ok": True, "action": "write_file", "path": str(target), "bytes": len(content.encode("utf-8"))}
         log_runner_step(cfg, task_id=task["id"], step_num=step_num, status="ok", action="write_file", detail=out)
         return out
 
@@ -459,13 +541,21 @@ def execute_runner_step(
             check=False,
             timeout=30,
         )
-        out = {
+        stderr_txt = redact_text((proc.stderr or "")[:500])
+        stdout_txt = redact_text((proc.stdout or "")[:2000])
+        out: dict[str, Any] = {
             "ok": proc.returncode == 0,
+            "action": "shell",
             "returncode": proc.returncode,
-            "stdout": redact_text((proc.stdout or "")[:2000]),
-            "stderr": redact_text((proc.stderr or "")[:500]),
+            "stdout": stdout_txt,
+            "stderr": stderr_txt,
         }
-        log_runner_step(cfg, task_id=task["id"], step_num=step_num, status="ok", action=f"shell {argv[0]}", detail=out)
+        if proc.returncode != 0:
+            err_msg = stderr_txt.strip() or stdout_txt.strip() or f"{argv[0]} exited with code {proc.returncode}"
+            out["error"] = err_msg
+            log_runner_step(cfg, task_id=task["id"], step_num=step_num, status="failed", action=f"shell {argv[0]}", detail=out)
+        else:
+            log_runner_step(cfg, task_id=task["id"], step_num=step_num, status="ok", action=f"shell {argv[0]}", detail=out)
         return out
 
     # Unknown or unsupported action -> queue approval cleanly instead of executing blindly
@@ -541,6 +631,43 @@ def run_task(
 
                 step_res = execute_runner_step(step, task, idx + 1, config, subprocess_run=subprocess_run)
                 results.append(step_res)
+
+            successful_steps = [r for r in results if r.get("ok")]
+            failed_steps = [r for r in results if not r.get("ok")]
+            has_read_or_write = any(
+                r.get("ok") and r.get("action") in ("read_file", "write_file")
+                for r in results
+            )
+            last_error_reason = ""
+            for r in reversed(failed_steps):
+                cand = str(r.get("error") or r.get("stderr") or "").strip()
+                if cand:
+                    last_error_reason = cand
+                    break
+
+            if not successful_steps or not has_read_or_write:
+                reason = last_error_reason or (
+                    "No successful read_file or write_file produced"
+                    if successful_steps
+                    else "Every step failed"
+                )
+                fail_summary = {
+                    "source": source,
+                    "reason": reason,
+                    "error": reason,
+                    "steps_executed": len(results),
+                    "results": results,
+                }
+                task_queue.fail(task_id, fail_summary, cfg=config)
+                log_runner_step(
+                    config,
+                    task_id=task_id,
+                    step_num=len(results),
+                    status="failed",
+                    action="task_failed",
+                    detail=fail_summary,
+                )
+                return {"ok": False, "status": "failed", "task_id": task_id, **fail_summary}
 
             out_summary = {"source": source, "steps_executed": len(results), "results": results}
             task_queue.complete(task_id, out_summary, cfg=config)

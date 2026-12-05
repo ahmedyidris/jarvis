@@ -36,6 +36,12 @@ def _read_recent_runner_entries(cfg: dict[str, Any], limit: int = 20) -> list[di
     return entries[-limit:]
 
 
+def _extract_reason(result: Any) -> str:
+    if isinstance(result, dict):
+        return redact_text(str(result.get("reason") or result.get("error") or result))
+    return redact_text(str(result or ""))
+
+
 def generate_report(cfg: dict[str, Any] | None = None, *, log_limit: int = 20) -> dict[str, Any]:
     """Summarize ran, completed, failed, approval-pending, and queued Jarvis tasks."""
     config = cfg or load_config()
@@ -84,7 +90,12 @@ def generate_report(cfg: dict[str, Any] | None = None, *, log_limit: int = 20) -
             ],
             "completed": [{"id": t["id"], "goal": t.get("text") or t.get("goal") or ""} for t in completed],
             "failed": [
-                {"id": t["id"], "goal": t.get("text") or t.get("goal") or "", "result": t.get("result")}
+                {
+                    "id": t["id"],
+                    "goal": t.get("text") or t.get("goal") or "",
+                    "reason": _extract_reason(t.get("result")),
+                    "result": t.get("result"),
+                }
                 for t in failed
             ],
             "waiting_approvals": pending_approvals,
@@ -133,7 +144,9 @@ def format_report(report: dict[str, Any]) -> str:
     failed = report.get("failed", [])
     if failed:
         for t in failed[-10:]:
-            lines.append(f"  - {t.get('id')}: {t.get('goal')} -> {t.get('result')}")
+            reason = t.get("reason") or _extract_reason(t.get("result"))
+            suffix = f" — reason: {reason}" if reason else ""
+            lines.append(f"  - {t.get('id')}: {t.get('goal')}{suffix}")
     else:
         lines.append("  (none)")
 

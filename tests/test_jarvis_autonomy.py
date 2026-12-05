@@ -354,6 +354,108 @@ class JarvisAutonomyTests(unittest.TestCase):
         syn = subprocess.run(["bash", "-n", str(report_sh)], capture_output=True, text=True, check=False)
         self.assertEqual(syn.returncode, 0, syn.stderr)
 
+    def test_runner_path_expansion_containment_and_outside_refusal(self) -> None:
+        fake_home = self.tmp / "fake_home"
+        fake_jarvis = fake_home / "jarvis"
+        (fake_jarvis / "drafts").mkdir(parents=True)
+        (fake_jarvis / "drafts" / "clip1.mp4").write_bytes(b"mp4")
+        (fake_home / "outside.txt").write_text("do not read", encoding="utf-8")
+
+        home_cfg = _temp_cfg(fake_jarvis)
+        with mock.patch.dict(os.environ, {"HOME": str(fake_home)}, clear=False):
+            # Shell command with leading ~/ inside ~/jarvis expands tilde cleanly
+            ok, argv, msg, _ = task_runner.validate_read_only_shell("ls ~/jarvis/drafts", home_cfg)
+            self.assertTrue(ok, msg)
+            self.assertEqual(argv, ["ls", str((fake_jarvis / "drafts").resolve())])
+
+            # Shell, read_file, write_file inside ~/jarvis execute cleanly with expanded paths
+            task = task_queue.add("List drafts and record note", cfg=home_cfg)
+            claimed = task_queue.next(cfg=home_cfg)
+            brain = mock.MagicMock()
+            brain.ask_json.return_value = mock.MagicMock(
+                ok=True,
+                model="test-model",
+                parsed_json={
+                    "steps": [
+                        {"action": "shell", "command": "ls ~/jarvis/drafts", "why": "List clips"},
+                        {"action": "write_file", "path": "~/jarvis/data/drafts_list.txt", "content": "clip1.mp4", "why": "Save list"},
+                    ]
+                },
+            )
+            res = task_runner.run_task(claimed, home_cfg, brain=brain)
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["status"], "completed")
+            self.assertIn("clip1.mp4", res["results"][0]["stdout"])
+            self.assertTrue((fake_jarvis / "data" / "drafts_list.txt").is_file())
+
+            # Outside ~/jarvis via tilde (~) or relative traversal (..) is refused & queued for approval
+            for label, bad_step in [
+                ("shell outside tilde", {"action": "shell", "command": "ls ~", "why": "Escape tilde"}),
+                ("read outside tilde", {"action": "read_file", "path": "~/outside.txt", "why": "Escape read"}),
+                ("read relative escape", {"action": "read_file", "path": "../outside.txt", "why": "Relative escape"}),
+                ("write outside tilde", {"action": "write_file", "path": "~/outside.txt", "content": "x", "why": "Escape write"}),
+            ]:
+                task_queue.add(label, cfg=home_cfg)
+                bad_claimed = task_queue.next(cfg=home_cfg)
+                bad_brain = mock.MagicMock()
+                bad_brain.ask_json.return_value = mock.MagicMock(
+                    ok=True, model="test-model", parsed_json={"steps": [bad_step]}
+                )
+                refused = task_runner.run_task(bad_claimed, home_cfg, brain=bad_brain)
+                self.assertFalse(refused["ok"], label)
+                self.assertEqual(refused["status"], "waiting_approval", label)
+                self.assertTrue(Path(refused["pending_approval"]).is_file())
+
+    def test_runner_only_step_fails_vs_one_successful_write_and_report_reason(self) -> None:
+        # 1) A task whose ONLY step fails must end as 'failed' with error reason & show in ./jarvis-report
+        task_queue.add("Missing folder listing", cfg=self.cfg)
+        c_fail = task_queue.next(cfg=self.cfg)
+        fail_brain = mock.MagicMock()
+        fail_brain.ask_json.return_value = mock.MagicMock(
+            ok=True,
+            model="test-model",
+            parsed_json={
+                "steps": [
+                    {"action": "shell", "command": "ls drafts_does_not_exist", "why": "List missing dir"},
+                ]
+            },
+        )
+        res_fail = task_runner.run_task(c_fail, self.cfg, brain=fail_brain)
+        self.assertFalse(res_fail["ok"])
+        self.assertEqual(res_fail["status"], "failed")
+        self.assertTrue(res_fail["reason"])
+
+        saved_fail = [t for t in task_queue.list(cfg=self.cfg) if t["id"] == c_fail["id"]][0]
+        self.assertEqual(saved_fail["status"], "failed")
+        self.assertIn("reason", saved_fail["result"])
+        self.assertTrue(saved_fail["result"]["reason"])
+
+        rep = task_report.generate_report(self.cfg)
+        self.assertEqual(rep["counts"]["failed"], 1)
+        self.assertEqual(rep["failed"][0]["reason"], saved_fail["result"]["reason"])
+        rendered = task_report.format_report(rep)
+        self.assertIn("Failed:", rendered)
+        self.assertIn(saved_fail["result"]["reason"], rendered)
+
+        # 2) A task with one successful write still ends as 'completed' (even if an earlier step failed)
+        task_queue.add("Recover with write", cfg=self.cfg)
+        c_ok = task_queue.next(cfg=self.cfg)
+        ok_brain = mock.MagicMock()
+        ok_brain.ask_json.return_value = mock.MagicMock(
+            ok=True,
+            model="test-model",
+            parsed_json={
+                "steps": [
+                    {"action": "read_file", "path": "data/missing_input.txt", "why": "Optional read"},
+                    {"action": "write_file", "path": "data/drafts/recovered.md", "content": "written ok", "why": "Save output"},
+                ]
+            },
+        )
+        res_ok = task_runner.run_task(c_ok, self.cfg, brain=ok_brain)
+        self.assertTrue(res_ok["ok"])
+        self.assertEqual(res_ok["status"], "completed")
+        self.assertEqual((self.tmp / "data" / "drafts" / "recovered.md").read_text(encoding="utf-8"), "written ok")
+
 
 if __name__ == "__main__":
     unittest.main()
