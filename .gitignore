@@ -22,4 +22,5 @@ data/audio/
 __pycache__/
 *.pyc
 .pytest_cache/
+*.pid
 build.log
