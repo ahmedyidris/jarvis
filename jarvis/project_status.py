@@ -9,8 +9,10 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import time
 from typing import Any, Callable
+import xml.etree.ElementTree as ET
 
 from jarvis import queue as task_queue
 from jarvis.config import ensure_runtime_dirs, get_path, load_config
@@ -20,80 +22,213 @@ from jarvis.providers.gemini import GeminiProvider, GeminiProviderError
 from jarvis.safety import is_stopped, read_meminfo, redact_text
 
 
-def _detect_phases(code_root: Path) -> list[dict[str, Any]]:
+_PHASE_SPECS: list[dict[str, Any]] = [
+    {
+        "phase": "Phase 0-1: Audit & Config Scaffold",
+        "files": ("config.json", "jarvis/config.py", "DECISIONS.md"),
+        "weight": 5,
+        "max_verified_earned": 5,
+        "tests": (
+            "test_phase2_env_template_permissions_and_key_loading",
+            "test_runner_path_expansion_containment_and_outside_refusal",
+        ),
+    },
+    {
+        "phase": "Phase 2: Groq Brain & Offline Fallback",
+        "files": ("jarvis/brain.py",),
+        "weight": 10,
+        "max_verified_earned": 8,
+        "tests": (
+            "test_phase2_brain_retry_fallback_and_offline",
+            "test_phase2_gemini_env_template_and_model_discovery",
+            "test_phase2_gemini_thought_parts_and_brain_latency_logging",
+            "test_phase2_provider_order_gemini_first_and_fallthrough",
+        ),
+    },
+    {
+        "phase": "Phase 3-4: 720x1280 Clipper & Inbox Watcher",
+        "files": ("jarvis/clipper.py", "jarvis/watch_clips.py", "start.sh"),
+        "weight": 10,
+        "max_verified_earned": 10,
+        "tests": (
+            "test_phase3_window_clamping_and_transcript_selection",
+            "test_phase3_clipper_hardened_transcribe_loud_fallback_and_3072_cap",
+            "test_phase3_clipper_low_language_probability_skips_and_continues_batch",
+            "test_phase4_watcher_ignores_non_mp4_survives_bad_file_and_dedups",
+        ),
+    },
+    {
+        "phase": "Phase 5 & D-E: Scheduler, Digest, Daily Prep & Health",
+        "files": ("jarvis/scheduler.py", "jarvis/digest.py", "jarvis/autonomy.py", "jarvis/health.py"),
+        "weight": 10,
+        "max_verified_earned": 10,
+        "tests": (
+            "test_phase5_scheduler_and_digest",
+            "test_phase_d_daily_autonomy_proposals_safe_prep_approvals_and_stop",
+            "test_phase_e_health_status_ram_cap_and_low_ram_cutoff",
+        ),
+    },
+    {
+        "phase": "Phase 6: Approval Gate (Post-Approval Executors Pending)",
+        "files": ("jarvis/approvals.py",),
+        "weight": 10,
+        "max_verified_earned": 5,
+        "tests": ("test_phase6_approval_gate_never_auto_approves",),
+    },
+    {
+        "phase": "Phase 7: Paper-Only Trader",
+        "files": ("jarvis/paper_trader.py",),
+        "weight": 5,
+        "max_verified_earned": 5,
+        "tests": ("test_phase7_paper_trader_limits_buy_and_sell",),
+    },
+    {
+        "phase": "Phase A-B & Skills: Core Executor, Wiki+FTS5 & 17 Skills",
+        "files": ("jarvis/core.py", "jarvis/memory.py", "jarvis/skills.py", "skills"),
+        "weight": 15,
+        "max_verified_earned": 12,
+        "tests": (
+            "test_phase_a_queue_whitelist_approvals_actions_and_killswitch",
+            "test_phase_b_markdown_wiki_fts5_recall_and_planner_integration",
+            "test_skills_list_and_load_on_demand",
+        ),
+    },
+    {
+        "phase": "Phase C: Voice (Kokoro/Piper/--loop/--voice/Router/Lazy EGTTS)",
+        "files": ("jarvis/voice.py", "jarvis/voice_router.py", "jarvis/engines/egtts.py", "talk.sh"),
+        "weight": 10,
+        "max_verified_earned": 7,
+        "tests": (
+            "test_phase_c_voice_text_stt_tts_and_killswitch",
+            "test_voice_fallback_order_kokoro_piper_then_text",
+            "test_voice_loop_reads_lines_answers_speaks_and_stops",
+            "test_egtts_arabic_only_and_missing_model_fallback_chain",
+            "test_microphone_record_silence_keypress_and_voice_loop_mode",
+            "test_voice_router_manifest_routes_and_default_fallback",
+        ),
+    },
+    {
+        "phase": "Autonomy Layer (Queue, Runner, Daemon, Morning Report)",
+        "files": ("jarvis/queue.py", "jarvis/runner.py", "jarvis/report.py", "jarvis-daemon", "jarvis-report", "jarvis-queue"),
+        "weight": 15,
+        "max_verified_earned": 13,
+        "tests": (
+            "test_jarvis_daemon_single_instance_idempotent_start_stop_status",
+            "test_jarvis_status_live_smoke_check_without_network",
+            "test_jarvis_status_output_and_cli_script",
+            "test_morning_report_summarizes_queue_runs_failures_and_approvals",
+            "test_queue_atomic_writes_single_pickup_and_lifecycle",
+            "test_runner_build_context_missing_read_preflight_and_existing_read",
+            "test_runner_deterministic_listing_handler_and_filesystem_resolution",
+        ),
+    },
+    {
+        "phase": "Money Tracker (SQLite Campaigns, Clips & Daily Alerts)",
+        "files": ("jarvis/money.py", "jarvis-money"),
+        "weight": 4,
+        "max_verified_earned": 4,
+        "tests": (
+            "test_daily_money_line_in_report_status_and_jarvis_money_cli",
+            "test_money_schema_campaign_clip_submit_and_empty_daily_line",
+            "test_standalone_finished_clip_allows_null_campaign_and_migrates_legacy_db",
+        ),
+    },
+    {
+        "phase": "Clip Batching, Captions & Campaign Outreach",
+        "files": ("jarvis/clip_batch.py", "jarvis/captions.py", "jarvis-clips-batch"),
+        "weight": 6,
+        "max_verified_earned": 4,
+        "tests": (
+            "test_batch_three_clips_middle_corrupt_moves_only_valid_to_done",
+            "test_select_sentence_segments_lookahead_avoids_short_orphan_and_respects_bounds",
+            "test_frame_diff_check_blank_bright_unsafe_and_valid",
+            "test_ten_real_phrases_fit_two_lines_within_40px_margins",
+            "test_no_faster_whisper_or_model_load_failure_is_failed_with_reason",
+            "test_zero_words_wrong_language_and_unknown_prob_gates",
+            "test_manifest_flushed_after_every_clip_survives_mid_batch_abort",
+            "test_deterministic_clip_name_hashes_file_content_and_done_refuses_overwrite",
+        ),
+    },
+]
+
+
+def _run_phase_tests(home: Path) -> dict[str, bool] | None:
+    """Execute pytest with JUnit XML output and map test method names to pass/fail booleans."""
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        return None
+    if not (home / "tests").is_dir():
+        return None
+    try:
+        with tempfile.TemporaryDirectory(prefix="jarvis_status_pytest_") as tmp_dir:
+            xml_path = Path(tmp_dir) / "report.xml"
+            subprocess.run(
+                [sys.executable, "-m", "pytest", "-q", "--tb=no", f"--junitxml={xml_path}"],
+                cwd=str(home),
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=120,
+            )
+            if not xml_path.is_file():
+                return None
+            tree = ET.parse(xml_path)
+            outcomes: dict[str, bool] = {}
+            for tc in tree.getroot().iter("testcase"):
+                name = str(tc.attrib.get("name") or "").strip()
+                if not name:
+                    continue
+                failed = any(tc.find(tag) is not None for tag in ("failure", "error", "skipped"))
+                outcomes[name] = not failed
+            return outcomes
+    except (subprocess.SubprocessError, ET.ParseError, OSError):
+        return None
+
+
+def _detect_phases(
+    code_root: Path,
+    *,
+    test_results: dict[str, bool] | None = None,
+) -> list[dict[str, Any]]:
     home = code_root
 
     def has(*rels: str) -> bool:
         return all((home / r).exists() for r in rels)
 
-    phases = [
-        {
-            "phase": "Phase 0-1: Audit & Config Scaffold",
-            "status": "done" if has("config.json", "jarvis/config.py", "DECISIONS.md") else "partial",
-            "weight": 5,
-            "earned": 5 if has("config.json", "jarvis/config.py", "DECISIONS.md") else 2,
-        },
-        {
-            "phase": "Phase 2: Groq Brain & Offline Fallback",
-            "status": "done" if has("jarvis/brain.py") else "not started",
-            "weight": 10,
-            "earned": 8 if has("jarvis/brain.py") else 0,
-        },
-        {
-            "phase": "Phase 3-4: 720x1280 Clipper & Inbox Watcher",
-            "status": "done" if has("jarvis/clipper.py", "jarvis/watch_clips.py", "start.sh") else "partial",
-            "weight": 10,
-            "earned": 10 if has("jarvis/clipper.py", "jarvis/watch_clips.py", "start.sh") else 4,
-        },
-        {
-            "phase": "Phase 5 & D-E: Scheduler, Digest, Daily Prep & Health",
-            "status": "done" if has("jarvis/scheduler.py", "jarvis/digest.py", "jarvis/autonomy.py", "jarvis/health.py") else "partial",
-            "weight": 10,
-            "earned": 10 if has("jarvis/scheduler.py", "jarvis/digest.py", "jarvis/autonomy.py", "jarvis/health.py") else 5,
-        },
-        {
-            "phase": "Phase 6: Approval Gate (Post-Approval Executors Pending)",
-            "status": "partial" if has("jarvis/approvals.py") else "not started",
-            "weight": 10,
-            "earned": 5 if has("jarvis/approvals.py") else 0,
-        },
-        {
-            "phase": "Phase 7: Paper-Only Trader",
-            "status": "done" if has("jarvis/paper_trader.py") else "not started",
-            "weight": 5,
-            "earned": 5 if has("jarvis/paper_trader.py") else 0,
-        },
-        {
-            "phase": "Phase A-B & Skills: Core Executor, Wiki+FTS5 & 17 Skills",
-            "status": "done" if has("jarvis/core.py", "jarvis/memory.py", "jarvis/skills.py", "skills") else "partial",
-            "weight": 15,
-            "earned": 12 if has("jarvis/core.py", "jarvis/memory.py", "jarvis/skills.py", "skills") else 6,
-        },
-        {
-            "phase": "Phase C: Voice (Kokoro/Piper/--loop/--voice/Router/Lazy EGTTS)",
-            "status": "partial" if has("jarvis/voice.py", "jarvis/voice_router.py", "jarvis/engines/egtts.py", "talk.sh") else "not started",
-            "weight": 10,
-            "earned": 7 if has("jarvis/voice.py", "jarvis/voice_router.py", "jarvis/engines/egtts.py", "talk.sh") else 0,
-        },
-        {
-            "phase": "Autonomy Layer (Queue, Runner, Daemon, Morning Report)",
-            "status": "done" if has("jarvis/queue.py", "jarvis/runner.py", "jarvis/report.py", "jarvis-daemon", "jarvis-report", "jarvis-queue") else "partial",
-            "weight": 15,
-            "earned": 13 if has("jarvis/queue.py", "jarvis/runner.py", "jarvis/report.py", "jarvis-daemon", "jarvis-report", "jarvis-queue") else 5,
-        },
-        {
-            "phase": "Money Tracker (SQLite Campaigns, Clips & Daily Alerts)",
-            "status": "done" if has("jarvis/money.py", "jarvis-money") else "not started",
-            "weight": 4,
-            "earned": 4 if has("jarvis/money.py", "jarvis-money") else 0,
-        },
-        {
-            "phase": "Clip Batching, Captions & Campaign Outreach",
-            "status": "partial" if has("jarvis/clip_batch.py", "jarvis/captions.py", "jarvis-clips-batch") else "not started",
-            "weight": 6,
-            "earned": 4 if has("jarvis/clip_batch.py", "jarvis/captions.py", "jarvis-clips-batch") else 0,
-        },
-    ]
+    phases: list[dict[str, Any]] = []
+    for spec in _PHASE_SPECS:
+        files_ok = has(*spec["files"])
+        req_tests = tuple(spec["tests"])
+        weight = int(spec["weight"])
+        max_cap = int(spec["max_verified_earned"])
+        total = len(req_tests)
+
+        if test_results is None:
+            earned = 0
+            passed = 0
+            status = "unverified" if files_ok else "not started"
+        else:
+            passed = sum(1 for t in req_tests if test_results.get(t) is True)
+            if not files_ok:
+                earned = 0
+                status = "not started"
+            elif total == 0 or passed == 0:
+                earned = 0
+                status = "failing"
+            else:
+                earned = int(round(max_cap * (passed / total)))
+                status = "done" if earned >= weight else "partial"
+
+        phases.append(
+            {
+                "phase": spec["phase"],
+                "status": status,
+                "weight": weight,
+                "earned": earned,
+                "tests_passed": passed,
+                "tests_total": total,
+                "files_present": files_ok,
+            }
+        )
     return phases
 
 
@@ -175,11 +310,14 @@ def collect_project_status(
     *,
     code_root: Path | None = None,
     test_count_override: int | None = None,
+    test_results_override: dict[str, bool] | None = None,
+    skip_tests: bool = False,
     meminfo_override: dict[str, int] | None = None,
     today_str: str | None = None,
     collect_tests_fn: Callable[[Path], int | None] | None = None,
+    run_tests_fn: Callable[[Path], dict[str, bool] | None] | None = None,
 ) -> dict[str, Any]:
-    """Collect read-only Jarvis project status, phase completion, git, resources, daemon, and today tasks."""
+    """Collect Jarvis project status, test-verified phase scores, git, resources, daemon, and today tasks."""
     config = cfg or load_config()
     ensure_runtime_dirs(config)
     home = get_path(config, "jarvis_home")
@@ -189,13 +327,24 @@ def collect_project_status(
         else (home if (home / "jarvis").is_dir() else Path(__file__).resolve().parent.parent)
     )
 
-    phases = _detect_phases(repo_root)
+    if test_results_override is not None:
+        test_results: dict[str, bool] | None = test_results_override
+    elif skip_tests:
+        test_results = None
+    elif run_tests_fn is not None:
+        test_results = run_tests_fn(repo_root)
+    else:
+        test_results = _run_phase_tests(repo_root)
+
+    phases = _detect_phases(repo_root, test_results=test_results)
     total_weight = sum(p["weight"] for p in phases) or 100
     earned_pct = round(sum(p["earned"] for p in phases) * 100.0 / total_weight)
 
     git_info = _read_git_info(repo_root)
     if test_count_override is not None:
         test_count = test_count_override
+    elif test_results is not None:
+        test_count = len(test_results)
     elif collect_tests_fn is not None:
         test_count = collect_tests_fn(repo_root)
     else:
@@ -225,6 +374,7 @@ def collect_project_status(
 
     return {
         "generated_at": datetime.now(timezone.utc).isoformat(),
+        "tests_verified": test_results is not None,
         "weighted_completion_pct": earned_pct,
         "phases": phases,
         "test_count": test_count,
@@ -258,8 +408,13 @@ def format_project_status(status: dict[str, Any]) -> str:
     t_count = status.get("test_count")
     tests_line = str(t_count) if t_count is not None else "skipped inside test run"
 
+    if status.get("tests_verified"):
+        header = f"=== JARVIS TEST-VERIFIED CHECKLIST ({status.get('weighted_completion_pct', 0)}% passing) ==="
+    else:
+        header = "=== JARVIS FILE CHECKLIST ONLY (tests not run; 0% verified) ==="
+
     lines = [
-        f"=== JARVIS STATUS ({status.get('weighted_completion_pct', 0)}% weighted) ===",
+        header,
         f"Branch: {git.get('branch', 'unknown')} | Last commit: {git.get('last_commit', 'unknown')}",
         f"Tests: {tests_line} | jarvisd: {daemon_state} | STOP file: {'ACTIVE' if status.get('kill_switch_stopped') else 'clear'}",
         f"Disk free: {disk.get('free_gb', '?')} GB ({disk.get('percent_used', '?')}% used on {disk.get('path', '')})",
@@ -270,10 +425,12 @@ def format_project_status(status: dict[str, Any]) -> str:
             f"waiting_approval={tasks.get('waiting_approval', 0)}"
         ),
         str(status.get("money_line") or format_daily_line(status.get("money") or {})),
-        "Phases:",
+        "Phase Checklist:",
     ]
     for p in status.get("phases", []):
-        lines.append(f"  - [{p['status']}] {p['phase']} ({p['earned']}%/{p['weight']}%)")
+        lines.append(
+            f"  - [{p['status']}] {p['phase']} ({p['earned']}%/{p['weight']}%, {p.get('tests_passed', 0)}/{p.get('tests_total', 0)} tests)"
+        )
     return "\n".join(lines)
 
 
@@ -356,6 +513,11 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Run one real Gemini generateContent smoke call and print provider/model/latency/reply",
     )
+    parser.add_argument(
+        "--no-tests",
+        action="store_true",
+        help="Print file checklist only without running pytest verification",
+    )
     args = parser.parse_args(argv)
 
     cfg = load_config()
@@ -367,7 +529,7 @@ def main(argv: list[str] | None = None) -> int:
             print(format_live_smoke_check(live))
         return 0 if live.get("ok") else 1
 
-    st = collect_project_status(cfg)
+    st = collect_project_status(cfg, skip_tests=args.no_tests)
     if args.json:
         print(json.dumps(st, indent=2, ensure_ascii=False))
     else:

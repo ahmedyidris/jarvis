@@ -469,15 +469,19 @@ class JarvisAutonomyTests(unittest.TestCase):
         c_fail = task_queue.add("Fail today", cfg=self.cfg)
         task_queue.fail(task_queue.next(cfg=self.cfg)["id"], {"reason": "oops"}, cfg=self.cfg)
 
+        all_phase_tests = {t: True for spec in project_status._PHASE_SPECS for t in spec["tests"]}
+
         # Normal status call must never hit the network / Gemini API
         with mock.patch("urllib.request.urlopen", side_effect=AssertionError("normal status must not call network")):
             st = project_status.collect_project_status(
                 self.cfg,
                 test_count_override=25,
+                test_results_override=all_phase_tests,
                 meminfo_override={"total_mb": 14458, "free_mb": 400, "available_mb": 3500},
                 today_str=today_str,
             )
         self.assertGreater(st["weighted_completion_pct"], 0)
+        self.assertTrue(st["tests_verified"])
         self.assertEqual(st["test_count"], 25)
         self.assertEqual(st["tasks_today"]["queued"], 1)
         self.assertEqual(st["tasks_today"]["completed"], 1)
@@ -485,13 +489,44 @@ class JarvisAutonomyTests(unittest.TestCase):
         self.assertFalse(st["jarvisd"]["running"])
 
         text = project_status.format_project_status(st)
-        self.assertIn("Phases:", text)
+        self.assertIn("TEST-VERIFIED CHECKLIST", text)
         self.assertIn("[done]", text)
         self.assertIn("[partial]", text)
         self.assertIn("Clip Batching, Captions & Campaign Outreach", text)
+
+        # Failing tests drop phase earned percentage to 0% even when all source files exist.
+        broken_tests = dict(all_phase_tests)
+        for t in project_status._PHASE_SPECS[-1]["tests"]:
+            broken_tests[t] = False
+        broken_st = project_status.collect_project_status(
+            self.cfg,
+            test_count_override=25,
+            test_results_override=broken_tests,
+            today_str=today_str,
+        )
+        self.assertEqual(broken_st["phases"][-1]["status"], "failing")
+        self.assertEqual(broken_st["phases"][-1]["earned"], 0)
+
+        # Without running tests, label explicitly reports unverified file checklist with 0% progress.
+        unverified_st = project_status.collect_project_status(
+            self.cfg,
+            skip_tests=True,
+            test_count_override=0,
+            today_str=today_str,
+        )
+        self.assertFalse(unverified_st["tests_verified"])
+        self.assertEqual(unverified_st["weighted_completion_pct"], 0)
+        self.assertIn("FILE CHECKLIST ONLY", project_status.format_project_status(unverified_st))
+
         empty_root = self.tmp / "empty_code_root"
         empty_root.mkdir(parents=True, exist_ok=True)
-        empty_st = project_status.collect_project_status(self.cfg, code_root=empty_root, test_count_override=0, today_str=today_str)
+        empty_st = project_status.collect_project_status(
+            self.cfg,
+            code_root=empty_root,
+            test_results_override=all_phase_tests,
+            test_count_override=0,
+            today_str=today_str,
+        )
         self.assertIn("[not started]", project_status.format_project_status(empty_st))
         self.assertIn("Tests: 25", text)
         self.assertIn("jarvisd: stopped", text)
