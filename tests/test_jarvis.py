@@ -31,6 +31,8 @@ from jarvis.providers.gemini import (
     GEMINI_MODEL,
     GeminiMissingKeyError,
     GeminiProvider,
+    get_model_cache_path,
+    load_cached_gemini_model,
     select_flash_model,
 )
 from jarvis.clipper import choose_highlight_window, clamp_highlight_window, publish_clip
@@ -131,7 +133,7 @@ class JarvisTestSuite(unittest.TestCase):
 
     def test_phase2_gemini_env_template_and_model_discovery(self) -> None:
         self.assertEqual(PROVIDER_ORDER, ("gemini", "groq", "local"))
-        self.assertEqual(GEMINI_MODEL, "gemini-2.5-flash")
+        self.assertEqual(GEMINI_MODEL, "gemini-3.5-flash")
         self.assertIn("GEMINI_API_KEY=", TEMPLATE_ENV_CONTENT)
         self.assertIn("no credit card", TEMPLATE_ENV_CONTENT.lower())
 
@@ -153,55 +155,79 @@ class JarvisTestSuite(unittest.TestCase):
         with mock.patch.dict(os.environ, {"GEMINI_API_KEY": "AIza_from_os_env"}, clear=True):
             self.assertEqual(load_gemini_api_key(self.cfg, create_template=False), "AIza_from_os_env")
 
-        self.assertEqual(
-            select_flash_model(
-                [
-                    {"name": "models/gemini-2.5-flash-preview-tts", "supportedGenerationMethods": ["generateContent"]},
-                    {"name": "models/gemini-2.5-flash", "supportedGenerationMethods": ["generateContent"]},
-                ]
-            ),
-            "gemini-2.5-flash",
+        # Filtering & version preference: generateContent + flash only, drop -image/-tts/-preview, pick highest version
+        filtered_choice = select_flash_model(
+            [
+                {"name": "models/gemini-4-hydrogen", "supportedGenerationMethods": ["generateContent"]},
+                {"name": "models/gemini-4.0-flash-image", "supportedGenerationMethods": ["generateContent"]},
+                {"name": "models/gemini-4.0-flash-tts", "supportedGenerationMethods": ["generateContent"]},
+                {"name": "models/gemini-4.0-flash-preview", "supportedGenerationMethods": ["generateContent"]},
+                {"name": "models/gemini-3.10-flash-lite", "supportedGenerationMethods": ["generateContent"]},
+                {"name": "models/gemini-3.5-flash", "supportedGenerationMethods": ["generateContent"]},
+                {"name": "models/gemini-2.5-flash", "supportedGenerationMethods": ["generateContent"]},
+                {"name": "models/gemini-99-flash", "supportedGenerationMethods": ["embedContent"]},
+            ]
         )
+        self.assertEqual(filtered_choice, "gemini-3.10-flash-lite")
 
         urls_seen: list[str] = []
 
-        def fake_models_then_generate(req, timeout=30):
+        def fake_self_heal(req, timeout=30):
             urls_seen.append(req.full_url)
             self.assertEqual(req.get_header("X-goog-api-key"), "AIza_unit_key")
             if req.full_url.endswith("/models"):
                 return _FakeResponse(
                     {
                         "models": [
-                            {"name": "models/gemini-2.5-flash-lite", "supportedGenerationMethods": ["generateContent"]},
+                            {"name": "models/gemini-4-hydrogen", "supportedGenerationMethods": ["generateContent"]},
+                            {"name": "models/gemini-3.6-flash-image", "supportedGenerationMethods": ["generateContent"]},
+                            {"name": "models/gemini-3.6-flash-tts", "supportedGenerationMethods": ["generateContent"]},
+                            {"name": "models/gemini-3.6-flash-preview", "supportedGenerationMethods": ["generateContent"]},
+                            {"name": "models/gemini-3.5-flash-lite", "supportedGenerationMethods": ["generateContent"]},
                             {"name": "models/gemini-2.5-flash", "supportedGenerationMethods": ["generateContent"]},
+                            {"name": "models/gemini-3.5-flash", "supportedGenerationMethods": ["generateContent"]},
                         ]
                     }
                 )
-            if "models/stale-model:generateContent" in req.full_url:
-                raise urllib.error.HTTPError(req.full_url, 404, "Not Found", {}, io.BytesIO(b"missing"))
-            return _FakeResponse({"candidates": [{"content": {"parts": [{"text": "confirmed ok"}]}}]})
+            if "models/gemini-3.5-flash:generateContent" in req.full_url:
+                raise urllib.error.HTTPError(req.full_url, 404, "Not Found", {}, io.BytesIO(b"deprecated"))
+            return _FakeResponse({"candidates": [{"content": {"parts": [{"text": "healed ok"}]}}]})
 
-        cfg_refresh = copy.deepcopy(self.cfg)
-        cfg_refresh["brain"]["gemini_model"] = "stale-model"
-        provider_refresh = GeminiProvider(
-            cfg_refresh,
-            logger=setup_logger("test.gemini.refresh", self.tmp / "logs" / "g2.log"),
-        )
+        cfg_heal = copy.deepcopy(self.cfg)
+        cfg_heal["brain"]["max_retries"] = 1
+        logger_heal = setup_logger("test.gemini.heal", self.tmp / "logs" / "g_heal.log")
+        provider_heal = GeminiProvider(cfg_heal, logger=logger_heal)
         with mock.patch.dict(os.environ, {"GEMINI_API_KEY": "AIza_unit_key"}, clear=True):
-            with mock.patch("urllib.request.urlopen", side_effect=fake_models_then_generate):
-                text, active_model, attempts = provider_refresh.chat([{"role": "user", "content": "ping"}])
-        self.assertEqual(text, "confirmed ok")
-        self.assertEqual(active_model, "gemini-2.5-flash")
+            with mock.patch("urllib.request.urlopen", side_effect=fake_self_heal):
+                with self.assertLogs("test.gemini.heal", level="WARNING") as log_ctx:
+                    text, active_model, attempts = provider_heal.chat([{"role": "user", "content": "ping"}])
+        self.assertEqual(text, "healed ok")
+        self.assertEqual(active_model, "gemini-3.5-flash-lite")
         self.assertEqual(attempts, 2)
         self.assertTrue(any(u.endswith("/models") for u in urls_seen))
+        self.assertTrue(any("gemini-3.5-flash-lite" in line and "404" in line for line in log_ctx.output))
 
-        provider_default = GeminiProvider(
-            self.cfg,
-            logger=setup_logger("test.gemini.confirm", self.tmp / "logs" / "g3.log"),
+        cache_path = get_model_cache_path(cfg_heal)
+        self.assertTrue(cache_path.is_file())
+        cached_payload = json.loads(cache_path.read_text(encoding="utf-8"))
+        self.assertEqual(cached_payload["model"], "gemini-3.5-flash-lite")
+        self.assertEqual(cached_payload["replaced_model"], "gemini-3.5-flash")
+        self.assertEqual(load_cached_gemini_model(cfg_heal), "gemini-3.5-flash-lite")
+
+        # Next GeminiProvider reads model_cache.json immediately without repeating the 404
+        urls_seen.clear()
+        provider_cached = GeminiProvider(
+            cfg_heal,
+            logger=setup_logger("test.gemini.cached", self.tmp / "logs" / "g_cached.log"),
         )
-        with mock.patch("urllib.request.urlopen", side_effect=fake_models_then_generate):
-            confirmed = provider_default.confirm_model("AIza_unit_key")
-        self.assertEqual(confirmed, GEMINI_MODEL)
+        with mock.patch.dict(os.environ, {"GEMINI_API_KEY": "AIza_unit_key"}, clear=True):
+            with mock.patch("urllib.request.urlopen", side_effect=fake_self_heal):
+                text2, model2, attempts2 = provider_cached.chat([{"role": "user", "content": "ping2"}])
+        self.assertEqual(text2, "healed ok")
+        self.assertEqual(model2, "gemini-3.5-flash-lite")
+        self.assertEqual(attempts2, 1)
+        self.assertEqual(len(urls_seen), 1)
+        self.assertIn("models/gemini-3.5-flash-lite:generateContent", urls_seen[0])
 
     def test_phase2_provider_order_gemini_first_and_fallthrough(self) -> None:
         logger = setup_logger("test.brain.order", self.tmp / "logs" / "brain_order.log")
@@ -233,7 +259,7 @@ class JarvisTestSuite(unittest.TestCase):
         self.assertTrue(res.ok)
         self.assertFalse(res.offline)
         self.assertEqual(res.provider, "gemini")
-        self.assertEqual(res.model, "gemini-2.5-flash")
+        self.assertEqual(res.model, "gemini-3.5-flash")
         self.assertEqual(res.parsed_json, {"provider_test": 1})
         self.assertEqual(len(seen_hosts), 1)
         self.assertIn("generativelanguage.googleapis.com", seen_hosts[0])
@@ -278,7 +304,47 @@ class JarvisTestSuite(unittest.TestCase):
             self.assertEqual(res_fallthrough.content, f"groq fallback {code}")
             self.assertEqual(order_trace, ["gemini", "groq"])
 
-        # 4. Both keys absent -> local/offline fallback without crashing.
+        # 4. Simulated 404 from Gemini self-heals once, and if that retry also fails, falls through to Groq.
+        cfg_404_fall = copy.deepcopy(self.cfg)
+        cfg_404_fall["brain"]["backoff_base_seconds"] = 0.01
+        cfg_404_fall["brain"]["max_retries"] = 2
+        brain_404_fall = GroqBrain(
+            cfg_404_fall,
+            logger=setup_logger("test.brain.404fall", self.tmp / "logs" / "brain_404fall.log"),
+        )
+        trace_404: list[str] = []
+
+        def fake_404_retry_fails_then_groq(req, timeout=30):
+            trace_404.append(req.full_url)
+            if req.full_url.endswith("/models"):
+                return _FakeResponse(
+                    {"models": [{"name": "models/gemini-3.5-flash-lite", "supportedGenerationMethods": ["generateContent"]}]}
+                )
+            if "generativelanguage.googleapis.com" in req.full_url:
+                raise urllib.error.HTTPError(req.full_url, 404, "Not Found", {}, io.BytesIO(b"missing"))
+            return _FakeResponse({"choices": [{"message": {"content": "groq after 404 retry failed"}}]})
+
+        with mock.patch.dict(
+            os.environ,
+            {"GEMINI_API_KEY": "AIza_404", "GROQ_API_KEY": "gsk_fallback"},
+            clear=True,
+        ):
+            with mock.patch("urllib.request.urlopen", side_effect=fake_404_retry_fails_then_groq):
+                res_404_fall = brain_404_fall.chat([{"role": "user", "content": "hi"}])
+        self.assertTrue(res_404_fall.ok)
+        self.assertEqual(res_404_fall.provider, "groq")
+        self.assertEqual(res_404_fall.content, "groq after 404 retry failed")
+        self.assertEqual(
+            trace_404,
+            [
+                "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash:generateContent",
+                "https://generativelanguage.googleapis.com/v1beta/models",
+                "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent",
+                "https://api.groq.com/openai/v1/chat/completions",
+            ],
+        )
+
+        # 5. Both keys absent -> local/offline fallback without crashing.
         with mock.patch.dict(os.environ, {}, clear=True):
             res_local = brain.chat([{"role": "user", "content": "hi"}])
         self.assertFalse(res_local.ok)

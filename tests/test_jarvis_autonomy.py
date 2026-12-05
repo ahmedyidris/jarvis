@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+import contextlib
 import copy
 from datetime import datetime, timezone
+import io
 import json
 import os
 from pathlib import Path
@@ -13,6 +15,7 @@ import subprocess
 import tempfile
 import unittest
 from unittest import mock
+import urllib.error
 
 from jarvis import project_status
 from jarvis import queue as task_queue
@@ -465,12 +468,14 @@ class JarvisAutonomyTests(unittest.TestCase):
         c_fail = task_queue.add("Fail today", cfg=self.cfg)
         task_queue.fail(task_queue.next(cfg=self.cfg)["id"], {"reason": "oops"}, cfg=self.cfg)
 
-        st = project_status.collect_project_status(
-            self.cfg,
-            test_count_override=25,
-            meminfo_override={"total_mb": 14458, "free_mb": 400, "available_mb": 3500},
-            today_str=today_str,
-        )
+        # Normal status call must never hit the network / Gemini API
+        with mock.patch("urllib.request.urlopen", side_effect=AssertionError("normal status must not call network")):
+            st = project_status.collect_project_status(
+                self.cfg,
+                test_count_override=25,
+                meminfo_override={"total_mb": 14458, "free_mb": 400, "available_mb": 3500},
+                today_str=today_str,
+            )
         self.assertGreater(st["weighted_completion_pct"], 0)
         self.assertEqual(st["test_count"], 25)
         self.assertEqual(st["tasks_today"]["queued"], 1)
@@ -576,6 +581,146 @@ class JarvisAutonomyTests(unittest.TestCase):
         self.assertEqual(res_real["status"], "completed")
         self.assertEqual(res_real["steps_executed"], 1)
         self.assertIn("do not leak contents", res_real["results"][0]["preview"])
+
+    def test_jarvis_status_live_smoke_check_without_network(self) -> None:
+        class _FakeResp:
+            def __init__(self, payload: dict):
+                self._body = json.dumps(payload).encode("utf-8")
+
+            def read(self) -> bytes:
+                return self._body
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+        long_reply = "LIVE_OK " + ("A" * 120)
+
+        def fake_urlopen(req, timeout=30):
+            self.assertIn("models/gemini-3.5-flash:generateContent", req.full_url)
+            return _FakeResp({"candidates": [{"content": {"parts": [{"text": long_reply}]}}]})
+
+        stdout_buf = io.StringIO()
+        with mock.patch.dict(os.environ, {"GEMINI_API_KEY": "AIza_live_mock"}, clear=True):
+            with mock.patch("jarvis.project_status.load_config", return_value=self.cfg):
+                with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
+                    with contextlib.redirect_stdout(stdout_buf):
+                        rc = project_status.main(["--live"])
+        self.assertEqual(rc, 0)
+        rendered = stdout_buf.getvalue()
+        self.assertIn("Provider: gemini", rendered)
+        self.assertIn("Model: gemini-3.5-flash", rendered)
+        self.assertIn("Latency:", rendered)
+        self.assertIn(" ms", rendered)
+        reply_line = [ln for ln in rendered.splitlines() if ln.startswith("Reply: ")][0]
+        self.assertEqual(len(reply_line[len("Reply: ") :]), 80)
+
+        # Normal main() never touches urlopen or live check
+        with mock.patch("jarvis.project_status.load_config", return_value=self.cfg):
+            with mock.patch("urllib.request.urlopen", side_effect=AssertionError("must not hit network")):
+                with contextlib.redirect_stdout(io.StringIO()):
+                    rc_normal = project_status.main([])
+        self.assertEqual(rc_normal, 0)
+
+        # Failure exits non-zero with a clear message
+        fail_buf = io.StringIO()
+        with mock.patch.dict(os.environ, {}, clear=True):
+            with mock.patch("jarvis.project_status.load_config", return_value=self.cfg):
+                with contextlib.redirect_stdout(fail_buf):
+                    rc_fail = project_status.main(["--live"])
+        self.assertNotEqual(rc_fail, 0)
+        self.assertIn("LIVE CHECK FAILED", fail_buf.getvalue())
+        self.assertIn("GEMINI_API_KEY", fail_buf.getvalue())
+
+    def test_runner_listing_never_plans_read_file_and_skipped_step_continues(self) -> None:
+        (self.tmp / "drafts").mkdir(parents=True, exist_ok=True)
+        (self.tmp / "drafts" / "clip_01.mp4").write_bytes(b"mp4")
+        (self.tmp / "logs").mkdir(parents=True, exist_ok=True)
+        (self.tmp / "logs" / "brain.log").write_text("ok\n", encoding="utf-8")
+
+        # 1) Planner prompt enforces listing rule and goal like "list the clips in drafts" never plans read_file
+        misbehaving_brain = mock.MagicMock()
+        misbehaving_brain.ask_json.return_value = mock.MagicMock(
+            ok=True,
+            model="gemini-3.5-flash",
+            provider="gemini",
+            parsed_json={
+                "steps": [
+                    {"action": "read_file", "path": "logs/operations.log", "why": "Hallucinated file"},
+                    {"action": "read_file", "path": "drafts/index.txt", "why": "Invented file"},
+                ]
+            },
+        )
+        steps, source = task_runner.plan_task_steps(
+            {"id": "t_list", "goal": "list the clips in drafts"},
+            self.cfg,
+            brain=misbehaving_brain,
+        )
+        sys_prompt = misbehaving_brain.ask_json.call_args.args[0]
+        self.assertIn("step 1 MUST be a read-only shell listing", sys_prompt)
+        self.assertFalse(any(s.get("action") == "read_file" for s in steps))
+        self.assertEqual(steps[0]["action"], "shell")
+        self.assertIn("drafts", steps[0]["command"])
+        self.assertEqual(source, "gemini:gemini-3.5-flash")
+
+        # Offline fallback on folder listing also plans shell listing without read_file or bogus write
+        offline_brain = mock.MagicMock()
+        offline_brain.ask_json.return_value = mock.MagicMock(ok=False, model=None, parsed_json=None)
+        off_steps, off_src = task_runner.plan_task_steps(
+            {"id": "t_show_logs", "goal": "show what is in logs"},
+            self.cfg,
+            brain=offline_brain,
+        )
+        self.assertEqual(off_src, "offline_fallback")
+        self.assertFalse(any(s.get("action") == "read_file" for s in off_steps))
+        self.assertEqual(off_steps[0]["action"], "shell")
+        self.assertIn("logs", off_steps[0]["command"])
+
+        # 2) Skipped read_file step continues remaining steps and completes with skipped path named in result
+        task_queue.add("Analyze logs/operations.log and inspect logs folder", cfg=self.cfg)
+        c_partial = task_queue.next(cfg=self.cfg)
+        partial_brain = mock.MagicMock()
+        partial_brain.ask_json.return_value = mock.MagicMock(
+            ok=True,
+            model="gemini-3.5-flash",
+            provider="gemini",
+            parsed_json={
+                "steps": [
+                    {"action": "read_file", "path": "logs/operations.log", "why": "Check operations log"},
+                    {"action": "shell", "command": "ls -la logs", "why": "Inspect logs folder"},
+                ]
+            },
+        )
+        res_partial = task_runner.run_task(c_partial, self.cfg, brain=partial_brain)
+        self.assertTrue(res_partial["ok"])
+        self.assertEqual(res_partial["status"], "completed")
+        self.assertIn("logs/operations.log", res_partial["skipped_paths"])
+        self.assertIn("logs/operations.log", res_partial["note"])
+        self.assertIn("brain.log", res_partial["results"][1]["stdout"])
+        rep_txt = task_report.format_report(task_report.generate_report(self.cfg))
+        self.assertIn("logs/operations.log", rep_txt)
+
+        # 3) Skipped read_file + failing shell (no output produced anywhere) still fails cleanly
+        task_queue.add("Missing log and failing shell", cfg=self.cfg)
+        c_no_out = task_queue.next(cfg=self.cfg)
+        no_out_brain = mock.MagicMock()
+        no_out_brain.ask_json.return_value = mock.MagicMock(
+            ok=True,
+            model="gemini-3.5-flash",
+            provider="gemini",
+            parsed_json={
+                "steps": [
+                    {"action": "read_file", "path": "logs/operations.log", "why": "Missing file"},
+                    {"action": "shell", "command": "ls missing_logs_dir", "why": "Missing dir"},
+                ]
+            },
+        )
+        res_no_out = task_runner.run_task(c_no_out, self.cfg, brain=no_out_brain)
+        self.assertFalse(res_no_out["ok"])
+        self.assertEqual(res_no_out["status"], "failed")
+        self.assertNotEqual(res_no_out["reason"], "planned paths do not exist")
 
 
 if __name__ == "__main__":

@@ -9,13 +9,15 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import time
 from typing import Any, Callable
 
 from jarvis import queue as task_queue
 from jarvis.config import ensure_runtime_dirs, get_path, load_config
 from jarvis.health import read_disk_status
 from jarvis.money import format_daily_line, get_daily_summary
-from jarvis.safety import is_stopped, read_meminfo
+from jarvis.providers.gemini import GeminiProvider, GeminiProviderError
+from jarvis.safety import is_stopped, read_meminfo, redact_text
 
 
 def _detect_phases(code_root: Path) -> list[dict[str, Any]]:
@@ -275,12 +277,84 @@ def format_project_status(status: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def run_live_smoke_check(
+    cfg: dict[str, Any] | None = None,
+    *,
+    prompt: str = "Reply in one short sentence confirming Jarvis is online.",
+    provider_factory: Callable[[dict[str, Any]], Any] | None = None,
+    clock_fn: Callable[[], float] = time.perf_counter,
+) -> dict[str, Any]:
+    """Make one live generateContent call with the configured key and measure latency."""
+    config = cfg or load_config()
+    factory = provider_factory or (lambda c: GeminiProvider(c))
+    provider = factory(config)
+    started = clock_fn()
+    try:
+        text, model_id, attempts = provider.chat(
+            [{"role": "user", "content": prompt}],
+            json_mode=False,
+            max_tokens=64,
+        )
+        elapsed_ms = max(0, int(round((clock_fn() - started) * 1000)))
+        preview = redact_text(" ".join(str(text).split()))[:80]
+        return {
+            "ok": True,
+            "provider": getattr(provider, "name", "gemini"),
+            "model": model_id,
+            "latency_ms": elapsed_ms,
+            "reply_preview": preview,
+            "attempts": attempts,
+        }
+    except (GeminiProviderError, Exception) as exc:
+        elapsed_ms = max(0, int(round((clock_fn() - started) * 1000)))
+        return {
+            "ok": False,
+            "provider": getattr(provider, "name", "gemini"),
+            "model": getattr(provider, "model", None),
+            "latency_ms": elapsed_ms,
+            "error": redact_text(str(exc)),
+        }
+
+
+def format_live_smoke_check(result: dict[str, Any]) -> str:
+    """Format one-shot live generateContent smoke check output."""
+    if result.get("ok"):
+        return "\n".join(
+            [
+                "=== JARVIS LIVE CHECK ===",
+                f"Provider: {result.get('provider', 'gemini')}",
+                f"Model: {result.get('model', 'unknown')}",
+                f"Latency: {result.get('latency_ms', 0)} ms",
+                f"Reply: {result.get('reply_preview', '')}",
+            ]
+        )
+    return (
+        f"LIVE CHECK FAILED: {result.get('error') or 'unknown error'} "
+        f"(provider={result.get('provider', 'gemini')}, "
+        f"model={result.get('model') or 'unknown'}, "
+        f"latency={result.get('latency_ms', 0)} ms)"
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Print concise Jarvis project & runtime status")
     parser.add_argument("--json", action="store_true", help="Output status as JSON")
+    parser.add_argument(
+        "--live",
+        action="store_true",
+        help="Run one real Gemini generateContent smoke call and print provider/model/latency/reply",
+    )
     args = parser.parse_args(argv)
 
     cfg = load_config()
+    if args.live:
+        live = run_live_smoke_check(cfg)
+        if args.json:
+            print(json.dumps(live, indent=2, ensure_ascii=False))
+        else:
+            print(format_live_smoke_check(live))
+        return 0 if live.get("ok") else 1
+
     st = collect_project_status(cfg)
     if args.json:
         print(json.dumps(st, indent=2, ensure_ascii=False))

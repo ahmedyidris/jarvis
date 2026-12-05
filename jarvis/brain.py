@@ -26,6 +26,7 @@ from jarvis.providers.gemini import (
     GeminiMissingKeyError,
     GeminiProvider,
     GeminiProviderError,
+    load_cached_gemini_model,
 )
 
 PROVIDER_ORDER = ("gemini", "groq", "local")
@@ -445,12 +446,18 @@ def get_brain_status(cfg: dict[str, Any] | None = None) -> dict[str, Any]:
     gemini_key = load_gemini_api_key(config, create_template=False)
     groq_key = load_groq_api_key(config, create_template=False)
     brain_cfg = config.get("brain", {})
+    explicit_gemini = brain_cfg.get("gemini_model")
+    active_gemini_model = (
+        load_cached_gemini_model(config, configured_override=str(explicit_gemini) if explicit_gemini else None)
+        or explicit_gemini
+        or GEMINI_MODEL
+    )
     return {
         "mode": "online-ready" if (gemini_key or groq_key) else "offline",
         "key_configured": bool(gemini_key or groq_key),
         "provider_order": list(brain_cfg.get("provider_order", PROVIDER_ORDER)),
         "gemini_configured": bool(gemini_key),
-        "gemini_model": brain_cfg.get("gemini_model", GEMINI_MODEL),
+        "gemini_model": active_gemini_model,
         "groq_configured": bool(groq_key),
         "primary_model": brain_cfg.get("primary_model"),
         "fallback_model": brain_cfg.get("fallback_model"),

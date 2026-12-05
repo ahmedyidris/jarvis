@@ -362,7 +362,7 @@ def _queue_refusal(
     return pending_path
 
 
-def _fallback_plan(goal: str) -> list[dict[str, Any]]:
+def _fallback_plan(goal: str, cfg: dict[str, Any] | None = None) -> list[dict[str, Any]]:
     forbidden = _detect_forbidden_intent(goal)
     if forbidden is not None:
         _, why = forbidden
@@ -376,6 +376,15 @@ def _fallback_plan(goal: str) -> list[dict[str, Any]]:
                 "verb": word,
             }
         ]
+    if _is_folder_listing_goal(goal):
+        folder = _infer_listing_folder(goal, cfg)
+        return [
+            {
+                "action": "shell",
+                "command": f"ls -la {folder}",
+                "why": f"Inspect {folder} contents safely via read-only shell listing",
+            }
+        ]
     return [
         {"action": "shell", "command": "ls -la data", "why": "Inspect data directory safely"},
         {
@@ -385,6 +394,86 @@ def _fallback_plan(goal: str) -> list[dict[str, Any]]:
             "why": "Record safe local draft note inside ~/jarvis",
         },
     ]
+
+
+_FOLDER_LISTING_RE = re.compile(
+    r"\b(?:list|count|how\s+many|show\s+(?:me\s+)?(?:what(?:'s|\s+is)\s+in|files\s+in|clips\s+in|contents\s+of|what\s+is\s+inside))\b"
+)
+_EXPLICIT_FILE_EXT_RE = re.compile(
+    r"[\w./-]+\.(?:txt|md|log|json|jsonl|py|csv|yaml|yml|db|sh)\b"
+)
+_READ_FILE_VERB_RE = re.compile(r"\b(?:read|summarize|parse|open|cat)\b")
+
+
+def _is_folder_listing_goal(goal: str) -> bool:
+    """Return True when goal asks to list, count, or show what is in a folder."""
+    lowered = (goal or "").strip().lower()
+    if not lowered or _detect_forbidden_intent(lowered) is not None:
+        return False
+    if not _FOLDER_LISTING_RE.search(lowered):
+        return False
+    if _EXPLICIT_FILE_EXT_RE.search(lowered) or _READ_FILE_VERB_RE.search(lowered):
+        return False
+    return True
+
+
+def _infer_listing_folder(goal: str, cfg: dict[str, Any] | None = None) -> str:
+    """Infer a safe relative folder inside ~/jarvis for a listing/counting goal."""
+    text = (goal or "").strip()
+    jarvis_home = get_path(cfg, "jarvis_home").resolve() if cfg is not None else None
+    candidates: list[str] = []
+
+    prep = re.search(
+        r"\b(?:in|inside|within|under|from|of)\s+(?:the\s+)?([~./\w-]+(?:/[~./\w-]+)*)",
+        text,
+        re.IGNORECASE,
+    )
+    if prep:
+        tok = prep.group(1).strip().rstrip("/.,?!:;\"'")
+        if tok.lower() not in {"the", "folder", "directory", "dir", "jarvis"}:
+            candidates.append(tok)
+
+    for known in ("data/drafts", "data/memory", "data/audio", "drafts", "logs", "data", "skills"):
+        if re.search(rf"\b{re.escape(known)}\b", text.lower()):
+            candidates.append(known)
+
+    for cand in candidates:
+        clean = cand
+        if clean.startswith("~/jarvis/"):
+            clean = clean[len("~/jarvis/") :]
+        elif clean == "~/jarvis":
+            clean = "."
+        if ".." in clean or clean.startswith(("/", "~")):
+            continue
+        if jarvis_home is not None:
+            resolved = (jarvis_home / clean).resolve()
+            if _is_relative_to(resolved, jarvis_home) and resolved.is_dir():
+                return clean
+        else:
+            return clean
+    if candidates:
+        first = candidates[0]
+        if first.startswith("~/jarvis/"):
+            first = first[len("~/jarvis/") :]
+        if ".." not in first and not first.startswith(("/", "~")):
+            return first
+    return "."
+
+
+def _sanitize_listing_steps(goal: str, steps: list[dict[str, Any]], cfg: dict[str, Any]) -> list[dict[str, Any]]:
+    """Enforce folder-listing rule: never emit read_file; ensure step 1 is a read-only shell listing."""
+    if not _is_folder_listing_goal(goal):
+        return steps
+    filtered = [s for s in steps if str(s.get("action") or "").strip().lower() != "read_file"]
+    if not filtered or str(filtered[0].get("action") or "").strip().lower() != "shell":
+        folder = _infer_listing_folder(goal, cfg)
+        list_step = {
+            "action": "shell",
+            "command": f"ls -la {folder}",
+            "why": f"List contents of {folder} via read-only shell before any follow-up",
+        }
+        return [list_step, *filtered]
+    return filtered
 
 
 def _iter_dir_entries(directory: Path) -> list[str]:
@@ -458,9 +547,11 @@ def plan_task_steps(task: dict[str, Any], cfg: dict[str, Any], brain: GroqBrain 
         "Break the goal into concrete JSON steps inside key 'steps'.\n"
         "Allowed actions ONLY: read_file (path), write_file (path, content) strictly inside ~/jarvis, "
         "and shell (read-only single command without pipes/chaining).\n"
-        "Rule: you may only use file paths that appear in CONTEXT. If you need something that is not listed, "
-        "make the first step a shell step that lists the directory, then plan from what it shows.\n"
-        "Include at least one read_file or write_file step when producing output.\n"
+        "Listing rule: if the goal is to list, count or show what is in a folder, step 1 MUST be a read-only "
+        "shell listing of that folder and the plan is built from its output, NEVER a read_file of a file inside it.\n"
+        "Context rule: you may only use file paths that appear in CONTEXT. Never invent filenames inside a folder "
+        "you can see (such as logs/operations.log or data/drafts/README.txt). "
+        "Read-only shell steps alone are valid for listing, counting or folder inspection.\n"
         "Never exceed 20 steps. Return valid JSON: {\"summary\": str, \"steps\": [{\"action\": str, ...}]}"
     )
     task_text = _task_text(task)
@@ -469,8 +560,10 @@ def plan_task_steps(task: dict[str, Any], cfg: dict[str, Any], brain: GroqBrain 
     if res.ok and isinstance(res.parsed_json, dict) and isinstance(res.parsed_json.get("steps"), list):
         steps = [s for s in res.parsed_json["steps"] if isinstance(s, dict)]
         if steps:
-            return steps, f"groq:{res.model}"
-    return _fallback_plan(task_text), "offline_fallback"
+            sanitized = _sanitize_listing_steps(task_text, steps, cfg)
+            provider_tag = res.provider if isinstance(getattr(res, "provider", None), str) and res.provider else "groq"
+            return sanitized, f"{provider_tag}:{res.model}"
+    return _fallback_plan(task_text, cfg=cfg), "offline_fallback"
 
 
 def preflight_file_step(
@@ -530,6 +623,7 @@ def preflight_file_step(
             "status": "skipped",
             "action": "read_file",
             "path": str(target),
+            "requested_path": raw_path,
             "reason": "path not in context / does not exist",
         }
         log_runner_step(cfg, task_id=task["id"], step_num=step_num, status="skipped", action="read_file", detail=skipped)
@@ -704,42 +798,39 @@ def run_task(
                 results.append(step_res)
 
             successful_steps = [r for r in results if r.get("ok")]
+            skipped_steps = [r for r in results if r.get("skipped")]
             failed_steps = [r for r in results if not r.get("ok")]
-            has_read_or_write = any(
-                r.get("ok") and r.get("action") in ("read_file", "write_file")
-                for r in results
-            )
             all_skipped_missing = bool(results) and all(
                 r.get("skipped") and r.get("reason") == "path not in context / does not exist"
                 for r in results
             )
             last_error_reason = ""
             for r in reversed(failed_steps):
+                if r.get("skipped") and any(not x.get("skipped") for x in failed_steps):
+                    continue
                 cand = str(r.get("error") or r.get("reason") or r.get("stderr") or "").strip()
                 if cand:
                     last_error_reason = cand
                     break
 
-            if all_skipped_missing or not successful_steps or not has_read_or_write:
+            if all_skipped_missing or not successful_steps:
                 reason = (
                     "planned paths do not exist"
                     if all_skipped_missing
-                    else (
-                        last_error_reason
-                        or (
-                            "No successful read_file or write_file produced"
-                            if successful_steps
-                            else "Every step failed"
-                        )
-                    )
+                    else (last_error_reason or "No step produced any output")
                 )
-                fail_summary = {
+                fail_summary: dict[str, Any] = {
                     "source": source,
                     "reason": reason,
                     "error": reason,
                     "steps_executed": len(results),
                     "results": results,
                 }
+                if skipped_steps:
+                    fail_summary["skipped_paths"] = [
+                        str(r.get("requested_path") or r.get("path") or "unknown")
+                        for r in skipped_steps
+                    ]
                 task_queue.fail(task_id, fail_summary, cfg=config)
                 log_runner_step(
                     config,
@@ -751,7 +842,27 @@ def run_task(
                 )
                 return {"ok": False, "status": "failed", "task_id": task_id, **fail_summary}
 
-            out_summary = {"source": source, "steps_executed": len(results), "results": results}
+            out_summary: dict[str, Any] = {
+                "source": source,
+                "steps_executed": len(results),
+                "results": results,
+            }
+            if skipped_steps:
+                skipped_names = [
+                    str(r.get("requested_path") or r.get("path") or r.get("action") or "unknown")
+                    for r in skipped_steps
+                ]
+                out_summary["skipped_steps"] = [
+                    {
+                        "action": r.get("action"),
+                        "path": r.get("path"),
+                        "requested_path": r.get("requested_path"),
+                        "reason": r.get("reason"),
+                    }
+                    for r in skipped_steps
+                ]
+                out_summary["skipped_paths"] = skipped_names
+                out_summary["note"] = f"Completed with skipped steps: {', '.join(skipped_names)}"
             task_queue.complete(task_id, out_summary, cfg=config)
             log_runner_step(config, task_id=task_id, step_num=len(results), status="completed", action="task_done", detail=out_summary)
             return {"ok": True, "status": "completed", "task_id": task_id, **out_summary}

@@ -90,7 +90,18 @@ def generate_report(cfg: dict[str, Any] | None = None, *, log_limit: int = 20) -
                 }
                 for t in ran
             ],
-            "completed": [{"id": t["id"], "goal": t.get("text") or t.get("goal") or ""} for t in completed],
+            "completed": [
+                {
+                    "id": t["id"],
+                    "goal": t.get("text") or t.get("goal") or "",
+                    "skipped_paths": (
+                        list((t.get("result") or {}).get("skipped_paths") or [])
+                        if isinstance(t.get("result"), dict)
+                        else []
+                    ),
+                }
+                for t in completed
+            ],
             "failed": [
                 {
                     "id": t["id"],
@@ -142,7 +153,9 @@ def format_report(report: dict[str, Any]) -> str:
     completed = report.get("completed", [])
     if completed:
         for t in completed[-10:]:
-            lines.append(f"  - {t.get('id')}: {t.get('goal')}")
+            skipped = t.get("skipped_paths") or []
+            suffix = f" (skipped: {', '.join(skipped)})" if skipped else ""
+            lines.append(f"  - {t.get('id')}: {t.get('goal')}{suffix}")
     else:
         lines.append("  (none)")
 
