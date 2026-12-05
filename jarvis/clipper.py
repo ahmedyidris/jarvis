@@ -9,6 +9,7 @@ import logging
 import math
 import os
 from pathlib import Path
+import resource
 import subprocess
 import time
 from typing import Any
@@ -17,6 +18,8 @@ from jarvis.approvals import mark_approved_executed, require_or_queue
 from jarvis.brain import GroqBrain
 from jarvis.config import ensure_runtime_dirs, get_path, load_config, setup_logger
 from jarvis.safety import apply_process_memory_cap, assert_not_stopped, require_ram_headroom
+
+CLIP_PROCESS_MEMORY_CAP_MB = 3072
 
 
 @dataclass
@@ -112,7 +115,8 @@ def transcribe_video(
 
     model = None
     used_model: str | None = None
-    for size in models_to_try:
+    last_load_err = ""
+    for idx, size in enumerate(models_to_try):
         try:
             logger.info("Loading faster-whisper model '%s' (%s, %s)", size, device, compute_type)
             try:
@@ -120,8 +124,17 @@ def transcribe_video(
             except Exception:
                 model = WhisperModel(size, device=device, compute_type=compute_type)
             used_model = size
+            if idx > 0:
+                logger.error(
+                    "WHISPER FALLBACK ENGAGED: primary model '%s' failed (%s); falling back to '%s' for %s",
+                    primary_size,
+                    last_load_err,
+                    used_model,
+                    video_path.name,
+                )
             break
         except Exception as exc:
+            last_load_err = f"{type(exc).__name__}: {exc}"
             logger.warning("Failed loading whisper model '%s': %s", size, exc)
 
     if model is None:
@@ -129,7 +142,28 @@ def transcribe_video(
         return [], None
 
     try:
-        segments_iter, _info = model.transcribe(str(video_path), beam_size=1, vad_filter=True)
+        language = clips_cfg.get("whisper_language")
+        segments_iter, info = model.transcribe(
+            str(video_path),
+            beam_size=5,
+            vad_filter=True,
+            vad_parameters={"min_silence_duration_ms": 500},
+            language=language,
+            condition_on_previous_text=False,
+            word_timestamps=True,
+            temperature=[0.0, 0.2, 0.4, 0.6, 0.8, 1.0],
+            no_speech_threshold=0.6,
+            log_prob_threshold=-1.0,
+            compression_ratio_threshold=2.4,
+        )
+        raw_prob = getattr(info, "language_probability", None)
+        prob_display = f"{raw_prob:.2f}" if isinstance(raw_prob, (int, float)) else raw_prob
+        logger.info(
+            "Clip transcribe model=%s info.language=%s info.language_probability=%s",
+            used_model,
+            getattr(info, "language", None),
+            prob_display,
+        )
         segments: list[dict[str, Any]] = []
         for seg in segments_iter:
             text = (seg.text or "").strip()
@@ -377,6 +411,29 @@ def cut_vertical_highlight(
     raise RuntimeError(f"ffmpeg failed after {retries} attempts for {input_path.name}: {last_err}")
 
 
+def _apply_clip_memory_cap(cfg: dict[str, Any], logger: logging.Logger | None = None) -> dict[str, Any]:
+    """Raise RLIMIT_DATA cap to 3072 MB for clip transcription so 'base' MKL buffers do not fail at 1536 MB."""
+    clips_cfg = cfg.get("clips", {})
+    cap_mb = int(clips_cfg.get("process_memory_cap_mb", CLIP_PROCESS_MEMORY_CAP_MB))
+    cap_info = apply_process_memory_cap(max_mb=cap_mb, cfg=cfg)
+    if cap_mb > 0:
+        target_bytes = cap_mb * 1024 * 1024
+        try:
+            d_soft, d_hard = resource.getrlimit(resource.RLIMIT_DATA)
+            desired = target_bytes if d_hard == resource.RLIM_INFINITY else min(target_bytes, d_hard)
+            if d_soft != resource.RLIM_INFINITY and d_soft < desired:
+                resource.setrlimit(resource.RLIMIT_DATA, (desired, d_hard))
+                cap_info = {
+                    "applied": True,
+                    "limit": "RLIMIT_DATA",
+                    "cap_mb": round(desired / (1024 * 1024), 1),
+                }
+        except (OSError, ValueError) as exc:
+            if logger:
+                logger.warning("Could not adjust clip RLIMIT_DATA cap to %d MB: %s", cap_mb, exc)
+    return cap_info
+
+
 def process_clip(
     video_path: Path,
     cfg: dict[str, Any] | None = None,
@@ -390,7 +447,7 @@ def process_clip(
     log = logger or setup_logger("jarvis.clipper", get_path(config, "logs_dir") / "clipper.log")
     assert_not_stopped(config, "process_clip")
     require_ram_headroom(config, job_name="process_clip", meminfo_override=ram_override)
-    apply_process_memory_cap(cfg=config)
+    _apply_clip_memory_cap(config, logger=log)
 
     src = Path(video_path).expanduser().resolve()
     if not src.is_file():
