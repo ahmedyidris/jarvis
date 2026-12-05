@@ -1,7 +1,7 @@
-"""Cloud brain client for Jarvis using the Groq OpenAI-compatible API.
+"""Cloud brain client for Jarvis supporting Gemini -> Groq -> local/offline fallback.
 
-Reads the API key strictly from GROQ_API_KEY or ~/.config/jarvis/.env (mode 600).
-Degrades gracefully to offline mode whenever no key or no network is available.
+Reads API keys strictly from environment variables or ~/.config/jarvis/.env (mode 600).
+Provider order defaults to: gemini -> groq -> local (offline fallback).
 """
 
 from __future__ import annotations
@@ -21,19 +21,29 @@ import urllib.error
 import urllib.request
 
 from jarvis.config import get_path, load_config, setup_logger
+from jarvis.providers.gemini import (
+    GEMINI_MODEL,
+    GeminiMissingKeyError,
+    GeminiProvider,
+    GeminiProviderError,
+)
+
+PROVIDER_ORDER = ("gemini", "groq", "local")
 
 TEMPLATE_ENV_CONTENT = (
     "# Jarvis secrets file (permissions must stay 600).\n"
+    "# Google Gemini API key (free tier, 250k TPM, no credit card required):\n"
+    "GEMINI_API_KEY=\n"
     "# Uncomment the line below and paste your free Groq API key:\n"
     "# GROQ_API_KEY=your_groq_api_key_here\n"
 )
 
-PLACEHOLDER_VALUES = {"", "your_groq_api_key_here", "changeme", "none", "null"}
+PLACEHOLDER_VALUES = {"", "your_groq_api_key_here", "your_gemini_api_key_here", "changeme", "none", "null"}
 
 
 @dataclass
 class BrainResult:
-    """Structured result returned by GroqBrain calls."""
+    """Structured result returned by Brain provider calls."""
 
     ok: bool
     offline: bool
@@ -42,6 +52,7 @@ class BrainResult:
     error: str | None = None
     attempts: int = 0
     parsed_json: dict[str, Any] | list[Any] | None = None
+    provider: str | None = None
 
 
 def ensure_env_template(env_path: Path) -> bool:
@@ -66,7 +77,7 @@ def ensure_env_template(env_path: Path) -> bool:
         return False
 
 
-def _parse_env_file(env_path: Path, logger: logging.Logger | None = None) -> str | None:
+def _parse_env_var(env_path: Path, var_name: str, logger: logging.Logger | None = None) -> str | None:
     if not env_path.is_file():
         return None
     try:
@@ -93,7 +104,7 @@ def _parse_env_file(env_path: Path, logger: logging.Logger | None = None) -> str
         if "=" not in line:
             continue
         key, value = line.split("=", 1)
-        if key.strip() != "GROQ_API_KEY":
+        if key.strip() != var_name:
             continue
         cleaned = value.strip().strip('"').strip("'").strip()
         if cleaned.lower() in PLACEHOLDER_VALUES:
@@ -102,13 +113,18 @@ def _parse_env_file(env_path: Path, logger: logging.Logger | None = None) -> str
     return None
 
 
-def load_groq_api_key(
+def _parse_env_file(env_path: Path, logger: logging.Logger | None = None) -> str | None:
+    return _parse_env_var(env_path, "GROQ_API_KEY", logger=logger)
+
+
+def load_api_key(
+    var_name: str,
     cfg: dict[str, Any] | None = None,
     logger: logging.Logger | None = None,
     create_template: bool = True,
 ) -> str | None:
-    """Return GROQ_API_KEY from environment or ~/.config/jarvis/.env, else None."""
-    env_key = os.environ.get("GROQ_API_KEY", "").strip()
+    """Return API key `var_name` from environment or ~/.config/jarvis/.env, else None."""
+    env_key = os.environ.get(var_name, "").strip()
     if env_key and env_key.lower() not in PLACEHOLDER_VALUES:
         return env_key
 
@@ -116,7 +132,25 @@ def load_groq_api_key(
     env_path = get_path(config, "env_file")
     if create_template and not env_path.exists():
         ensure_env_template(env_path)
-    return _parse_env_file(env_path, logger=logger)
+    return _parse_env_var(env_path, var_name, logger=logger)
+
+
+def load_groq_api_key(
+    cfg: dict[str, Any] | None = None,
+    logger: logging.Logger | None = None,
+    create_template: bool = True,
+) -> str | None:
+    """Return GROQ_API_KEY from environment or ~/.config/jarvis/.env, else None."""
+    return load_api_key("GROQ_API_KEY", cfg=cfg, logger=logger, create_template=create_template)
+
+
+def load_gemini_api_key(
+    cfg: dict[str, Any] | None = None,
+    logger: logging.Logger | None = None,
+    create_template: bool = True,
+) -> str | None:
+    """Return GEMINI_API_KEY from environment or ~/.config/jarvis/.env, else None."""
+    return load_api_key("GEMINI_API_KEY", cfg=cfg, logger=logger, create_template=create_template)
 
 
 def extract_json_payload(text: str) -> dict[str, Any] | list[Any] | None:
@@ -146,7 +180,7 @@ def extract_json_payload(text: str) -> dict[str, Any] | list[Any] | None:
 
 
 class GroqBrain:
-    """Resilient Groq chat completions client with model fallback and offline mode."""
+    """Resilient brain client registered in order: gemini -> groq -> local fallback."""
 
     def __init__(self, cfg: dict[str, Any] | None = None, logger: logging.Logger | None = None):
         self.cfg = cfg or load_config()
@@ -165,6 +199,8 @@ class GroqBrain:
         self.backoff_base_seconds = float(brain_cfg.get("backoff_base_seconds", 1.5))
         self.default_temperature = float(brain_cfg.get("temperature", 0.2))
         self.default_max_tokens = int(brain_cfg.get("max_tokens", 512))
+        self.provider_order = tuple(brain_cfg.get("provider_order", PROVIDER_ORDER))
+        self.gemini_provider = GeminiProvider(self.cfg, logger=self.logger)
 
     def _models_to_try(self) -> list[str]:
         models = [self.primary_model]
@@ -212,23 +248,55 @@ class GroqBrain:
             raise ValueError("Groq response message content was empty")
         return content.strip()
 
-    def chat(
+    def _chat_gemini(
         self,
         messages: list[dict[str, str]],
         *,
-        json_mode: bool = False,
-        temperature: float | None = None,
-        max_tokens: int | None = None,
+        json_mode: bool,
+        temperature: float,
+        max_tokens: int,
     ) -> BrainResult:
-        """Send chat messages to Groq; cleanly return offline result on missing key/network."""
+        try:
+            content, model_used, attempts = self.gemini_provider.chat(
+                messages,
+                json_mode=json_mode,
+                temperature=temperature,
+                max_tokens=max_tokens,
+            )
+            parsed = extract_json_payload(content) if json_mode else None
+            self.logger.info("Brain response succeeded using provider=gemini model=%s", model_used)
+            return BrainResult(
+                ok=True,
+                offline=False,
+                content=content,
+                model=model_used,
+                attempts=attempts,
+                parsed_json=parsed,
+                provider="gemini",
+            )
+        except GeminiMissingKeyError as exc:
+            msg = str(exc)
+            self.logger.info("Gemini skipped (%s); falling back to next provider.", msg)
+            return BrainResult(ok=False, offline=True, content="", model=None, error=msg, provider="gemini")
+        except GeminiProviderError as exc:
+            msg = str(exc)
+            self.logger.warning("Gemini failed (%s); falling back to next provider.", msg)
+            return BrainResult(ok=False, offline=True, content="", model=None, error=msg, provider="gemini")
+
+    def _chat_groq(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        json_mode: bool,
+        temperature: float,
+        max_tokens: int,
+    ) -> BrainResult:
         api_key = load_groq_api_key(self.cfg, logger=self.logger, create_template=True)
         if not api_key:
-            msg = "Running in offline mode: GROQ_API_KEY not configured."
+            msg = "GROQ_API_KEY not configured."
             self.logger.info(msg)
-            return BrainResult(ok=False, offline=True, content="", model=None, error=msg)
+            return BrainResult(ok=False, offline=True, content="", model=None, error=msg, provider="groq")
 
-        temp = self.default_temperature if temperature is None else temperature
-        tokens = self.default_max_tokens if max_tokens is None else max_tokens
         total_attempts = 0
         last_error = "Unknown error"
 
@@ -241,12 +309,12 @@ class GroqBrain:
                         api_key=api_key,
                         model=model,
                         messages=messages,
-                        temperature=temp,
-                        max_tokens=tokens,
+                        temperature=temperature,
+                        max_tokens=max_tokens,
                         json_mode=use_json_mode,
                     )
                     parsed = extract_json_payload(content) if json_mode else None
-                    self.logger.info("Brain response succeeded using model=%s", model)
+                    self.logger.info("Brain response succeeded using provider=groq model=%s", model)
                     return BrainResult(
                         ok=True,
                         offline=False,
@@ -254,6 +322,7 @@ class GroqBrain:
                         model=model,
                         attempts=total_attempts,
                         parsed_json=parsed,
+                        provider="groq",
                     )
                 except urllib.error.HTTPError as exc:
                     err_body = ""
@@ -272,6 +341,7 @@ class GroqBrain:
                             model=None,
                             error=f"Groq authentication failed (HTTP {exc.code}); offline fallback.",
                             attempts=total_attempts,
+                            provider="groq",
                         )
                     if exc.code == 400 and use_json_mode:
                         # Some models reject json_object response_format; retry without it.
@@ -291,7 +361,49 @@ class GroqBrain:
                     if attempt + 1 < self.max_retries:
                         time.sleep(self.backoff_base_seconds * (2**attempt))
 
-        offline_msg = f"Running in offline mode after {total_attempts} attempts ({last_error})."
+        return BrainResult(
+            ok=False,
+            offline=True,
+            content="",
+            model=None,
+            error=last_error,
+            attempts=total_attempts,
+            provider="groq",
+        )
+
+    def chat(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        json_mode: bool = False,
+        temperature: float | None = None,
+        max_tokens: int | None = None,
+    ) -> BrainResult:
+        """Send chat messages across registered providers: gemini -> groq -> local fallback."""
+        temp = self.default_temperature if temperature is None else temperature
+        tokens = self.default_max_tokens if max_tokens is None else max_tokens
+        errors: list[str] = []
+        total_attempts = 0
+
+        for provider_name in self.provider_order:
+            if provider_name == "gemini":
+                res = self._chat_gemini(messages, json_mode=json_mode, temperature=temp, max_tokens=tokens)
+            elif provider_name == "groq":
+                res = self._chat_groq(messages, json_mode=json_mode, temperature=temp, max_tokens=tokens)
+            elif provider_name == "local":
+                break
+            else:
+                continue
+
+            total_attempts += res.attempts
+            if res.ok:
+                res.attempts = total_attempts
+                return res
+            if res.error:
+                errors.append(res.error)
+
+        summary = "; ".join(errors) if errors else "no API keys configured"
+        offline_msg = f"Running in offline mode ({summary})."
         self.logger.warning(offline_msg)
         return BrainResult(
             ok=False,
@@ -300,6 +412,7 @@ class GroqBrain:
             model=None,
             error=offline_msg,
             attempts=total_attempts,
+            provider="local",
         )
 
     def ask_json(
@@ -329,11 +442,16 @@ class GroqBrain:
 def get_brain_status(cfg: dict[str, Any] | None = None) -> dict[str, Any]:
     """Return non-secret status information for diagnostics and digests."""
     config = cfg or load_config()
-    key = load_groq_api_key(config, create_template=False)
+    gemini_key = load_gemini_api_key(config, create_template=False)
+    groq_key = load_groq_api_key(config, create_template=False)
     brain_cfg = config.get("brain", {})
     return {
-        "mode": "online-ready" if key else "offline",
-        "key_configured": bool(key),
+        "mode": "online-ready" if (gemini_key or groq_key) else "offline",
+        "key_configured": bool(gemini_key or groq_key),
+        "provider_order": list(brain_cfg.get("provider_order", PROVIDER_ORDER)),
+        "gemini_configured": bool(gemini_key),
+        "gemini_model": brain_cfg.get("gemini_model", GEMINI_MODEL),
+        "groq_configured": bool(groq_key),
         "primary_model": brain_cfg.get("primary_model"),
         "fallback_model": brain_cfg.get("fallback_model"),
         "env_file": str(get_path(config, "env_file")),

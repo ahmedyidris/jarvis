@@ -17,7 +17,22 @@ from unittest import mock
 import urllib.error
 
 from jarvis.approvals import list_requests, request_approval, require_or_queue
-from jarvis.brain import GroqBrain, ensure_env_template, extract_json_payload, load_groq_api_key
+from jarvis.brain import (
+    GroqBrain,
+    PROVIDER_ORDER,
+    TEMPLATE_ENV_CONTENT,
+    ensure_env_template,
+    extract_json_payload,
+    get_brain_status,
+    load_gemini_api_key,
+    load_groq_api_key,
+)
+from jarvis.providers.gemini import (
+    GEMINI_MODEL,
+    GeminiMissingKeyError,
+    GeminiProvider,
+    select_flash_model,
+)
 from jarvis.clipper import choose_highlight_window, clamp_highlight_window, publish_clip
 from jarvis.config import load_config, setup_logger
 from jarvis.digest import generate_daily_digest
@@ -113,6 +128,162 @@ class JarvisTestSuite(unittest.TestCase):
         self.assertEqual(calls.count("openai/gpt-oss-120b"), 2)
         self.assertEqual(calls.count("llama-3.3-70b-versatile"), 1)
         self.assertEqual(extract_json_payload("prefix {\"a\": 1} suffix"), {"a": 1})
+
+    def test_phase2_gemini_env_template_and_model_discovery(self) -> None:
+        self.assertEqual(PROVIDER_ORDER, ("gemini", "groq", "local"))
+        self.assertEqual(GEMINI_MODEL, "gemini-2.5-flash")
+        self.assertIn("GEMINI_API_KEY=", TEMPLATE_ENV_CONTENT)
+        self.assertIn("no credit card", TEMPLATE_ENV_CONTENT.lower())
+
+        env_path = self.cfg["_resolved_paths"]["env_file"]
+        ensure_env_template(env_path)
+        self.assertEqual(env_path.parent.stat().st_mode & 0o777, 0o700)
+        self.assertEqual(env_path.stat().st_mode & 0o777, 0o600)
+
+        with mock.patch.dict(os.environ, {}, clear=True):
+            self.assertIsNone(load_gemini_api_key(self.cfg, create_template=False))
+            provider = GeminiProvider(self.cfg, logger=setup_logger("test.gemini.missing", self.tmp / "logs" / "g1.log"))
+            with self.assertRaises(GeminiMissingKeyError):
+                provider.chat([{"role": "user", "content": "hi"}])
+
+        env_path.write_text('GEMINI_API_KEY="AIza_from_env_file"\n', encoding="utf-8")
+        with mock.patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(load_gemini_api_key(self.cfg, create_template=False), "AIza_from_env_file")
+
+        with mock.patch.dict(os.environ, {"GEMINI_API_KEY": "AIza_from_os_env"}, clear=True):
+            self.assertEqual(load_gemini_api_key(self.cfg, create_template=False), "AIza_from_os_env")
+
+        self.assertEqual(
+            select_flash_model(
+                [
+                    {"name": "models/gemini-2.5-flash-preview-tts", "supportedGenerationMethods": ["generateContent"]},
+                    {"name": "models/gemini-2.5-flash", "supportedGenerationMethods": ["generateContent"]},
+                ]
+            ),
+            "gemini-2.5-flash",
+        )
+
+        urls_seen: list[str] = []
+
+        def fake_models_then_generate(req, timeout=30):
+            urls_seen.append(req.full_url)
+            self.assertEqual(req.get_header("X-goog-api-key"), "AIza_unit_key")
+            if req.full_url.endswith("/models"):
+                return _FakeResponse(
+                    {
+                        "models": [
+                            {"name": "models/gemini-2.5-flash-lite", "supportedGenerationMethods": ["generateContent"]},
+                            {"name": "models/gemini-2.5-flash", "supportedGenerationMethods": ["generateContent"]},
+                        ]
+                    }
+                )
+            if "models/stale-model:generateContent" in req.full_url:
+                raise urllib.error.HTTPError(req.full_url, 404, "Not Found", {}, io.BytesIO(b"missing"))
+            return _FakeResponse({"candidates": [{"content": {"parts": [{"text": "confirmed ok"}]}}]})
+
+        cfg_refresh = copy.deepcopy(self.cfg)
+        cfg_refresh["brain"]["gemini_model"] = "stale-model"
+        provider_refresh = GeminiProvider(
+            cfg_refresh,
+            logger=setup_logger("test.gemini.refresh", self.tmp / "logs" / "g2.log"),
+        )
+        with mock.patch.dict(os.environ, {"GEMINI_API_KEY": "AIza_unit_key"}, clear=True):
+            with mock.patch("urllib.request.urlopen", side_effect=fake_models_then_generate):
+                text, active_model, attempts = provider_refresh.chat([{"role": "user", "content": "ping"}])
+        self.assertEqual(text, "confirmed ok")
+        self.assertEqual(active_model, "gemini-2.5-flash")
+        self.assertEqual(attempts, 2)
+        self.assertTrue(any(u.endswith("/models") for u in urls_seen))
+
+        provider_default = GeminiProvider(
+            self.cfg,
+            logger=setup_logger("test.gemini.confirm", self.tmp / "logs" / "g3.log"),
+        )
+        with mock.patch("urllib.request.urlopen", side_effect=fake_models_then_generate):
+            confirmed = provider_default.confirm_model("AIza_unit_key")
+        self.assertEqual(confirmed, GEMINI_MODEL)
+
+    def test_phase2_provider_order_gemini_first_and_fallthrough(self) -> None:
+        logger = setup_logger("test.brain.order", self.tmp / "logs" / "brain_order.log")
+        self.cfg["brain"]["backoff_base_seconds"] = 0.01
+        self.cfg["brain"]["max_retries"] = 1
+        brain = GroqBrain(self.cfg, logger=logger)
+
+        # 1. Gemini selected first when GEMINI_API_KEY is present (even when GROQ_API_KEY is also set).
+        seen_hosts: list[str] = []
+
+        def fake_gemini_ok(req, timeout=30):
+            seen_hosts.append(req.full_url)
+            self.assertEqual(req.get_header("X-goog-api-key"), "AIza_first")
+            body = json.loads(req.data.decode("utf-8"))
+            self.assertEqual(body["generationConfig"]["responseMimeType"], "application/json")
+            return _FakeResponse({"candidates": [{"content": {"parts": [{"text": '{"provider_test": 1}'}]}}]})
+
+        with mock.patch.dict(
+            os.environ,
+            {"GEMINI_API_KEY": "AIza_first", "GROQ_API_KEY": "gsk_second"},
+            clear=True,
+        ):
+            status = get_brain_status(self.cfg)
+            self.assertEqual(status["provider_order"], ["gemini", "groq", "local"])
+            self.assertTrue(status["gemini_configured"])
+            self.assertEqual(status["mode"], "online-ready")
+            with mock.patch("urllib.request.urlopen", side_effect=fake_gemini_ok):
+                res = brain.ask_json("sys", "usr")
+        self.assertTrue(res.ok)
+        self.assertFalse(res.offline)
+        self.assertEqual(res.provider, "gemini")
+        self.assertEqual(res.model, "gemini-2.5-flash")
+        self.assertEqual(res.parsed_json, {"provider_test": 1})
+        self.assertEqual(len(seen_hosts), 1)
+        self.assertIn("generativelanguage.googleapis.com", seen_hosts[0])
+
+        # 2. Missing GEMINI_API_KEY falls through cleanly to Groq without raising.
+        seen_hosts.clear()
+
+        def fake_groq_only(req, timeout=30):
+            seen_hosts.append(req.full_url)
+            return _FakeResponse({"choices": [{"message": {"content": "groq direct"}}]})
+
+        with mock.patch.dict(os.environ, {"GROQ_API_KEY": "gsk_only"}, clear=True):
+            with mock.patch("urllib.request.urlopen", side_effect=fake_groq_only):
+                res_no_gem = brain.chat([{"role": "user", "content": "hi"}])
+        self.assertTrue(res_no_gem.ok)
+        self.assertEqual(res_no_gem.provider, "groq")
+        self.assertEqual(res_no_gem.content, "groq direct")
+        self.assertEqual(len(seen_hosts), 1)
+        self.assertIn("api.groq.com", seen_hosts[0])
+
+        # 3. Simulated 429 and 503 from Gemini fall through cleanly to Groq.
+        for code, err_label in ((429, "Too Many Requests"), (503, "Service Unavailable")):
+            order_trace: list[str] = []
+
+            def fake_gemini_fail_then_groq(req, timeout=30, status_code=code, label=err_label):
+                if "generativelanguage.googleapis.com" in req.full_url:
+                    order_trace.append("gemini")
+                    raise urllib.error.HTTPError(req.full_url, status_code, label, {}, io.BytesIO(b"rate_or_server"))
+                order_trace.append("groq")
+                return _FakeResponse({"choices": [{"message": {"content": f"groq fallback {status_code}"}}]})
+
+            with mock.patch.dict(
+                os.environ,
+                {"GEMINI_API_KEY": "AIza_busy", "GROQ_API_KEY": "gsk_fallback"},
+                clear=True,
+            ):
+                with mock.patch("urllib.request.urlopen", side_effect=fake_gemini_fail_then_groq):
+                    res_fallthrough = brain.chat([{"role": "user", "content": "hi"}])
+            self.assertTrue(res_fallthrough.ok)
+            self.assertFalse(res_fallthrough.offline)
+            self.assertEqual(res_fallthrough.provider, "groq")
+            self.assertEqual(res_fallthrough.content, f"groq fallback {code}")
+            self.assertEqual(order_trace, ["gemini", "groq"])
+
+        # 4. Both keys absent -> local/offline fallback without crashing.
+        with mock.patch.dict(os.environ, {}, clear=True):
+            res_local = brain.chat([{"role": "user", "content": "hi"}])
+        self.assertFalse(res_local.ok)
+        self.assertTrue(res_local.offline)
+        self.assertEqual(res_local.provider, "local")
 
     def test_phase3_window_clamping_and_transcript_selection(self) -> None:
         self.assertEqual(clamp_highlight_window(10, 28, 40.0), (10.0, 28.0, "brain_selected"))
