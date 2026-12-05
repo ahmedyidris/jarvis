@@ -37,7 +37,9 @@ from jarvis.providers.gemini import (
     select_flash_model,
 )
 from jarvis.clipper import (
+    CAPTION_MIN_LANGUAGE_PROB,
     CLIP_PROCESS_MEMORY_CAP_MB,
+    MIN_CLIP_LANGUAGE_PROBABILITY,
     choose_highlight_window,
     clamp_highlight_window,
     process_clip,
@@ -526,6 +528,102 @@ class JarvisTestSuite(unittest.TestCase):
                     )
         cap_mock.assert_called_once()
         self.assertEqual(cap_mock.call_args.kwargs["max_mb"], 3072)
+
+    def test_phase3_clipper_low_language_probability_skips_and_continues_batch(self) -> None:
+        self.assertEqual(CAPTION_MIN_LANGUAGE_PROB, 0.75)
+        self.assertEqual(MIN_CLIP_LANGUAGE_PROBABILITY, 0.75)
+        default_cfg = load_config()
+        self.assertEqual(default_cfg["clips"]["CAPTION_MIN_LANGUAGE_PROB"], 0.75)
+
+        inbox = self.cfg["_resolved_paths"]["clips_inbox"]
+        drafts = self.cfg["_resolved_paths"]["clips_drafts"]
+        inbox.mkdir(parents=True, exist_ok=True)
+        drafts.mkdir(parents=True, exist_ok=True)
+
+        low_mp4 = inbox / "01_low_conf.mp4"
+        high_mp4 = inbox / "02_high_conf.mp4"
+        for clip_path in (low_mp4, high_mp4):
+            subprocess.run(
+                [
+                    "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+                    "-f", "lavfi", "-i", "testsrc=duration=6:size=320x240:rate=15",
+                    "-f", "lavfi", "-i", "sine=frequency=440:duration=6",
+                    "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac",
+                    str(clip_path),
+                ],
+                check=True,
+            )
+
+        class _FakeBatchWhisper:
+            def __init__(self, *_args, **_kwargs):
+                pass
+
+            def transcribe(self, path_str, **_kwargs):
+                name = Path(path_str).name
+                if name.startswith("01_low_conf"):
+                    return (
+                        [mock.MagicMock(start=0.5, end=2.0, text="should not be emitted")],
+                        mock.MagicMock(language="ar", language_probability=0.42),
+                    )
+                return (
+                    [mock.MagicMock(start=0.5, end=4.0, text="Clear English caption speech.")],
+                    mock.MagicMock(language="en", language_probability=0.95),
+                )
+
+        logger = setup_logger("test.clipper.gate", self.tmp / "logs" / "clipper_gate.log")
+
+        # 1) Direct process_clip on low-probability clip marks low_confidence without writing captions/draft output
+        with mock.patch.dict("sys.modules", {"faster_whisper": mock.MagicMock(WhisperModel=_FakeBatchWhisper)}):
+            with self.assertLogs("test.clipper.gate", level="WARNING") as warn_logs:
+                low_res = process_clip(
+                    low_mp4,
+                    cfg=self.cfg,
+                    logger=logger,
+                    ram_override={"total_mb": 14400, "free_mb": 3000, "available_mb": 4000},
+                )
+        self.assertEqual(low_res["status"], "low_confidence")
+        self.assertEqual(low_res["gate"], "low_confidence")
+        self.assertTrue(low_res["skipped"])
+        self.assertIsNone(low_res["output"])
+        self.assertEqual(low_res["output_paths"], [])
+        self.assertEqual(low_res["transcript_segments"], 0)
+        self.assertEqual(low_res["segments"], [])
+        self.assertFalse((drafts / "01_low_conf-highlight.mp4").exists())
+        self.assertTrue(
+            any("01_low_conf.mp4" in ln and "ar" in ln and "0.42" in ln for ln in warn_logs.output),
+            warn_logs.output,
+        )
+
+        # 2) Direct process_clip on high-probability clip passes gate and captions normally
+        with mock.patch.dict("sys.modules", {"faster_whisper": mock.MagicMock(WhisperModel=_FakeBatchWhisper)}):
+            high_res = process_clip(
+                high_mp4,
+                cfg=self.cfg,
+                logger=logger,
+                ram_override={"total_mb": 14400, "free_mb": 3000, "available_mb": 4000},
+            )
+        self.assertEqual(high_res["status"], "ok")
+        self.assertEqual(high_res["gate"], "passed")
+        self.assertEqual(high_res["transcript_segments"], 1)
+        self.assertEqual(high_res["segments"][0]["text"], "Clear English caption speech.")
+
+        # 3) Batch scan_inbox_once marks 01_low_conf low_confidence and processes 02_high_conf
+        (drafts / "02_high_conf-highlight.mp4").unlink(missing_ok=True)
+        with mock.patch.dict("sys.modules", {"faster_whisper": mock.MagicMock(WhisperModel=_FakeBatchWhisper)}):
+            with mock.patch("jarvis.watch_clips.check_ram_headroom", return_value={"ok": True, "available_mb": 4000, "threshold_mb": 900}):
+                with mock.patch("jarvis.clipper.require_ram_headroom", return_value={"ok": True, "available_mb": 4000, "threshold_mb": 900}):
+                    stats = scan_inbox_once(self.cfg, logger)
+
+        self.assertEqual(stats["skipped"], 1)
+        self.assertEqual(stats["failed"], 0)
+        self.assertEqual(stats["processed"], 1)
+        self.assertFalse((drafts / "01_low_conf-highlight.mp4").exists())
+        self.assertTrue((drafts / "02_high_conf-highlight.mp4").is_file())
+        ledger = json.loads((self.cfg["_resolved_paths"]["data_dir"] / "processed_clips.json").read_text(encoding="utf-8"))
+        self.assertEqual(ledger["01_low_conf.mp4"]["status"], "low_confidence")
+        self.assertEqual(ledger["01_low_conf.mp4"]["gate"], "low_confidence")
+        self.assertEqual(ledger["02_high_conf.mp4"]["status"], "done")
+        self.assertEqual(ledger["02_high_conf.mp4"]["gate"], "passed")
 
     def test_phase4_watcher_ignores_non_mp4_survives_bad_file_and_dedups(self) -> None:
         inbox = self.cfg["_resolved_paths"]["clips_inbox"]

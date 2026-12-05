@@ -162,7 +162,7 @@ def scan_inbox_once(
         if prev_record and (
             prev_record.get("size") == current_sig[0]
             and prev_record.get("mtime_ns") == current_sig[1]
-            and prev_record.get("status") in {"done", "failed"}
+            and prev_record.get("status") in {"done", "failed", "skipped", "low_confidence"}
         ):
             stats["skipped"] += 1
             continue
@@ -181,13 +181,33 @@ def scan_inbox_once(
         now_iso = datetime.now(timezone.utc).isoformat()
         try:
             result = process_clip(entry, cfg=cfg, logger=logger)
+            if result.get("skipped") or result.get("status") in {"skipped", "low_confidence"}:
+                clip_status = "low_confidence" if result.get("status") == "low_confidence" else "skipped"
+                state[entry.name] = {
+                    "status": clip_status,
+                    "size": stable_sig[0],
+                    "mtime_ns": stable_sig[1],
+                    "processed_at": now_iso,
+                    "local_date": datetime.now().strftime("%Y-%m-%d"),
+                    **result,
+                    "status": clip_status,
+                }
+                save_processed_state(ledger_path, state)
+                stats["skipped"] += 1
+                logger.warning(
+                    "Skipped %s (%s); continuing batch.",
+                    entry.name,
+                    result.get("reason") or "low language confidence",
+                )
+                continue
+
             state[entry.name] = {
+                **result,
                 "status": "done",
                 "size": stable_sig[0],
                 "mtime_ns": stable_sig[1],
                 "processed_at": now_iso,
                 "local_date": datetime.now().strftime("%Y-%m-%d"),
-                **result,
             }
             save_processed_state(ledger_path, state)
             stats["processed"] += 1

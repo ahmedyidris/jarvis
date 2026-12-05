@@ -20,6 +20,8 @@ from jarvis.config import ensure_runtime_dirs, get_path, load_config, setup_logg
 from jarvis.safety import apply_process_memory_cap, assert_not_stopped, require_ram_headroom
 
 CLIP_PROCESS_MEMORY_CAP_MB = 3072
+CAPTION_MIN_LANGUAGE_PROB = 0.75
+MIN_CLIP_LANGUAGE_PROBABILITY = CAPTION_MIN_LANGUAGE_PROB
 
 
 @dataclass
@@ -91,6 +93,7 @@ def transcribe_video(
     logger: logging.Logger,
     *,
     has_audio: bool = True,
+    meta_out: dict[str, Any] | None = None,
 ) -> tuple[list[dict[str, Any]], str | None]:
     """Transcribe audio locally using faster-whisper, falling back cleanly if unavailable."""
     if not has_audio:
@@ -156,25 +159,93 @@ def transcribe_video(
             log_prob_threshold=-1.0,
             compression_ratio_threshold=2.4,
         )
+        det_lang = getattr(info, "language", None)
         raw_prob = getattr(info, "language_probability", None)
-        prob_display = f"{raw_prob:.2f}" if isinstance(raw_prob, (int, float)) else raw_prob
-        logger.info(
-            "Clip transcribe model=%s info.language=%s info.language_probability=%s",
-            used_model,
-            getattr(info, "language", None),
-            prob_display,
+        prob_val = (
+            float(raw_prob)
+            if isinstance(raw_prob, (int, float)) and not isinstance(raw_prob, bool)
+            else None
         )
+        prob_display = f"{prob_val:.2f}" if prob_val is not None else str(raw_prob)
+        min_prob = float(
+            clips_cfg.get(
+                "CAPTION_MIN_LANGUAGE_PROB",
+                clips_cfg.get("caption_min_language_prob", CAPTION_MIN_LANGUAGE_PROB),
+            )
+        )
+        logger.info(
+            "Clip transcribe model=%s info.language=%s info.language_probability=%s threshold=%.2f",
+            used_model,
+            det_lang,
+            prob_display,
+            min_prob,
+        )
+        if prob_val is not None and prob_val < min_prob:
+            reason = (
+                f"Low language probability ({prob_display} < {min_prob:.2f}) "
+                f"for detected language '{det_lang}'"
+            )
+            logger.warning(
+                "Skipping captions for %s: low_confidence language=%s probability=%s (below %.2f threshold)",
+                video_path.name,
+                det_lang,
+                prob_display,
+                min_prob,
+            )
+            if meta_out is not None:
+                meta_out.update(
+                    {
+                        "gate": "low_confidence",
+                        "skipped": True,
+                        "skip_reason": reason,
+                        "detected_language": det_lang,
+                        "language_probability": round(prob_val, 4),
+                    }
+                )
+            return [], used_model
+
         segments: list[dict[str, Any]] = []
         for seg in segments_iter:
             text = (seg.text or "").strip()
             if text:
-                segments.append(
-                    {
-                        "start": round(float(seg.start), 2),
-                        "end": round(float(seg.end), 2),
-                        "text": text,
-                    }
-                )
+                entry: dict[str, Any] = {
+                    "start": round(float(seg.start), 2),
+                    "end": round(float(seg.end), 2),
+                    "text": text,
+                }
+                raw_words = getattr(seg, "words", None)
+                if isinstance(raw_words, (list, tuple)):
+                    clean_words: list[dict[str, Any]] = []
+                    for w in raw_words:
+                        w_txt = str(getattr(w, "word", "") or "")
+                        w_start = getattr(w, "start", None)
+                        w_end = getattr(w, "end", None)
+                        if (
+                            w_txt.strip()
+                            and isinstance(w_start, (int, float))
+                            and not isinstance(w_start, bool)
+                            and isinstance(w_end, (int, float))
+                            and not isinstance(w_end, bool)
+                        ):
+                            clean_words.append(
+                                {
+                                    "word": w_txt,
+                                    "start": round(float(w_start), 3),
+                                    "end": round(float(w_end), 3),
+                                }
+                            )
+                    if clean_words:
+                        entry["words"] = clean_words
+                segments.append(entry)
+        if meta_out is not None:
+            meta_out.update(
+                {
+                    "gate": "passed",
+                    "skipped": False,
+                    "detected_language": det_lang,
+                    "language_probability": round(prob_val, 4) if prob_val is not None else None,
+                }
+            )
         logger.info("Transcribed %s: %d speech segments (model=%s)", video_path.name, len(segments), used_model)
         return segments, used_model
     except Exception as exc:
@@ -454,7 +525,31 @@ def process_clip(
         raise FileNotFoundError(f"Input video not found: {src}")
 
     info = probe_video(src)
-    segments, whisper_model = transcribe_video(src, config, log, has_audio=info.has_audio)
+    transcribe_meta: dict[str, Any] = {}
+    segments, whisper_model = transcribe_video(
+        src,
+        config,
+        log,
+        has_audio=info.has_audio,
+        meta_out=transcribe_meta,
+    )
+    if transcribe_meta.get("skipped"):
+        return {
+            "status": "low_confidence",
+            "gate": "low_confidence",
+            "skipped": True,
+            "input": str(src),
+            "output": None,
+            "output_paths": [],
+            "duration": round(info.duration, 2),
+            "whisper_model": whisper_model,
+            "detected_language": transcribe_meta.get("detected_language"),
+            "language_probability": transcribe_meta.get("language_probability"),
+            "reason": transcribe_meta.get("skip_reason"),
+            "transcript_segments": 0,
+            "segments": [],
+        }
+
     selection = choose_highlight_window(segments, info.duration, config, log)
 
     suffix = str(config.get("clips", {}).get("highlight_suffix", "-highlight"))
@@ -472,8 +567,12 @@ def process_clip(
     )
 
     return {
+        "status": "ok",
+        "gate": transcribe_meta.get("gate", "passed"),
+        "skipped": False,
         "input": str(src),
         "output": str(out_path),
+        "output_paths": [str(out_path)],
         "duration": round(info.duration, 2),
         "start": selection["start"],
         "end": selection["end"],
@@ -481,7 +580,10 @@ def process_clip(
         "selection_reason": selection["reason"],
         "brain_model": selection["model"],
         "whisper_model": whisper_model,
+        "detected_language": transcribe_meta.get("detected_language"),
+        "language_probability": transcribe_meta.get("language_probability"),
         "transcript_segments": len(segments),
+        "segments": segments,
     }
 
 
