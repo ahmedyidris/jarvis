@@ -124,7 +124,7 @@
     "wiki_layout": "flat"
   },
   "voice": {
-    "stt_model": "small",
+    "stt_model": "base",
     "stt_fallback_model": "base",
     "stt_compute_type": "int8",
     "stt_device": "cpu",

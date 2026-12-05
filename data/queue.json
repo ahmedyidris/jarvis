@@ -1,1 +1,320 @@
-[]
+[
+  {
+    "id": "task_20261205T125013Z_f11ec9",
+    "text": "summarise today's logs",
+    "goal": "summarise today's logs",
+    "status": "completed",
+    "created_at": "2026-12-05T12:50:13.925951+00:00",
+    "created": "2026-12-05T12:50:13.925951+00:00",
+    "attempts": 1,
+    "result": {
+      "source": "groq:openai/gpt-oss-120b",
+      "steps_executed": 2,
+      "results": [
+        {
+          "ok": false,
+          "path": "<home>/jarvis/logs/today.log",
+          "error": "file not found"
+        },
+        {
+          "ok": true,
+          "path": "<home>/jarvis/summary.txt",
+          "bytes": 46
+        }
+      ]
+    },
+    "started_at": "2026-12-05T12:50:14.046256+00:00",
+    "finished_at": "2026-12-05T12:50:17.121887+00:00"
+  },
+  {
+    "id": "task_20261205T125013Z_ecce6b",
+    "text": "list the clips in drafts",
+    "goal": "list the clips in drafts",
+    "status": "completed",
+    "created_at": "2026-12-05T12:50:13.975937+00:00",
+    "created": "2026-12-05T12:50:13.975937+00:00",
+    "attempts": 1,
+    "result": {
+      "source": "groq:openai/gpt-oss-120b",
+      "steps_executed": 1,
+      "results": [
+        {
+          "ok": false,
+          "returncode": 2,
+          "stdout": "",
+          "stderr": "ls: cannot access '~/jarvis/drafts': No such file or directory\n"
+        }
+      ]
+    },
+    "started_at": "2026-12-05T12:50:17.141616+00:00",
+    "finished_at": "2026-12-05T12:50:21.650732+00:00"
+  },
+  {
+    "id": "task_20261205T125206Z_242528",
+    "text": "summarise today's logs",
+    "goal": "summarise today's logs",
+    "status": "completed",
+    "created_at": "2026-12-05T12:52:06.885759+00:00",
+    "created": "2026-12-05T12:52:06.885759+00:00",
+    "attempts": 1,
+    "result": {
+      "source": "groq:openai/gpt-oss-120b",
+      "steps_executed": 3,
+      "results": [
+        {
+          "ok": false,
+          "returncode": 2,
+          "stdout": "",
+          "stderr": "ls: cannot access '~/jarvis/logs': No such file or directory\n"
+        },
+        {
+          "ok": false,
+          "path": "<home>/jarvis/logs/2026-12-05.log",
+          "error": "file not found"
+        },
+        {
+          "ok": true,
+          "path": "<home>/jarvis/today_summary.txt",
+          "bytes": 70
+        }
+      ]
+    },
+    "started_at": "2026-12-05T12:52:11.683969+00:00",
+    "finished_at": "2026-12-05T12:52:13.117446+00:00"
+  },
+  {
+    "id": "task_20261205T125206Z_b5d74a",
+    "text": "list the clips in drafts",
+    "goal": "list the clips in drafts",
+    "status": "completed",
+    "created_at": "2026-12-05T12:52:06.946983+00:00",
+    "created": "2026-12-05T12:52:06.946983+00:00",
+    "attempts": 1,
+    "result": {
+      "source": "groq:openai/gpt-oss-120b",
+      "steps_executed": 1,
+      "results": [
+        {
+          "ok": false,
+          "returncode": 2,
+          "stdout": "",
+          "stderr": "ls: cannot access '~/jarvis/drafts': No such file or directory\n"
+        }
+      ]
+    },
+    "started_at": "2026-12-05T12:52:13.134826+00:00",
+    "finished_at": "2026-12-05T12:52:14.224197+00:00"
+  },
+  {
+    "id": "task_20261205T140944Z_595ff9",
+    "text": "list the clips in drafts",
+    "goal": "list the clips in drafts",
+    "status": "failed",
+    "created_at": "2026-12-05T14:09:44.461300+00:00",
+    "created": "2026-12-05T14:09:44.461300+00:00",
+    "attempts": 1,
+    "result": {
+      "source": "groq:openai/gpt-oss-120b",
+      "reason": "File not found: ~/jarvis/data/drafts/README.txt",
+      "error": "File not found: ~/jarvis/data/drafts/README.txt",
+      "steps_executed": 2,
+      "results": [
+        {
+          "ok": false,
+          "action": "read_file",
+          "path": "<home>/jarvis/data/drafts/README.txt",
+          "error": "File not found: ~/jarvis/data/drafts/README.txt"
+        },
+        {
+          "ok": true,
+          "action": "shell",
+          "returncode": 0,
+          "stdout": "20261203_daily-ai-training-checklist.md\n20261203_daily-b2b-outreach-drafts.md\n20261203_daily-clip-publishing-pack.md\n",
+          "stderr": ""
+        }
+      ]
+    },
+    "started_at": "2026-12-05T14:09:45.453987+00:00",
+    "finished_at": "2026-12-05T14:09:47.497883+00:00"
+  },
+  {
+    "id": "task_20261205T150901Z_d6854c",
+    "text": "list the clips in drafts",
+    "goal": "list the clips in drafts",
+    "status": "failed",
+    "created_at": "2026-12-05T15:09:01.587881+00:00",
+    "created": "2026-12-05T15:09:01.587881+00:00",
+    "attempts": 1,
+    "result": {
+      "source": "groq:openai/gpt-oss-120b",
+      "reason": "File not found: logs/operations.log",
+      "error": "File not found: logs/operations.log",
+      "steps_executed": 2,
+      "results": [
+        {
+          "ok": true,
+          "action": "shell",
+          "returncode": 0,
+          "stdout": "20261203_daily-ai-training-checklist.md\n20261203_daily-b2b-outreach-drafts.md\n20261203_daily-clip-publishing-pack.md\n",
+          "stderr": ""
+        },
+        {
+          "ok": false,
+          "action": "read_file",
+          "path": "<home>/jarvis/logs/operations.log",
+          "error": "File not found: logs/operations.log"
+        }
+      ]
+    },
+    "started_at": "2026-12-05T15:09:03.115659+00:00",
+    "finished_at": "2026-12-05T15:09:04.648108+00:00"
+  },
+  {
+    "id": "task_20261205T151034Z_dc0ac1",
+    "text": "list the clips in drafts",
+    "goal": "list the clips in drafts",
+    "status": "completed",
+    "created_at": "2026-12-05T15:10:34.737823+00:00",
+    "created": "2026-12-05T15:10:34.737823+00:00",
+    "attempts": 1,
+    "result": {
+      "source": "groq:openai/gpt-oss-120b",
+      "steps_executed": 2,
+      "results": [
+        {
+          "ok": true,
+          "action": "shell",
+          "returncode": 0,
+          "stdout": "20261203_daily-ai-training-checklist.md\n20261203_daily-b2b-outreach-drafts.md\n20261203_daily-clip-publishing-pack.md\n",
+          "stderr": ""
+        },
+        {
+          "ok": true,
+          "action": "write_file",
+          "path": "<home>/jarvis/logs/drafts_list.txt",
+          "bytes": 22
+        }
+      ]
+    },
+    "started_at": "2026-12-05T15:10:39.683943+00:00",
+    "finished_at": "2026-12-05T15:10:41.321605+00:00"
+  },
+  {
+    "id": "task_20261205T153959Z_def1b6",
+    "text": "list the clips in drafts",
+    "goal": "list the clips in drafts",
+    "status": "failed",
+    "created_at": "2026-12-05T15:39:59.405094+00:00",
+    "created": "2026-12-05T15:39:59.405094+00:00",
+    "attempts": 1,
+    "result": {
+      "source": "groq:openai/gpt-oss-120b",
+      "reason": "File not found: ~/jarvis/data/drafts/manifest.txt",
+      "error": "File not found: ~/jarvis/data/drafts/manifest.txt",
+      "steps_executed": 2,
+      "results": [
+        {
+          "ok": true,
+          "action": "shell",
+          "returncode": 0,
+          "stdout": "20261203_daily-ai-training-checklist.md\n20261203_daily-b2b-outreach-drafts.md\n20261203_daily-clip-publishing-pack.md\n",
+          "stderr": ""
+        },
+        {
+          "ok": false,
+          "action": "read_file",
+          "path": "<home>/jarvis/data/drafts/manifest.txt",
+          "error": "File not found: ~/jarvis/data/drafts/manifest.txt"
+        }
+      ]
+    },
+    "started_at": "2026-12-05T15:40:01.663881+00:00",
+    "finished_at": "2026-12-05T15:40:03.402962+00:00"
+  },
+  {
+    "id": "task_20261205T171957Z_30fe1d",
+    "text": "list the clips in drafts",
+    "goal": "list the clips in drafts",
+    "status": "failed",
+    "created_at": "2026-12-05T17:19:57.341585+00:00",
+    "created": "2026-12-05T17:19:57.341585+00:00",
+    "attempts": 1,
+    "result": {
+      "source": "groq:openai/gpt-oss-120b",
+      "reason": "File not found: ~/jarvis/data/drafts/README.txt",
+      "error": "File not found: ~/jarvis/data/drafts/README.txt",
+      "steps_executed": 2,
+      "results": [
+        {
+          "ok": true,
+          "action": "shell",
+          "returncode": 0,
+          "stdout": "20261203_daily-ai-training-checklist.md\n20261203_daily-b2b-outreach-drafts.md\n20261203_daily-clip-publishing-pack.md\n",
+          "stderr": ""
+        },
+        {
+          "ok": false,
+          "action": "read_file",
+          "path": "<home>/jarvis/data/drafts/README.txt",
+          "error": "File not found: ~/jarvis/data/drafts/README.txt"
+        }
+      ]
+    },
+    "started_at": "2026-12-05T17:19:59.582272+00:00",
+    "finished_at": "2026-12-05T17:20:01.294974+00:00"
+  },
+  {
+    "id": "task_20261205T172032Z_ef2369",
+    "text": "list the clips in drafts",
+    "goal": "list the clips in drafts",
+    "status": "completed",
+    "created_at": "2026-12-05T17:20:32.279466+00:00",
+    "created": "2026-12-05T17:20:32.279466+00:00",
+    "attempts": 1,
+    "result": {
+      "source": "deterministic:listing",
+      "resolved_folder": "data/drafts",
+      "resolved_path": "<home>/jarvis/data/drafts",
+      "output": "total 16\ndrwxrwxrwx 1 ahmedyidris ahmedyidris 228 Dec  3 04:37 .\ndrwxrwxrwx 1 ahmedyidris ahmedyidris 416 Dec  5 19:20 ..\n-rw-rw-rw- 1 ahmedyidris ahmedyidris 274 Dec  3 04:37 20261203_daily-ai-training-checklist.md\n-rw-rw-rw- 1 ahmedyidris ahmedyidris 367 Dec  3 04:37 20261203_daily-b2b-outreach-drafts.md\n-rw-rw-rw- 1 ahmedyidris ahmedyidris 372 Dec  3 04:37 20261203_daily-clip-publishing-pack.md\n",
+      "steps_executed": 1,
+      "results": [
+        {
+          "ok": true,
+          "action": "shell",
+          "returncode": 0,
+          "stdout": "total 16\ndrwxrwxrwx 1 ahmedyidris ahmedyidris 228 Dec  3 04:37 .\ndrwxrwxrwx 1 ahmedyidris ahmedyidris 416 Dec  5 19:20 ..\n-rw-rw-rw- 1 ahmedyidris ahmedyidris 274 Dec  3 04:37 20261203_daily-ai-training-checklist.md\n-rw-rw-rw- 1 ahmedyidris ahmedyidris 367 Dec  3 04:37 20261203_daily-b2b-outreach-drafts.md\n-rw-rw-rw- 1 ahmedyidris ahmedyidris 372 Dec  3 04:37 20261203_daily-clip-publishing-pack.md\n",
+          "stderr": ""
+        }
+      ]
+    },
+    "started_at": "2026-12-05T17:20:37.038734+00:00",
+    "finished_at": "2026-12-05T17:20:37.068693+00:00"
+  },
+  {
+    "id": "task_20261205T173216Z_e13716",
+    "text": "list the clips in drafts",
+    "goal": "list the clips in drafts",
+    "status": "completed",
+    "created_at": "2026-12-05T17:32:16.257235+00:00",
+    "created": "2026-12-05T17:32:16.257235+00:00",
+    "attempts": 1,
+    "result": {
+      "source": "deterministic:listing",
+      "resolved_folder": "data/drafts",
+      "resolved_path": "<home>/jarvis/data/drafts",
+      "output": "total 16\ndrwxrwxrwx 1 ahmedyidris ahmedyidris 228 Dec  3 04:37 .\ndrwxrwxrwx 1 ahmedyidris ahmedyidris 444 Dec  5 19:32 ..\n-rw-rw-rw- 1 ahmedyidris ahmedyidris 274 Dec  3 04:37 20261203_daily-ai-training-checklist.md\n-rw-rw-rw- 1 ahmedyidris ahmedyidris 367 Dec  3 04:37 20261203_daily-b2b-outreach-drafts.md\n-rw-rw-rw- 1 ahmedyidris ahmedyidris 372 Dec  3 04:37 20261203_daily-clip-publishing-pack.md\n",
+      "steps_executed": 1,
+      "results": [
+        {
+          "ok": true,
+          "action": "shell",
+          "returncode": 0,
+          "stdout": "total 16\ndrwxrwxrwx 1 ahmedyidris ahmedyidris 228 Dec  3 04:37 .\ndrwxrwxrwx 1 ahmedyidris ahmedyidris 444 Dec  5 19:32 ..\n-rw-rw-rw- 1 ahmedyidris ahmedyidris 274 Dec  3 04:37 20261203_daily-ai-training-checklist.md\n-rw-rw-rw- 1 ahmedyidris ahmedyidris 367 Dec  3 04:37 20261203_daily-b2b-outreach-drafts.md\n-rw-rw-rw- 1 ahmedyidris ahmedyidris 372 Dec  3 04:37 20261203_daily-clip-publishing-pack.md\n",
+          "stderr": ""
+        }
+      ]
+    },
+    "started_at": "2026-12-05T17:32:17.191439+00:00",
+    "finished_at": "2026-12-05T17:32:17.230377+00:00"
+  }
+]

@@ -1,0 +1,1 @@
+In jarvis/voice.py add Kokoro TTS as the preferred voice using kokoro-onnx, model ~/jarvis-x/models/kokoro/kokoro-v1.0.onnx, voices ~/jarvis-x/models/kokoro/voices-v1.0.bin. Fall back to Piper amy, then to text. Never print secrets. Keep existing tests passing.
