@@ -18,6 +18,7 @@ from jarvis.clipper import (
     choose_highlight_window,
     cut_vertical_highlight,
     probe_video,
+    select_sentence_segments,
     transcribe_video,
 )
 from jarvis.config import ensure_runtime_dirs, get_path, load_config, setup_logger
@@ -52,6 +53,8 @@ def _select_windows_for_clip(
 ) -> list[dict[str, Any]]:
     if segment_selector is not None:
         return segment_selector(segments, duration, cfg, logger)
+    if any(seg.get("words") for seg in segments):
+        return select_sentence_segments(segments, duration, cfg, logger)
     selection = choose_highlight_window(segments, duration, cfg, logger)
     return [
         {

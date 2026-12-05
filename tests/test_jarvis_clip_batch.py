@@ -12,8 +12,15 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import logging
 from jarvis.clip_batch import deterministic_clip_name, run_clip_batch
-from jarvis.clipper import main as clipper_main
+from jarvis.clipper import (
+    SEGMENT_HARD_DISCARD_S,
+    SEGMENT_MAX_S,
+    SEGMENT_MIN_S,
+    main as clipper_main,
+    select_sentence_segments,
+)
 from jarvis.config import load_config
 
 
@@ -166,6 +173,114 @@ class ClipBatchTests(unittest.TestCase):
             rc = clipper_main(["--batch"])
         self.assertEqual(rc, 0)
         mock_batch.assert_called_once_with()
+
+    @staticmethod
+    def _build_timed_sentences(sentence_specs: list[tuple[float, float, list[str]]]) -> list[dict]:
+        segments = []
+        for s_start, s_end, tokens in sentence_specs:
+            step = (s_end - s_start) / len(tokens)
+            words = []
+            for idx, tok in enumerate(tokens):
+                w_start = round(s_start + idx * step, 3)
+                w_end = round(s_start + (idx + 0.9) * step, 3) if idx + 1 < len(tokens) else round(s_end, 3)
+                words.append({"word": tok, "start": w_start, "end": w_end})
+            segments.append(
+                {
+                    "start": round(s_start, 3),
+                    "end": round(s_end, 3),
+                    "text": " ".join(tokens),
+                    "words": words,
+                }
+            )
+        return segments
+
+    def test_select_sentence_segments_lookahead_avoids_short_orphan_and_respects_bounds(self) -> None:
+        log = logging.getLogger("test.segmenter")
+        specs = [
+            (0.0, 10.0, ["First", "sentence", "introduces", "the", "main", "topic."]),
+            (10.2, 27.0, ["Second", "sentence", "expands", "on", "the", "core", "idea", "clearly."]),
+            (27.2, 39.0, ["Third", "sentence", "adds", "useful", "practical", "context!"]),
+            (39.2, 52.0, ["Fourth", "sentence", "wraps", "up", "the", "point", "nicely."]),
+        ]
+        segments = self._build_timed_sentences(specs)
+        windows = select_sentence_segments(segments, 52.5, self.cfg, log)
+
+        self.assertEqual(len(windows), 2)
+        for win in windows:
+            span = win["end"] - win["start"]
+            self.assertGreaterEqual(span, SEGMENT_MIN_S)
+            self.assertLessEqual(span, SEGMENT_MAX_S)
+            self.assertTrue(win["text"].endswith((".", "!")), msg=win["text"])
+            self.assertGreater(len(win["words"]), 0)
+
+        self.assertAlmostEqual(windows[0]["start"], 0.0, places=2)
+        self.assertAlmostEqual(windows[0]["end"], 27.0, places=2)
+        self.assertAlmostEqual(windows[1]["start"], 27.2, places=2)
+        self.assertAlmostEqual(windows[1]["end"], 52.0, places=2)
+
+        all_words_out = [w["word"] for win in windows for w in win["words"]]
+        expected_words = [tok for _, _, toks in specs for tok in toks]
+        self.assertEqual(all_words_out, expected_words)
+
+    def test_select_sentence_segments_discards_short_clips_and_short_trailing_orphan(self) -> None:
+        log = logging.getLogger("test.segmenter")
+        short_segs = self._build_timed_sentences([(0.0, 13.5, ["Too", "short", "to", "keep."])])
+        self.assertEqual(select_sentence_segments(short_segs, 14.0, self.cfg, log), [])
+
+        long_plus_orphan = self._build_timed_sentences(
+            [
+                (0.0, 38.0, [f"word{i}" for i in range(19)] + ["done."]),
+                (38.2, 49.0, ["Short", "trailing", "orphan", "sentence."]),
+            ]
+        )
+        windows = select_sentence_segments(long_plus_orphan, 49.5, self.cfg, log)
+        self.assertEqual(len(windows), 1)
+        span = windows[0]["end"] - windows[0]["start"]
+        self.assertGreaterEqual(span, SEGMENT_HARD_DISCARD_S)
+        self.assertLessEqual(span, SEGMENT_MAX_S)
+        self.assertAlmostEqual(windows[0]["end"], 38.0, places=2)
+
+    def test_run_clip_batch_wires_sentence_segmenter_by_default(self) -> None:
+        inbox = self.cfg["_resolved_paths"]["clips_inbox"]
+        drafts = self.cfg["_resolved_paths"]["clips_drafts"]
+        done = self.cfg["_resolved_paths"]["clips_done"]
+        data_dir = self.cfg["_resolved_paths"]["data_dir"]
+        inbox.mkdir(parents=True, exist_ok=True)
+
+        talk = inbox / "talk_22s.mp4"
+        short = inbox / "short_10s.mp4"
+        _make_tiny_mp4(talk, duration=22.0)
+        _make_tiny_mp4(short, duration=10.0)
+
+        talk_segs = self._build_timed_sentences([(0.0, 21.5, ["Complete", "twenty", "one", "second", "thought."])])
+        short_segs = self._build_timed_sentences([(0.0, 9.5, ["Too", "short", "clip."])])
+
+        def fake_transcribe(video_path, _cfg, _logger, *, has_audio=True, meta_out=None):
+            if meta_out is not None:
+                meta_out.update({"detected_language": "en", "language_probability": 0.92, "gate": "passed"})
+            if Path(video_path).name == "talk_22s.mp4":
+                return (talk_segs, "base")
+            return (short_segs, "base")
+
+        with patch("jarvis.clip_batch.transcribe_video", side_effect=fake_transcribe):
+            manifest = run_clip_batch(
+                self.cfg,
+                inbox_dir=inbox,
+                drafts_dir=drafts,
+                done_dir=done,
+                data_dir=data_dir,
+                ram_override={"total_mb": 8192, "available_mb": 4096},
+            )
+
+        self.assertEqual(manifest["clips_seen"], 2)
+        self.assertEqual(manifest["outputs_produced"], 1)
+        self.assertEqual(manifest["moved_to_done"], 1)
+        by_name = {Path(e["source"]).name: e for e in manifest["entries"]}
+        self.assertEqual(by_name["talk_22s.mp4"]["gate"], "passed")
+        self.assertEqual(by_name["talk_22s.mp4"]["segments_produced"], 1)
+        self.assertEqual(by_name["short_10s.mp4"]["gate"], "no_segments")
+        self.assertTrue(short.is_file())
+        self.assertTrue((done / "talk_22s.mp4").is_file())
 
 
 if __name__ == "__main__":

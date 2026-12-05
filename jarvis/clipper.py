@@ -22,6 +22,13 @@ from jarvis.safety import apply_process_memory_cap, assert_not_stopped, require_
 CLIP_PROCESS_MEMORY_CAP_MB = 3072
 CAPTION_MIN_LANGUAGE_PROB = 0.75
 MIN_CLIP_LANGUAGE_PROBABILITY = CAPTION_MIN_LANGUAGE_PROB
+SEGMENT_MIN_S = 20.0
+SEGMENT_MAX_S = 45.0
+SEGMENT_HARD_DISCARD_S = 15.0
+
+_SENTENCE_END_CHARS = (".", "!", "?")
+_CLAUSE_END_CHARS = (",", ";", ":")
+_TRAILING_CLOSERS = "\"')]}”’"
 
 
 @dataclass
@@ -375,6 +382,147 @@ def choose_highlight_window(
         "reason": reason,
         "model": result.model,
     }
+
+
+def _extract_timed_words(segments: list[dict[str, Any]], duration: float) -> list[dict[str, Any]]:
+    """Flatten word-level timestamps from transcript segments in strictly sorted order."""
+    words: list[dict[str, Any]] = []
+    for seg in segments:
+        raw_words = seg.get("words") or []
+        for item in raw_words:
+            if not isinstance(item, dict):
+                continue
+            token = str(item.get("word") or item.get("text") or "").strip()
+            if not token:
+                continue
+            try:
+                w_start = float(item["start"])
+                w_end = float(item["end"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            if not (math.isfinite(w_start) and math.isfinite(w_end)):
+                continue
+            w_start = max(0.0, min(w_start, duration))
+            w_end = max(w_start, min(w_end, duration))
+            words.append({"word": token, "start": round(w_start, 3), "end": round(w_end, 3)})
+    words.sort(key=lambda w: (w["start"], w["end"]))
+    return words
+
+
+def _word_boundary_kind(words: list[dict[str, Any]], idx: int) -> str:
+    """Classify the boundary right after words[idx]: 'sentence', 'pause', or 'word'."""
+    token = words[idx]["word"].strip().rstrip(_TRAILING_CLOSERS)
+    if token.endswith(_SENTENCE_END_CHARS):
+        return "sentence"
+    next_gap = (words[idx + 1]["start"] - words[idx]["end"]) if idx + 1 < len(words) else 0.0
+    if token.endswith(_CLAUSE_END_CHARS) or next_gap >= 0.30:
+        return "pause"
+    return "word"
+
+
+def select_sentence_segments(
+    segments: list[dict[str, Any]],
+    duration: float,
+    cfg: dict[str, Any],
+    logger: logging.Logger,
+) -> list[dict[str, Any]]:
+    """Partition word-timestamped speech into 20-45s sentence-aligned windows, discarding <15s."""
+    if not math.isfinite(duration) or duration <= 0.0:
+        return []
+
+    clips_cfg = cfg.get("clips", {})
+    min_s = float(clips_cfg.get("SEGMENT_MIN_S", SEGMENT_MIN_S))
+    max_s = float(clips_cfg.get("SEGMENT_MAX_S", SEGMENT_MAX_S))
+    hard_discard_s = float(clips_cfg.get("SEGMENT_HARD_DISCARD_S", SEGMENT_HARD_DISCARD_S))
+
+    words = _extract_timed_words(segments, duration)
+    n = len(words)
+    if n == 0:
+        logger.info("No word-level timestamps found for sentence segmentation; returning no windows.")
+        return []
+
+    boundary_kinds = [_word_boundary_kind(words, k) for k in range(n)]
+    is_sent_end = [kind == "sentence" for kind in boundary_kinds]
+    is_sent_start = [k == 0 or is_sent_end[k - 1] for k in range(n)]
+
+    next_sent_end = [n] * n
+    nxt = n
+    for k in range(n - 1, -1, -1):
+        if is_sent_end[k]:
+            nxt = k + 1
+        next_sent_end[k] = nxt
+
+    neg_inf = float("-inf")
+    dp = [neg_inf] * (n + 1)
+    back: list[tuple[int, bool] | None] = [None] * (n + 1)
+    dp[0] = 0.0
+
+    for i in range(n):
+        if dp[i] == neg_inf:
+            continue
+        if is_sent_start[i]:
+            skip_to = next_sent_end[i]
+            if skip_to > i and dp[i] > dp[skip_to]:
+                dp[skip_to] = dp[i]
+                back[skip_to] = (i, False)
+
+        start_t = words[i]["start"]
+        for j in range(i + 1, n + 1):
+            end_t = min(duration, words[j - 1]["end"])
+            span = end_t - start_t
+            if span > max_s:
+                break
+            if span < hard_discard_s:
+                continue
+
+            sub20_penalty = 40.0 if span < min_s else 0.0
+            if j == n or is_sent_end[j - 1]:
+                b_penalty = 0.0
+            elif boundary_kinds[j - 1] == "pause":
+                b_penalty = 195.0
+            else:
+                b_penalty = 200.0
+
+            balance_penalty = 0.05 * abs(span - 30.0)
+            seg_score = (span * 10.0) - 5.0 - sub20_penalty - b_penalty - balance_penalty
+            cand = dp[i] + seg_score
+            if cand > dp[j]:
+                dp[j] = cand
+                back[j] = (i, True)
+
+    best_end = max(range(n + 1), key=lambda k: dp[k])
+    if dp[best_end] <= 0.0:
+        logger.info("All candidate speech segments were below %.1fs; discarding clip.", hard_discard_s)
+        return []
+
+    chosen_ranges: list[tuple[int, int]] = []
+    cur = best_end
+    while cur > 0 and back[cur] is not None:
+        prev, is_keep = back[cur]
+        if is_keep:
+            chosen_ranges.append((prev, cur))
+        cur = prev
+    chosen_ranges.reverse()
+
+    windows: list[dict[str, Any]] = []
+    for i, j in chosen_ranges:
+        chunk_words = [dict(w) for w in words[i:j]]
+        start_s = round(chunk_words[0]["start"], 3)
+        end_s = round(min(duration, chunk_words[-1]["end"]), 3)
+        windows.append(
+            {
+                "start": start_s,
+                "end": end_s,
+                "words": chunk_words,
+                "text": " ".join(w["word"] for w in chunk_words).strip(),
+                "selection_source": "sentence_boundary_dp",
+                "selection_reason": (
+                    f"Sentence-boundary segment ({round(end_s - start_s, 2)}s within {min_s:.0f}-{max_s:.0f}s target)."
+                ),
+                "brain_model": None,
+            }
+        )
+    return windows
 
 
 def build_ffmpeg_command(
