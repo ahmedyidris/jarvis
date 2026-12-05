@@ -674,6 +674,54 @@ class ClipBatchTests(unittest.TestCase):
         self.assertEqual(by_name["03_unknown_prob.mp4"]["gate"], "skipped")
         self.assertIn("none", by_name["03_unknown_prob.mp4"]["reason"].lower())
 
+    def test_manifest_flushed_after_every_clip_survives_mid_batch_abort(self) -> None:
+        inbox = self.cfg["_resolved_paths"]["clips_inbox"]
+        drafts = self.cfg["_resolved_paths"]["clips_drafts"]
+        done = self.cfg["_resolved_paths"]["clips_done"]
+        data_dir = self.cfg["_resolved_paths"]["data_dir"]
+        inbox.mkdir(parents=True, exist_ok=True)
+
+        clip1 = inbox / "01_first.mp4"
+        clip2 = inbox / "02_crash.mp4"
+        _make_tiny_mp4(clip1, duration=2.0)
+        _make_tiny_mp4(clip2, duration=2.0)
+
+        words = [{"word": "First", "start": 0.2, "end": 0.9}, {"word": "ok.", "start": 0.9, "end": 1.7}]
+
+        def fake_transcribe(video_path, _cfg, _logger, *, has_audio=True, meta_out=None):
+            if Path(video_path).name == "02_crash.mp4":
+                raise KeyboardInterrupt("Simulated SIGKILL / power loss mid-clip")
+            if meta_out is not None:
+                meta_out.update({"detected_language": "en", "language_probability": 0.95, "gate": "passed"})
+            return ([{"start": 0.0, "end": 2.0, "text": "First ok.", "words": words}], "base")
+
+        def fixed_window(_segments, duration, _cfg, _logger):
+            return [{"start": 0.0, "end": round(duration, 2), "words": words, "text": "First ok."}]
+
+        with patch("jarvis.clip_batch.transcribe_video", side_effect=fake_transcribe):
+            with self.assertRaises(KeyboardInterrupt):
+                run_clip_batch(
+                    self.cfg,
+                    inbox_dir=inbox,
+                    drafts_dir=drafts,
+                    done_dir=done,
+                    data_dir=data_dir,
+                    ram_override={"total_mb": 8192, "available_mb": 4096},
+                    segment_selector=fixed_window,
+                )
+
+        latest = data_dir / "clip_batch_manifest_latest.json"
+        self.assertTrue(latest.is_file())
+        saved = json.loads(latest.read_text(encoding="utf-8"))
+        self.assertEqual(saved["status"], "running")
+        self.assertEqual(saved["outputs_produced"], 1)
+        self.assertEqual(saved["moved_to_done"], 1)
+        self.assertEqual(len(saved["entries"]), 2)
+        self.assertEqual(Path(saved["entries"][0]["source"]).name, "01_first.mp4")
+        self.assertEqual(saved["entries"][0]["gate"], "passed")
+        self.assertEqual(Path(saved["entries"][1]["source"]).name, "02_crash.mp4")
+        self.assertEqual(saved["entries"][1]["gate"], "in_progress")
+
 
 if __name__ == "__main__":
     unittest.main()
