@@ -17,8 +17,20 @@ from jarvis.clipper import probe_video
 
 SAFE_TOP_PX = 128
 SAFE_BOTTOM_PX = 1024
+MIN_SIDE_EDGE_PX = 8
+MIN_SAFE_INK_PX = 40
+DIFF_CHANNEL_SUM_THRESHOLD = 75
 DEFAULT_WIDTH = 720
 DEFAULT_HEIGHT = 1280
+
+
+class CaptionVerificationError(RuntimeError):
+    """Raised when burned caption frame verification detects missing, clipped, or unsafe-zone ink."""
+
+    def __init__(self, reason: str, metrics: dict[str, Any] | None = None) -> None:
+        super().__init__(reason)
+        self.reason = reason
+        self.metrics = metrics or {}
 
 
 def _format_ass_time(seconds: float) -> str:
@@ -273,10 +285,10 @@ def extract_verification_frame(
         "-hide_banner",
         "-loglevel",
         "error",
-        "-ss",
-        f"{seek_s:.3f}",
         "-i",
         str(src),
+        "-ss",
+        f"{seek_s:.3f}",
         "-frames:v",
         "1",
         "-f",
@@ -292,14 +304,8 @@ def extract_verification_frame(
     return png_dest
 
 
-def inspect_png_bright_pixel_bands(
-    png_path: Path,
-    *,
-    bright_threshold: int = 210,
-    safe_top_px: int = SAFE_TOP_PX,
-    safe_bottom_px: int = SAFE_BOTTOM_PX,
-) -> dict[str, Any]:
-    """Decode an 8-bit RGB PNG using stdlib only and count bright pixels by vertical band."""
+def _decode_png_rgb(png_path: Path) -> tuple[int, int, list[bytes]]:
+    """Decode an 8-bit RGB PNG using Python stdlib only."""
     data = Path(png_path).read_bytes()
     if data[:8] != b"\x89PNG\r\n\x1a\n":
         raise ValueError(f"Not a PNG file: {png_path}")
@@ -370,27 +376,117 @@ def inspect_png_bright_pixel_bands(
         rows.append(bytes(recon))
         prev = bytes(recon)
 
-    top_unsafe = 0
-    safe_band = 0
-    bottom_unsafe = 0
-    for y, row in enumerate(rows):
-        row_count = 0
-        for x in range(0, stride, 3):
-            if row[x] >= bright_threshold and row[x + 1] >= bright_threshold and row[x + 2] >= bright_threshold:
-                row_count += 1
+    return width, height, rows
+
+
+def inspect_caption_frame_diff(
+    before_png: Path,
+    after_png: Path,
+    *,
+    diff_threshold: int = DIFF_CHANNEL_SUM_THRESHOLD,
+    safe_top_px: int = SAFE_TOP_PX,
+    safe_bottom_px: int = SAFE_BOTTOM_PX,
+    min_side_edge_px: int = MIN_SIDE_EDGE_PX,
+    min_safe_ink_px: int = MIN_SAFE_INK_PX,
+) -> dict[str, Any]:
+    """Compare before-burn and after-burn PNGs to locate caption ink and enforce safe bounds."""
+    bw, bh, brows = _decode_png_rgb(before_png)
+    aw, ah, arows = _decode_png_rgb(after_png)
+    if (bw, bh) != (aw, ah):
+        return {
+            "passed": False,
+            "failure_reason": f"Frame dimension mismatch before={bw}x{bh} vs after={aw}x{ah}",
+            "width": aw,
+            "height": ah,
+            "safe_band_ink_px": 0,
+            "top_band_ink_px": 0,
+            "bottom_band_ink_px": 0,
+            "min_ink_x": None,
+            "max_ink_x": None,
+            "min_ink_y": None,
+            "max_ink_y": None,
+            "left_margin_px": None,
+            "right_margin_px": None,
+        }
+
+    top_ink = 0
+    safe_ink = 0
+    bottom_ink = 0
+    min_x: int | None = None
+    max_x: int | None = None
+    min_y: int | None = None
+    max_y: int | None = None
+
+    for y in range(ah):
+        brow = brows[y]
+        arow = arows[y]
+        if brow == arow:
+            continue
+        row_ink = 0
+        row_min_x: int | None = None
+        row_max_x: int | None = None
+        for x in range(aw):
+            idx = x * 3
+            delta = (
+                abs(arow[idx] - brow[idx])
+                + abs(arow[idx + 1] - brow[idx + 1])
+                + abs(arow[idx + 2] - brow[idx + 2])
+            )
+            if delta >= diff_threshold:
+                row_ink += 1
+                if row_min_x is None:
+                    row_min_x = x
+                row_max_x = x
+        if row_ink == 0:
+            continue
         if y <= safe_top_px:
-            top_unsafe += row_count
+            top_ink += row_ink
         elif y < safe_bottom_px:
-            safe_band += row_count
+            safe_ink += row_ink
         else:
-            bottom_unsafe += row_count
+            bottom_ink += row_ink
+        if min_x is None or (row_min_x is not None and row_min_x < min_x):
+            min_x = row_min_x
+        if max_x is None or (row_max_x is not None and row_max_x > max_x):
+            max_x = row_max_x
+        if min_y is None:
+            min_y = y
+        max_y = y
+
+    left_margin = min_x if min_x is not None else None
+    right_margin = (aw - 1 - max_x) if max_x is not None else None
+
+    failure_reason: str | None = None
+    if top_ink > 0 or bottom_ink > 0:
+        failure_reason = (
+            f"Frame check failed: caption ink detected outside vertical safe zone "
+            f"(top_ink={top_ink} px, bottom_ink={bottom_ink} px)"
+        )
+    elif safe_ink < min_safe_ink_px:
+        failure_reason = (
+            f"Frame check failed: caption band has insufficient ink "
+            f"({safe_ink} px < {min_safe_ink_px} px required)"
+        )
+    elif min_x is not None and (min_x < min_side_edge_px or (aw - 1 - max_x) < min_side_edge_px):
+        failure_reason = (
+            f"Frame check failed: caption ink reached within {min_side_edge_px}px of horizontal edge "
+            f"(min_x={min_x}, max_x={max_x}, left_margin={left_margin}px, right_margin={right_margin}px)"
+        )
 
     return {
-        "width": width,
-        "height": height,
-        "top_unsafe_bright_px": top_unsafe,
-        "safe_band_bright_px": safe_band,
-        "bottom_unsafe_bright_px": bottom_unsafe,
+        "passed": failure_reason is None,
+        "failure_reason": failure_reason,
+        "width": aw,
+        "height": ah,
+        "safe_band_ink_px": safe_ink,
+        "top_band_ink_px": top_ink,
+        "bottom_band_ink_px": bottom_ink,
+        "min_ink_x": min_x,
+        "max_ink_x": max_x,
+        "min_ink_y": min_y,
+        "max_ink_y": max_y,
+        "left_margin_px": left_margin,
+        "right_margin_px": right_margin,
     }
 
 
@@ -399,8 +495,10 @@ def render_window_captions(
     window: dict[str, Any],
     cfg: dict[str, Any],
     logger: logging.Logger,
+    *,
+    min_side_edge_px: int = MIN_SIDE_EDGE_PX,
 ) -> dict[str, Any]:
-    """Build ASS subtitles for a rendered window, burn them in, and extract mid-clip PNG."""
+    """Build ASS subtitles, burn them into video_path, and enforce diff-based frame check."""
     clips_cfg = cfg.get("clips", {})
     width = int(clips_cfg.get("output_width", DEFAULT_WIDTH))
     height = int(clips_cfg.get("output_height", DEFAULT_HEIGHT))
@@ -409,15 +507,12 @@ def render_window_captions(
     end_s = float(window["end"])
 
     if not words:
-        return {"events": 0, "burned": False, "verification_png": None}
+        raise CaptionVerificationError("Frame check failed: window contains zero word timestamps for captions")
 
     ass_text, event_count = build_ass_subtitles(words, start_s, end_s, width=width, height=height)
     if event_count == 0:
-        return {"events": 0, "burned": False, "verification_png": None}
+        raise CaptionVerificationError("Frame check failed: ASS subtitle builder produced zero dialogue events")
 
-    burn_captions_ass(video_path, ass_text, cfg, logger)
-
-    # Pick midpoint of the dialogue event closest to clip midpoint so verification PNG always shows active caption text.
     phrases = _group_words_into_phrases(words, start_s, end_s)
     clip_mid = max(0.0, (end_s - start_s) * 0.5)
     sample_t = clip_mid
@@ -425,12 +520,30 @@ def render_window_captions(
         closest = min(phrases, key=lambda p: abs(((p["start"] + p["end"]) * 0.5) - clip_mid))
         sample_t = (closest["start"] + closest["end"]) * 0.5
 
-    png_path = extract_verification_frame(video_path, timestamp_s=sample_t)
+    out_png = Path(video_path).with_suffix(".verify.png")
+    with tempfile.TemporaryDirectory(prefix="jarvis_frame_cmp_") as tmp_dir:
+        before_png = Path(tmp_dir) / "before.png"
+        extract_verification_frame(video_path, before_png, timestamp_s=sample_t)
+        burn_captions_ass(video_path, ass_text, cfg, logger)
+        after_png = extract_verification_frame(video_path, out_png, timestamp_s=sample_t)
+        diff_res = inspect_caption_frame_diff(
+            before_png,
+            after_png,
+            min_side_edge_px=min_side_edge_px,
+        )
+
+    if not diff_res["passed"]:
+        if out_png.exists():
+            out_png.unlink()
+        raise CaptionVerificationError(str(diff_res["failure_reason"]), diff_res)
+
     return {
         "events": event_count,
         "burned": True,
-        "verification_png": str(png_path),
+        "passed": True,
+        "verification_png": str(out_png),
         "sample_timestamp_s": round(sample_t, 3),
+        "frame_check": diff_res,
     }
 
 

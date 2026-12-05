@@ -14,13 +14,15 @@ from unittest.mock import patch
 
 import logging
 from jarvis.captions import (
+    CaptionVerificationError,
     SAFE_BOTTOM_PX,
     SAFE_TOP_PX,
     build_ass_subtitles,
     burn_captions_ass,
     compute_word_error_rate,
     extract_verification_frame,
-    inspect_png_bright_pixel_bands,
+    inspect_caption_frame_diff,
+    render_window_captions,
 )
 from jarvis.clip_batch import deterministic_clip_name, run_clip_batch
 from jarvis.clipper import (
@@ -55,7 +57,7 @@ def _make_batch_cfg(base_dir: Path) -> dict:
     return cfg
 
 
-def _make_tiny_mp4(dest: Path, duration: float = 2.0, size: str = "160x120") -> None:
+def _make_tiny_mp4(dest: Path, duration: float = 2.0, size: str = "160x120", color: str = "navy") -> None:
     cmd = [
         "ffmpeg",
         "-y",
@@ -65,7 +67,7 @@ def _make_tiny_mp4(dest: Path, duration: float = 2.0, size: str = "160x120") -> 
         "-f",
         "lavfi",
         "-i",
-        f"color=c=navy:s={size}:r=5:d={duration}",
+        f"color=c={color}:s={size}:r=5:d={duration}",
         "-f",
         "lavfi",
         "-i",
@@ -138,10 +140,30 @@ class ClipBatchTests(unittest.TestCase):
                         "skipped": False,
                     }
                 )
-            return ([{"start": 0.0, "end": 2.0, "text": "Hello batch clip.", "words": []}], "base")
+            return (
+                [
+                    {
+                        "start": 0.0,
+                        "end": 2.0,
+                        "text": "Hello batch clip.",
+                        "words": [
+                            {"word": "Hello", "start": 0.2, "end": 0.9},
+                            {"word": "batch.", "start": 0.9, "end": 1.8},
+                        ],
+                    }
+                ],
+                "base",
+            )
 
-        def fixed_window(_segments, duration, _cfg, _logger):
-            return [{"start": 0.0, "end": round(duration, 2), "words": [], "text": "Hello batch clip."}]
+        def fixed_window(segments, duration, _cfg, _logger):
+            return [
+                {
+                    "start": 0.0,
+                    "end": round(duration, 2),
+                    "words": segments[0]["words"],
+                    "text": "Hello batch.",
+                }
+            ]
 
         with patch("jarvis.clip_batch.transcribe_video", side_effect=fake_transcribe):
             manifest = run_clip_batch(
@@ -270,7 +292,7 @@ class ClipBatchTests(unittest.TestCase):
         _make_tiny_mp4(talk, duration=22.0)
         _make_tiny_mp4(short, duration=10.0)
 
-        talk_segs = self._build_timed_sentences([(0.0, 21.5, ["Complete", "twenty", "one", "second", "thought."])])
+        talk_segs = self._build_timed_sentences([(0.0, 21.5, ["First", "short", "part.", "Second", "part", "done."])])
         short_segs = self._build_timed_sentences([(0.0, 9.5, ["Too", "short", "clip."])])
 
         def fake_transcribe(video_path, _cfg, _logger, *, has_audio=True, meta_out=None):
@@ -324,31 +346,141 @@ class ClipBatchTests(unittest.TestCase):
         self.assertIn("DejaVu Sans", ass_text)
         self.assertIn(r"\pos(360,640)", ass_text)
 
-    def test_burn_captions_ass_and_extract_verification_frame_pixels(self) -> None:
+    def test_frame_diff_check_blank_bright_unsafe_and_valid(self) -> None:
         log = logging.getLogger("test.captions")
-        mp4_path = self.tmp / "vertical_sample.mp4"
-        png_path = self.tmp / "vertical_sample.verify.png"
-        _make_tiny_mp4(mp4_path, duration=3.0, size="720x1280")
+        navy_mp4 = self.tmp / "navy_720.mp4"
+        white_mp4 = self.tmp / "white_720.mp4"
+        _make_tiny_mp4(navy_mp4, duration=3.0, size="720x1280", color="black")
+        _make_tiny_mp4(white_mp4, duration=3.0, size="720x1280", color="white")
+
+        # 1) Blank frame (no burn -> zero diff ink) fails
+        black_before = extract_verification_frame(navy_mp4, self.tmp / "black_before.png", timestamp_s=1.4)
+        black_after = extract_verification_frame(navy_mp4, self.tmp / "black_after.png", timestamp_s=1.4)
+        blank_res = inspect_caption_frame_diff(black_before, black_after)
+        self.assertFalse(blank_res["passed"])
+        self.assertIn("insufficient ink", blank_res["failure_reason"].lower())
+
+        # 2) Bright white background on its own (no captions burned) fails; white background WITH caption passes
+        white_before = extract_verification_frame(white_mp4, self.tmp / "white_before.png", timestamp_s=1.4)
+        white_after = extract_verification_frame(white_mp4, self.tmp / "white_after.png", timestamp_s=1.4)
+        white_res = inspect_caption_frame_diff(white_before, white_after)
+        self.assertFalse(white_res["passed"])
+        self.assertEqual(white_res["safe_band_ink_px"], 0)
+        white_captioned = self.tmp / "white_captioned.mp4"
+        shutil.copy2(white_mp4, white_captioned)
+        white_cap_res = render_window_captions(
+            white_captioned,
+            {
+                "start": 0.0,
+                "end": 3.0,
+                "words": [{"word": "CLEAR", "start": 0.2, "end": 1.2}, {"word": "INK.", "start": 1.2, "end": 2.6}],
+            },
+            self.cfg,
+            log,
+        )
+        self.assertTrue(white_cap_res["passed"])
+        self.assertGreaterEqual(white_cap_res["frame_check"]["safe_band_ink_px"], 40)
+
+        # 3) Caption burned outside vertical safe zone (y=30 <= 128) fails
+        unsafe_mp4 = self.tmp / "unsafe_top.mp4"
+        shutil.copy2(navy_mp4, unsafe_mp4)
+        unsafe_ass = "\n".join(
+            [
+                "[Script Info]",
+                "ScriptType: v4.00+",
+                "PlayResX: 720",
+                "PlayResY: 1280",
+                "[V4+ Styles]",
+                "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
+                "Style: Default,DejaVu Sans,44,&H00FFFFFF,&H0000FFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,4,2,8,40,40,20,1",
+                "[Events]",
+                "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
+                r"Dialogue: 0,0:00:00.20,0:00:02.70,Default,,0,0,0,,{\an8\pos(360,30)}TOP UNSAFE CAPTION",
+                "",
+            ]
+        )
+        burn_captions_ass(unsafe_mp4, unsafe_ass, self.cfg, log)
+        unsafe_after = extract_verification_frame(unsafe_mp4, self.tmp / "unsafe_after.png", timestamp_s=1.4)
+        unsafe_res = inspect_caption_frame_diff(black_before, unsafe_after)
+        self.assertFalse(unsafe_res["passed"])
+        self.assertGreater(unsafe_res["top_band_ink_px"], 0)
+        self.assertIn("outside vertical safe zone", unsafe_res["failure_reason"].lower())
+
+        # 4) Caption ink reaching within 8px of horizontal edge fails
+        wide_mp4 = self.tmp / "wide_edge.mp4"
+        shutil.copy2(navy_mp4, wide_mp4)
+        wide_ass = unsafe_ass.replace(r"{\an8\pos(360,30)}TOP UNSAFE CAPTION", r"{\an5\pos(360,640)}WWWWWWWWWWWWWWWWWWWWWW")
+        burn_captions_ass(wide_mp4, wide_ass, self.cfg, log)
+        wide_after = extract_verification_frame(wide_mp4, self.tmp / "wide_after.png", timestamp_s=1.4)
+        wide_res = inspect_caption_frame_diff(black_before, wide_after)
+        self.assertFalse(wide_res["passed"])
+        self.assertIn("horizontal edge", wide_res["failure_reason"].lower())
+
+        # 5) Valid centered caption passes render_window_captions cleanly
+        valid_mp4 = self.tmp / "valid_720.mp4"
+        _make_tiny_mp4(valid_mp4, duration=3.0, size="720x1280", color="navy")
+        win = {
+            "start": 0.0,
+            "end": 3.0,
+            "words": [
+                {"word": "SAFE", "start": 0.2, "end": 1.2},
+                {"word": "CAPTION.", "start": 1.2, "end": 2.6},
+            ],
+        }
+        render_res = render_window_captions(valid_mp4, win, self.cfg, log)
+        self.assertTrue(render_res["passed"])
+        self.assertTrue(Path(render_res["verification_png"]).is_file())
+        fc = render_res["frame_check"]
+        self.assertEqual(fc["top_band_ink_px"], 0)
+        self.assertEqual(fc["bottom_band_ink_px"], 0)
+        self.assertGreaterEqual(fc["safe_band_ink_px"], 40)
+        self.assertGreaterEqual(fc["left_margin_px"], 8)
+        self.assertGreaterEqual(fc["right_margin_px"], 8)
+
+    def test_run_clip_batch_frame_check_failure_leaves_no_draft_output(self) -> None:
+        inbox = self.cfg["_resolved_paths"]["clips_inbox"]
+        drafts = self.cfg["_resolved_paths"]["clips_drafts"]
+        done = self.cfg["_resolved_paths"]["clips_done"]
+        data_dir = self.cfg["_resolved_paths"]["data_dir"]
+        inbox.mkdir(parents=True, exist_ok=True)
+
+        bad_cap_clip = inbox / "unburned_fail.mp4"
+        _make_tiny_mp4(bad_cap_clip, duration=2.0)
 
         words = [
-            {"word": "BRIGHT", "start": 0.2, "end": 0.9},
-            {"word": "CENTERED", "start": 0.9, "end": 1.8},
-            {"word": "CAPTIONS.", "start": 1.8, "end": 2.7},
+            {"word": "Never", "start": 0.2, "end": 0.8},
+            {"word": "appears.", "start": 0.8, "end": 1.6},
         ]
-        ass_text, count = build_ass_subtitles(words, 0.0, 3.0)
-        self.assertEqual(count, 1)
 
-        out_mp4 = burn_captions_ass(mp4_path, ass_text, self.cfg, log)
-        self.assertTrue(out_mp4.is_file())
+        def fake_transcribe(_video_path, _cfg, _logger, *, has_audio=True, meta_out=None):
+            if meta_out is not None:
+                meta_out.update({"detected_language": "en", "language_probability": 0.95, "gate": "passed"})
+            return ([{"start": 0.0, "end": 2.0, "text": "Never appears.", "words": words}], "base")
 
-        extracted = extract_verification_frame(out_mp4, png_path, timestamp_s=1.4)
-        self.assertTrue(extracted.is_file())
-        bands = inspect_png_bright_pixel_bands(extracted)
-        self.assertEqual(bands["width"], 720)
-        self.assertEqual(bands["height"], 1280)
-        self.assertEqual(bands["top_unsafe_bright_px"], 0, msg=f"Top unsafe zone <= {SAFE_TOP_PX}px polluted")
-        self.assertEqual(bands["bottom_unsafe_bright_px"], 0, msg=f"Bottom unsafe zone >= {SAFE_BOTTOM_PX}px polluted")
-        self.assertGreater(bands["safe_band_bright_px"], 100)
+        def fixed_window(_segments, duration, _cfg, _logger):
+            return [{"start": 0.0, "end": round(duration, 2), "words": words, "text": "Never appears."}]
+
+        # Force burn_captions_ass to leave frames unchanged so diff check rejects the unburned frame.
+        with patch("jarvis.clip_batch.transcribe_video", side_effect=fake_transcribe):
+            with patch("jarvis.captions.burn_captions_ass", side_effect=lambda vp, *_a, **_kw: vp):
+                manifest = run_clip_batch(
+                    self.cfg,
+                    inbox_dir=inbox,
+                    drafts_dir=drafts,
+                    done_dir=done,
+                    data_dir=data_dir,
+                    ram_override={"total_mb": 8192, "available_mb": 4096},
+                    segment_selector=fixed_window,
+                )
+
+        self.assertEqual(manifest["outputs_produced"], 0)
+        self.assertEqual(manifest["errors"], 1)
+        self.assertEqual(manifest["moved_to_done"], 0)
+        self.assertEqual(list(drafts.glob("*")), [])
+        self.assertEqual(list(done.glob("*")), [])
+        self.assertTrue(bad_cap_clip.is_file())
+        self.assertEqual(manifest["entries"][0]["gate"], "failed")
+        self.assertIn("insufficient ink", manifest["entries"][0]["error"].lower())
 
     def test_compute_word_error_rate_normalization_and_distance(self) -> None:
         self.assertEqual(

@@ -13,7 +13,7 @@ import shutil
 from typing import Any, Callable
 import uuid
 
-from jarvis.captions import render_window_captions
+from jarvis.captions import CaptionVerificationError, render_window_captions
 from jarvis.clipper import (
     _apply_clip_memory_cap,
     choose_highlight_window,
@@ -166,55 +166,96 @@ def run_clip_batch(
                 entries.append(entry)
                 continue
 
-            rendered_paths: list[str] = []
-            verification_pngs: list[str] = []
-            ledger_ids: list[str] = []
+            staged_items: list[tuple[Path, Path, Path | None, Path | None, dict[str, Any], dict[str, Any] | None]] = []
             caption_events = 0
             renderer = caption_renderer or render_window_captions
-            for idx, win in enumerate(windows, start=1):
-                start_s = float(win["start"])
-                end_s = float(win["end"])
-                out_name = deterministic_clip_name(src.stem, idx, start_s, end_s)
-                out_path = out_drafts / out_name
-                cut_vertical_highlight(
-                    src,
-                    out_path,
-                    start_s,
-                    end_s,
-                    vinfo.has_audio,
-                    config,
-                    log,
-                )
-                cap_info = renderer(out_path, win, config, log)
-                if isinstance(cap_info, dict):
-                    caption_events += int(cap_info.get("events", 0))
-                    if cap_info.get("verification_png"):
-                        verification_pngs.append(str(cap_info["verification_png"]))
-                rendered_paths.append(str(out_path))
-                if ledger_recorder is not None:
-                    rec_row = ledger_recorder(out_path, win, config, log)
-                else:
-                    rec_row = record_finished_clip(
-                        out_path,
-                        campaign_id=None,
-                        cfg=config,
-                        db_path=out_data / "money.db",
-                    )
-                if isinstance(rec_row, dict) and rec_row.get("id"):
-                    ledger_ids.append(str(rec_row["id"]))
+            try:
+                for idx, win in enumerate(windows, start=1):
+                    start_s = float(win["start"])
+                    end_s = float(win["end"])
+                    out_name = deterministic_clip_name(src.stem, idx, start_s, end_s)
+                    out_path = out_drafts / out_name
+                    stage_path = out_drafts / f".stage.{os.getpid()}.{out_name}"
+                    if stage_path.exists():
+                        stage_path.unlink()
+                    try:
+                        cut_vertical_highlight(
+                            src,
+                            stage_path,
+                            start_s,
+                            end_s,
+                            vinfo.has_audio,
+                            config,
+                            log,
+                        )
+                        cap_info = renderer(stage_path, win, config, log)
+                    except Exception:
+                        stage_path.unlink(missing_ok=True)
+                        stage_path.with_suffix(".verify.png").unlink(missing_ok=True)
+                        raise
+                    stage_png: Path | None = None
+                    final_png: Path | None = None
+                    if isinstance(cap_info, dict):
+                        if cap_info.get("passed") is False:
+                            raise CaptionVerificationError(
+                                str(cap_info.get("failure_reason") or "Caption frame verification failed"),
+                                cap_info,
+                            )
+                        caption_events += int(cap_info.get("events", 0))
+                        if cap_info.get("verification_png"):
+                            stage_png = Path(str(cap_info["verification_png"]))
+                            final_png = out_path.with_suffix(".verify.png")
+                    staged_items.append((stage_path, out_path, stage_png, final_png, win, cap_info if isinstance(cap_info, dict) else None))
 
-            entry["segments_produced"] = len(rendered_paths)
-            entry["output_paths"] = rendered_paths
-            entry["caption_events"] = caption_events
-            entry["verification_pngs"] = verification_pngs
-            entry["ledger_clip_ids"] = ledger_ids
-            outputs_total += len(rendered_paths)
+                rendered_paths: list[str] = []
+                verification_pngs: list[str] = []
+                frame_checks: list[dict[str, Any]] = []
+                ledger_ids: list[str] = []
+                for stage_path, out_path, stage_png, final_png, win, cap_info in staged_items:
+                    os.replace(stage_path, out_path)
+                    if stage_png is not None and stage_png.exists() and final_png is not None:
+                        os.replace(stage_png, final_png)
+                        verification_pngs.append(str(final_png))
+                    if cap_info and isinstance(cap_info.get("frame_check"), dict):
+                        frame_checks.append(cap_info["frame_check"])
+                    rendered_paths.append(str(out_path))
+                    if ledger_recorder is not None:
+                        rec_row = ledger_recorder(out_path, win, config, log)
+                    else:
+                        rec_row = record_finished_clip(
+                            out_path,
+                            campaign_id=None,
+                            cfg=config,
+                            db_path=out_data / "money.db",
+                        )
+                    if isinstance(rec_row, dict) and rec_row.get("id"):
+                        ledger_ids.append(str(rec_row["id"]))
 
-            if rendered_paths:
-                dest = out_done / src.name
-                shutil.move(str(src), str(dest))
-                entry["moved_to"] = str(dest)
-                moved_total += 1
+                entry["segments_produced"] = len(rendered_paths)
+                entry["output_paths"] = rendered_paths
+                entry["caption_events"] = caption_events
+                entry["verification_pngs"] = verification_pngs
+                entry["frame_checks"] = frame_checks
+                entry["ledger_clip_ids"] = ledger_ids
+                outputs_total += len(rendered_paths)
+
+                if rendered_paths:
+                    dest = out_done / src.name
+                    shutil.move(str(src), str(dest))
+                    entry["moved_to"] = str(dest)
+                    moved_total += 1
+            except Exception:
+                for stage_path, _out_path, stage_png, _final_png, _win, _cap in staged_items:
+                    for leftover in (stage_path, stage_path.with_suffix(".verify.png"), stage_png):
+                        if leftover is not None and leftover.exists():
+                            leftover.unlink(missing_ok=True)
+                raise
+        except CaptionVerificationError as exc:
+            err_txt = redact_text(str(exc))
+            log.error("Frame check failed for %s (no draft written): %s", src.name, err_txt)
+            entry["gate"] = "failed"
+            entry["error"] = err_txt
+            errors_total += 1
         except Exception as exc:
             err_txt = redact_text(str(exc))
             log.error("Batch error processing %s (continuing batch): %s", src.name, err_txt)
