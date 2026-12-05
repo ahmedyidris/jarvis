@@ -23,4 +23,5 @@ __pycache__/
 *.pyc
 .pytest_cache/
 *.pid
+*.lock
 build.log
