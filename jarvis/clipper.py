@@ -647,12 +647,20 @@ def publish_clip(
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Process one video into a vertical highlight clip.")
+    parser = argparse.ArgumentParser(description="Process one video or batch of inbox videos into vertical highlight clips.")
     parser.add_argument("video", nargs="?", type=Path, help="Path to input MP4 file")
+    parser.add_argument("--batch", action="store_true", help="Process every MP4 in clips_inbox in one isolated batch")
     parser.add_argument("--queue-post", type=Path, help="Queue an approval request to post a rendered clip.")
     parser.add_argument("--platform", type=str, default="youtube_shorts", help="Target platform for --queue-post.")
     parser.add_argument("--caption", type=str, default="", help="Optional caption for --queue-post.")
     args = parser.parse_args(argv)
+
+    if args.batch:
+        from jarvis.clip_batch import run_clip_batch
+
+        result = run_clip_batch()
+        print(json.dumps(result, indent=2))
+        return 0
 
     if args.queue_post:
         result = publish_clip(args.queue_post, platform=args.platform, caption=args.caption)
@@ -660,7 +668,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if not args.video:
-        parser.error("Provide a video path or --queue-post <clip_path>.")
+        parser.error("Provide a video path, --batch, or --queue-post <clip_path>.")
 
     result = process_clip(args.video)
     print(json.dumps(result, indent=2))

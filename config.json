@@ -4,6 +4,7 @@
     "clips_root": "~/jarvis-clips",
     "clips_inbox": "/home/ahmedyidris/jarvis-clips/inbox",
     "clips_drafts": "/home/ahmedyidris/jarvis-clips/drafts",
+    "clips_done": "/home/ahmedyidris/jarvis-clips/done",
     "logs_dir": "logs",
     "data_dir": "data",
     "approvals_pending_dir": "approvals/pending",
