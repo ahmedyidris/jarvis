@@ -773,6 +773,64 @@ class ClipBatchTests(unittest.TestCase):
         self.assertTrue(Path(err_entry["source"]).is_file())
         self.assertIn(str(self.tmp), err_entry["error"])
 
+    def test_deterministic_clip_name_hashes_file_content_and_done_refuses_overwrite(self) -> None:
+        dir_a = self.tmp / "content_a"
+        dir_b = self.tmp / "content_b"
+        dir_a.mkdir()
+        dir_b.mkdir()
+        file_a = dir_a / "clip.mp4"
+        file_b = dir_b / "clip.mp4"
+        file_a.write_bytes(b"video-content-alpha")
+        file_b.write_bytes(b"video-content-beta")
+
+        h1 = deterministic_clip_name("clip", 1, 0.0, 25.0, source_path=file_a)
+        h1_repeat = deterministic_clip_name("clip", 1, 0.0, 25.0, source_path=file_a)
+        h2 = deterministic_clip_name("clip", 1, 0.0, 25.0, source_path=file_b)
+        self.assertEqual(h1, h1_repeat)
+        self.assertNotEqual(h1, h2)
+
+        inbox = self.cfg["_resolved_paths"]["clips_inbox"]
+        drafts = self.cfg["_resolved_paths"]["clips_drafts"]
+        done = self.cfg["_resolved_paths"]["clips_done"]
+        data_dir = self.cfg["_resolved_paths"]["data_dir"]
+        inbox.mkdir(parents=True, exist_ok=True)
+        done.mkdir(parents=True, exist_ok=True)
+
+        existing_done = done / "duplicate.mp4"
+        existing_done.write_bytes(b"original-done-bytes")
+        incoming = inbox / "duplicate.mp4"
+        _make_tiny_mp4(incoming, duration=2.0)
+
+        words = [{"word": "Keep", "start": 0.2, "end": 0.9}, {"word": "safe.", "start": 0.9, "end": 1.6}]
+
+        def fake_transcribe(_vp, _cfg, _logger, *, has_audio=True, meta_out=None):
+            if meta_out is not None:
+                meta_out.update({"detected_language": "en", "language_probability": 0.96, "gate": "passed"})
+            return ([{"start": 0.0, "end": 2.0, "text": "Keep safe.", "words": words}], "base")
+
+        def fixed_window(_segs, duration, _cfg, _logger):
+            return [{"start": 0.0, "end": round(duration, 2), "words": words, "text": "Keep safe."}]
+
+        with patch("jarvis.clip_batch.transcribe_video", side_effect=fake_transcribe):
+            manifest = run_clip_batch(
+                self.cfg,
+                inbox_dir=inbox,
+                drafts_dir=drafts,
+                done_dir=done,
+                data_dir=data_dir,
+                ram_override={"total_mb": 8192, "available_mb": 4096},
+                segment_selector=fixed_window,
+            )
+
+        self.assertEqual(existing_done.read_bytes(), b"original-done-bytes")
+        self.assertTrue(incoming.is_file())
+        self.assertEqual(manifest["moved_to_done"], 0)
+        self.assertEqual(manifest["outputs_produced"], 0)
+        self.assertEqual(manifest["errors"], 1)
+        self.assertEqual(list(drafts.glob("*.mp4")), [])
+        self.assertEqual(manifest["entries"][0]["gate"], "error")
+        self.assertIn("refusing to overwrite", manifest["entries"][0]["error"].lower())
+
 
 if __name__ == "__main__":
     unittest.main()

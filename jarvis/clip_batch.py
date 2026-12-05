@@ -27,11 +27,58 @@ from jarvis.money import record_finished_clip
 from jarvis.safety import assert_not_stopped, redact_text, require_ram_headroom, sanitize_record
 
 
-def deterministic_clip_name(source_stem: str, index: int, start_s: float, end_s: float) -> str:
-    """Return deterministic <source-stem>_<index>_<shorthash>.mp4 output filename."""
-    payload = f"{source_stem}:{index}:{start_s:.2f}:{end_s:.2f}".encode("utf-8")
+def file_sha256(path: Path) -> str:
+    """Compute hex SHA-256 digest of a file's binary contents."""
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        while True:
+            chunk = fh.read(65536)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def deterministic_clip_name(
+    source_stem: str,
+    index: int,
+    start_s: float,
+    end_s: float,
+    *,
+    source_path: Path | None = None,
+    content_hash: str | None = None,
+) -> str:
+    """Return deterministic <source-stem>_<index>_<shorthash>.mp4 output filename hashed from file content."""
+    digest = content_hash
+    if digest is None and source_path is not None and source_path.is_file():
+        digest = file_sha256(source_path)
+    identity = digest if digest else source_stem
+    payload = f"{identity}:{index}:{start_s:.2f}:{end_s:.2f}".encode("utf-8")
     shorthash = hashlib.sha256(payload).hexdigest()[:8]
     return f"{source_stem}_{index}_{shorthash}.mp4"
+
+
+def _move_to_done_no_overwrite(src: Path, done_dir: Path) -> Path:
+    """Move src into done_dir atomically without ever overwriting an existing destination file."""
+    dest = done_dir / src.name
+    if dest.exists():
+        raise FileExistsError(f"Refusing to overwrite existing done archive file: {dest}")
+    try:
+        os.link(src, dest)
+    except FileExistsError as exc:
+        raise FileExistsError(f"Refusing to overwrite existing done archive file: {dest}") from exc
+    except OSError:
+        fd = os.open(dest, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+        try:
+            with os.fdopen(fd, "wb") as dst_fh, open(src, "rb") as src_fh:
+                shutil.copyfileobj(src_fh, dst_fh, length=65536)
+                dst_fh.flush()
+                os.fsync(dst_fh.fileno())
+        except Exception:
+            dest.unlink(missing_ok=True)
+            raise
+    src.unlink()
+    return dest
 
 
 def _atomic_write_json(path: Path, data: Any) -> None:
@@ -211,13 +258,24 @@ def run_clip_batch(
                         entry["gate"] = "no_segments"
                     else:
                         staged_items: list[tuple[Path, Path, Path | None, Path | None, dict[str, Any], dict[str, Any] | None]] = []
+                        if (out_done / src.name).exists():
+                            raise FileExistsError(
+                                f"Refusing to overwrite existing done archive file: {out_done / src.name}"
+                            )
+                        src_digest = file_sha256(src)
                         caption_events = 0
                         renderer = caption_renderer or render_window_captions
                         try:
                             for idx, win in enumerate(windows, start=1):
                                 start_s = float(win["start"])
                                 end_s = float(win["end"])
-                                out_name = deterministic_clip_name(src.stem, idx, start_s, end_s)
+                                out_name = deterministic_clip_name(
+                                    src.stem,
+                                    idx,
+                                    start_s,
+                                    end_s,
+                                    content_hash=src_digest,
+                                )
                                 out_path = out_drafts / out_name
                                 stage_path = out_drafts / f".stage.{os.getpid()}.{out_name}"
                                 if stage_path.exists():
@@ -284,8 +342,7 @@ def run_clip_batch(
                             outputs_total += len(rendered_paths)
 
                             if rendered_paths:
-                                dest = out_done / src.name
-                                shutil.move(str(src), str(dest))
+                                dest = _move_to_done_no_overwrite(src, out_done)
                                 entry["moved_to"] = str(dest)
                                 moved_total += 1
                         except Exception:
