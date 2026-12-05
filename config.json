@@ -28,6 +28,7 @@
     "whisper_fallback_model": "tiny",
     "whisper_compute_type": "int8",
     "whisper_device": "cpu",
+    "expected_language": "en",
     "CAPTION_MIN_LANGUAGE_PROB": 0.75,
     "SEGMENT_MIN_S": 20.0,
     "SEGMENT_MAX_S": 45.0,

@@ -147,13 +147,31 @@ def run_clip_batch(
             entry["probability"] = meta.get("language_probability")
             entry["whisper_model"] = used_model
 
-            if meta.get("skipped") or meta.get("gate") == "low_confidence":
-                entry["gate"] = "low_confidence"
+            if meta.get("skipped") or meta.get("gate") in ("low_confidence", "language_mismatch", "skipped"):
+                gate_name = str(meta.get("gate") or "skipped")
+                skip_reason = redact_text(str(meta.get("skip_reason") or f"Clip skipped by gate '{gate_name}'"))
+                entry["gate"] = gate_name
+                entry["reason"] = skip_reason
                 low_conf_total += 1
                 entries.append(entry)
                 continue
 
-            entry["gate"] = str(meta.get("gate") or "passed")
+            total_words = sum(len(seg.get("words") or []) for seg in segments)
+            if meta.get("failed") or used_model is None or not segments or total_words == 0:
+                fail_reason = redact_text(
+                    str(
+                        meta.get("error")
+                        or ("Transcription produced zero words" if used_model else "faster-whisper unavailable or model load failed")
+                    )
+                )
+                log.error("Clip transcription rejected for %s: %s", src.name, fail_reason)
+                entry["gate"] = "failed"
+                entry["error"] = fail_reason
+                errors_total += 1
+                entries.append(entry)
+                continue
+
+            entry["gate"] = "passed"
             windows = _select_windows_for_clip(
                 segments,
                 vinfo.duration,

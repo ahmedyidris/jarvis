@@ -4,6 +4,8 @@ Updated: 2026-12-05T20:15Z (`2026-12-05 EET`) | Branch: `autonomy-1206` | Repo: 
 
 ## 1. Environment & Resource State (Task B & Current Host Check)
 
+- **Python interpreter selection & `requirements.txt`**: `./jarvis-clips-batch` explicitly selects `/home/ahmedyidris/venv-ai/bin/python3` (`Python 3.11.16`) before falling back to `command -v python3` (`Python 3.13.5` in `/usr/bin/python3` lacks `faster-whisper`, `ctranslate2`, and TTS packages). Exact pipeline dependencies (`faster-whisper==1.2.1`, `ctranslate2==4.8.1`, `onnxruntime==1.28.0`, `kokoro-onnx==0.3.9`, `soundfile==0.14.0`, `numpy==2.4.6`, `piper-tts==1.6.0`, `pytest==9.1.1`) are pinned in `/home/ahmedyidris/jarvis/requirements.txt`.
+
 - **Orphaned `jarvis-x` stack stopped (Task B)**: Verified `/proc/26818`, `/proc/26820` (`uvicorn`), and `/proc/26821` (`tts_worker.py`) had zero dependencies from `/home/ahmedyidris/jarvis`, stopped PID `26818` (`SIGTERM`), and confirmed exit.
 - **Host memory relief (Task B `free -m`)**: `3793 MB` available -> `4051 MB` available (+`258 MB`), swap `0`.
 - **Latest host disk & RAM (`./jarvis-status`)**: `39.04 GB` free (`43.9%` used on `/home/ahmedyidris/jarvis`), `1113 MB` free / `3805 MB` available (of `14458 MB`), `STOP` file clear.

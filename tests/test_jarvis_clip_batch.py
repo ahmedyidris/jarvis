@@ -10,7 +10,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import logging
 from jarvis.captions import (
@@ -578,6 +578,101 @@ class ClipBatchTests(unittest.TestCase):
             self.assertEqual(diff_res["top_band_ink_px"], 0)
             self.assertEqual(diff_res["bottom_band_ink_px"], 0)
             self.assertGreaterEqual(diff_res["safe_band_ink_px"], 40)
+
+    def test_no_faster_whisper_or_model_load_failure_is_failed_with_reason(self) -> None:
+        inbox = self.cfg["_resolved_paths"]["clips_inbox"]
+        drafts = self.cfg["_resolved_paths"]["clips_drafts"]
+        done = self.cfg["_resolved_paths"]["clips_done"]
+        data_dir = self.cfg["_resolved_paths"]["data_dir"]
+        inbox.mkdir(parents=True, exist_ok=True)
+        clip = inbox / "sample.mp4"
+        _make_tiny_mp4(clip, duration=2.0)
+
+        # 1) Missing faster_whisper (ImportError) -> gate="failed" with reason, no uncaptioned output
+        with patch.dict("sys.modules", {"faster_whisper": None}):
+            manifest_missing = run_clip_batch(
+                self.cfg,
+                inbox_dir=inbox,
+                drafts_dir=drafts,
+                done_dir=done,
+                data_dir=data_dir,
+                ram_override={"total_mb": 8192, "available_mb": 4096},
+            )
+        self.assertEqual(manifest_missing["outputs_produced"], 0)
+        self.assertEqual(manifest_missing["errors"], 1)
+        self.assertEqual(manifest_missing["entries"][0]["gate"], "failed")
+        self.assertIn("faster-whisper", manifest_missing["entries"][0]["error"].lower())
+        self.assertEqual(list(drafts.glob("*.mp4")), [])
+
+        # 2) Model load throws -> gate="failed" with reason
+        with patch.dict("sys.modules", {"faster_whisper": MagicMock(WhisperModel=MagicMock(side_effect=RuntimeError("boom")))}):
+            manifest_load_err = run_clip_batch(
+                self.cfg,
+                inbox_dir=inbox,
+                drafts_dir=drafts,
+                done_dir=done,
+                data_dir=data_dir,
+                ram_override={"total_mb": 8192, "available_mb": 4096},
+            )
+        self.assertEqual(manifest_load_err["outputs_produced"], 0)
+        self.assertEqual(manifest_load_err["entries"][0]["gate"], "failed")
+        self.assertIn("boom", manifest_load_err["entries"][0]["error"].lower())
+        self.assertEqual(list(drafts.glob("*.mp4")), [])
+
+    def test_zero_words_wrong_language_and_unknown_prob_gates(self) -> None:
+        inbox = self.cfg["_resolved_paths"]["clips_inbox"]
+        drafts = self.cfg["_resolved_paths"]["clips_drafts"]
+        done = self.cfg["_resolved_paths"]["clips_done"]
+        data_dir = self.cfg["_resolved_paths"]["data_dir"]
+        inbox.mkdir(parents=True, exist_ok=True)
+
+        zero_clip = inbox / "01_zero_words.mp4"
+        wrong_lang_clip = inbox / "02_arabic_lang.mp4"
+        unknown_prob_clip = inbox / "03_unknown_prob.mp4"
+        for p in (zero_clip, wrong_lang_clip, unknown_prob_clip):
+            _make_tiny_mp4(p, duration=2.0)
+
+        class _GateFakeWhisper:
+            def __init__(self, *_a, **_kw):
+                pass
+
+            def transcribe(self, path_str, **_kw):
+                name = Path(path_str).name
+                if name == "01_zero_words.mp4":
+                    seg = MagicMock(start=0.0, end=2.0, text="No word timestamps", words=[])
+                    return [seg], MagicMock(language="en", language_probability=0.95)
+                if name == "02_arabic_lang.mp4":
+                    w = MagicMock(word="مرحبا", start=0.2, end=1.0)
+                    seg = MagicMock(start=0.0, end=2.0, text="مرحبا", words=[w])
+                    return [seg], MagicMock(language="ar", language_probability=0.96)
+                w = MagicMock(word="hello", start=0.2, end=1.0)
+                seg = MagicMock(start=0.0, end=2.0, text="hello", words=[w])
+                return [seg], MagicMock(language="en", language_probability=None)
+
+        with patch.dict("sys.modules", {"faster_whisper": MagicMock(WhisperModel=_GateFakeWhisper)}):
+            manifest = run_clip_batch(
+                self.cfg,
+                inbox_dir=inbox,
+                drafts_dir=drafts,
+                done_dir=done,
+                data_dir=data_dir,
+                ram_override={"total_mb": 8192, "available_mb": 4096},
+            )
+
+        self.assertEqual(manifest["outputs_produced"], 0)
+        self.assertEqual(manifest["moved_to_done"], 0)
+        self.assertEqual(list(drafts.glob("*.mp4")), [])
+
+        by_name = {Path(e["source"]).name: e for e in manifest["entries"]}
+        self.assertEqual(by_name["01_zero_words.mp4"]["gate"], "failed")
+        self.assertIn("zero words", by_name["01_zero_words.mp4"]["error"].lower())
+
+        self.assertEqual(by_name["02_arabic_lang.mp4"]["gate"], "language_mismatch")
+        self.assertIn("ar", by_name["02_arabic_lang.mp4"]["reason"].lower())
+        self.assertIn("en", by_name["02_arabic_lang.mp4"]["reason"].lower())
+
+        self.assertEqual(by_name["03_unknown_prob.mp4"]["gate"], "skipped")
+        self.assertIn("none", by_name["03_unknown_prob.mp4"]["reason"].lower())
 
 
 if __name__ == "__main__":

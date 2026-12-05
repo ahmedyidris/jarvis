@@ -1,0 +1,10 @@
+# Runtime dependencies installed in /home/ahmedyidris/venv-ai (Python 3.11.16)
+# System binaries also required: ffmpeg / ffprobe (with libass), DejaVu Sans font, arecord, aplay.
+faster-whisper==1.2.1
+ctranslate2==4.8.1
+onnxruntime==1.28.0
+kokoro-onnx==0.3.9
+soundfile==0.14.0
+numpy==2.4.6
+piper-tts==1.6.0
+pytest==9.1.1

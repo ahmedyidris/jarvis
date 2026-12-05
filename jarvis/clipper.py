@@ -104,13 +104,19 @@ def transcribe_video(
 ) -> tuple[list[dict[str, Any]], str | None]:
     """Transcribe audio locally using faster-whisper, falling back cleanly if unavailable."""
     if not has_audio:
+        reason = f"Video {video_path.name} has no audio stream"
         logger.info("Skipping transcription for %s (no audio stream)", video_path.name)
+        if meta_out is not None:
+            meta_out.update({"gate": "failed", "failed": True, "skipped": False, "error": reason})
         return [], None
 
     try:
         from faster_whisper import WhisperModel
     except ImportError:
-        logger.warning("faster-whisper is not installed in this Python interpreter; using fallback window.")
+        reason = "faster-whisper is not installed in this Python interpreter"
+        logger.error("Transcription failed for %s: %s", video_path.name, reason)
+        if meta_out is not None:
+            meta_out.update({"gate": "failed", "failed": True, "skipped": False, "error": reason})
         return [], None
 
     clips_cfg = cfg.get("clips", {})
@@ -148,7 +154,10 @@ def transcribe_video(
             logger.warning("Failed loading whisper model '%s': %s", size, exc)
 
     if model is None:
-        logger.warning("No faster-whisper model could be loaded; using fallback clip window.")
+        reason = f"No faster-whisper model could be loaded ({last_load_err or 'unknown error'})"
+        logger.error("Transcription failed for %s: %s", video_path.name, reason)
+        if meta_out is not None:
+            meta_out.update({"gate": "failed", "failed": True, "skipped": False, "error": reason})
         return [], None
 
     try:
@@ -170,24 +179,44 @@ def transcribe_video(
         raw_prob = getattr(info, "language_probability", None)
         prob_val = (
             float(raw_prob)
-            if isinstance(raw_prob, (int, float)) and not isinstance(raw_prob, bool)
+            if isinstance(raw_prob, (int, float))
+            and not isinstance(raw_prob, bool)
+            and math.isfinite(float(raw_prob))
             else None
         )
-        prob_display = f"{prob_val:.2f}" if prob_val is not None else str(raw_prob)
+        prob_display = f"{prob_val:.2f}" if prob_val is not None else "None"
         min_prob = float(
             clips_cfg.get(
                 "CAPTION_MIN_LANGUAGE_PROB",
                 clips_cfg.get("caption_min_language_prob", CAPTION_MIN_LANGUAGE_PROB),
             )
         )
+        expected_lang = str(clips_cfg.get("expected_language") or clips_cfg.get("whisper_language") or "en").strip().lower()
+        det_lang_norm = str(det_lang or "").strip().lower()
         logger.info(
-            "Clip transcribe model=%s info.language=%s info.language_probability=%s threshold=%.2f",
+            "Clip transcribe model=%s info.language=%s expected=%s info.language_probability=%s threshold=%.2f",
             used_model,
             det_lang,
+            expected_lang,
             prob_display,
             min_prob,
         )
-        if prob_val is not None and prob_val < min_prob:
+        if prob_val is None:
+            reason = f"Unknown or missing language probability (None) for detected language '{det_lang}'"
+            logger.warning("Skipping captions for %s: %s", video_path.name, reason)
+            if meta_out is not None:
+                meta_out.update(
+                    {
+                        "gate": "skipped",
+                        "skipped": True,
+                        "skip_reason": reason,
+                        "detected_language": det_lang,
+                        "language_probability": None,
+                    }
+                )
+            return [], used_model
+
+        if prob_val < min_prob:
             reason = (
                 f"Low language probability ({prob_display} < {min_prob:.2f}) "
                 f"for detected language '{det_lang}'"
@@ -203,6 +232,23 @@ def transcribe_video(
                 meta_out.update(
                     {
                         "gate": "low_confidence",
+                        "skipped": True,
+                        "skip_reason": reason,
+                        "detected_language": det_lang,
+                        "language_probability": round(prob_val, 4),
+                    }
+                )
+            return [], used_model
+
+        if det_lang_norm != expected_lang:
+            reason = (
+                f"Detected language '{det_lang}' does not match expected language '{expected_lang}'"
+            )
+            logger.warning("Skipping captions for %s: %s", video_path.name, reason)
+            if meta_out is not None:
+                meta_out.update(
+                    {
+                        "gate": "language_mismatch",
                         "skipped": True,
                         "skip_reason": reason,
                         "detected_language": det_lang,
@@ -244,19 +290,39 @@ def transcribe_video(
                     if clean_words:
                         entry["words"] = clean_words
                 segments.append(entry)
-        if meta_out is not None:
+        word_count = sum(len(seg.get("words") or []) for seg in segments)
+        if not segments:
+            reason = "Transcription produced zero speech segments"
+            if meta_out is not None:
+                meta_out.update(
+                    {
+                        "gate": "failed",
+                        "failed": True,
+                        "skipped": False,
+                        "error": reason,
+                        "detected_language": det_lang,
+                        "language_probability": round(prob_val, 4),
+                        "word_count": 0,
+                    }
+                )
+        elif meta_out is not None:
             meta_out.update(
                 {
                     "gate": "passed",
+                    "failed": False,
                     "skipped": False,
                     "detected_language": det_lang,
-                    "language_probability": round(prob_val, 4) if prob_val is not None else None,
+                    "language_probability": round(prob_val, 4),
+                    "word_count": word_count,
                 }
             )
-        logger.info("Transcribed %s: %d speech segments (model=%s)", video_path.name, len(segments), used_model)
+        logger.info("Transcribed %s: %d speech segments, %d words (model=%s)", video_path.name, len(segments), word_count, used_model)
         return segments, used_model
     except Exception as exc:
-        logger.warning("Transcription failed for %s: %s", video_path.name, exc)
+        reason = f"Transcription failed for {video_path.name}: {exc}"
+        logger.warning(reason)
+        if meta_out is not None:
+            meta_out.update({"gate": "failed", "failed": True, "skipped": False, "error": reason})
         return [], used_model
 
 
@@ -682,9 +748,10 @@ def process_clip(
         meta_out=transcribe_meta,
     )
     if transcribe_meta.get("skipped"):
+        gate_label = str(transcribe_meta.get("gate") or "skipped")
         return {
-            "status": "low_confidence",
-            "gate": "low_confidence",
+            "status": gate_label,
+            "gate": gate_label,
             "skipped": True,
             "input": str(src),
             "output": None,
