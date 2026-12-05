@@ -229,7 +229,26 @@ def transcribe_audio(
         return {"ok": False, "text": "", "model": None, "language": None, "error": last_err or "model unavailable"}
 
     source_arg: Any = io.BytesIO(audio_source) if isinstance(audio_source, (bytes, bytearray)) else str(audio_source)
-    segments, info = model.transcribe(source_arg, beam_size=1, vad_filter=True, language=language)
+    segments, info = model.transcribe(
+        source_arg,
+        beam_size=1,
+        vad_filter=True,
+        vad_parameters={"min_silence_duration_ms": 500},
+        language=language,
+        condition_on_previous_text=False,
+        temperature=[0.0, 0.2, 0.4, 0.6, 0.8, 1.0],
+        no_speech_threshold=0.6,
+        log_prob_threshold=-1.0,
+        compression_ratio_threshold=2.4,
+    )
+    raw_prob = getattr(info, "language_probability", None)
+    prob_display = f"{raw_prob:.2f}" if isinstance(raw_prob, (int, float)) else raw_prob
+    logger.info(
+        "STT transcribe model=%s info.language=%s info.language_probability=%s",
+        used_model,
+        getattr(info, "language", None),
+        prob_display,
+    )
     text = " ".join((seg.text or "").strip() for seg in segments).strip()
     return {
         "ok": True,
