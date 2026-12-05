@@ -14,6 +14,7 @@ import tempfile
 import unittest
 from unittest import mock
 
+from jarvis import project_status
 from jarvis import queue as task_queue
 from jarvis import report as task_report
 from jarvis import runner as task_runner
@@ -455,6 +456,44 @@ class JarvisAutonomyTests(unittest.TestCase):
         self.assertTrue(res_ok["ok"])
         self.assertEqual(res_ok["status"], "completed")
         self.assertEqual((self.tmp / "data" / "drafts" / "recovered.md").read_text(encoding="utf-8"), "written ok")
+
+    def test_jarvis_status_output_and_cli_script(self) -> None:
+        today_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        task_queue.add("Queued today", cfg=self.cfg)
+        c_done = task_queue.add("Done today", cfg=self.cfg)
+        task_queue.complete(task_queue.next(cfg=self.cfg)["id"], {"ok": True}, cfg=self.cfg)
+        c_fail = task_queue.add("Fail today", cfg=self.cfg)
+        task_queue.fail(task_queue.next(cfg=self.cfg)["id"], {"reason": "oops"}, cfg=self.cfg)
+
+        st = project_status.collect_project_status(
+            self.cfg,
+            test_count_override=25,
+            meminfo_override={"total_mb": 14458, "free_mb": 400, "available_mb": 3500},
+            today_str=today_str,
+        )
+        self.assertGreater(st["weighted_completion_pct"], 0)
+        self.assertEqual(st["test_count"], 25)
+        self.assertEqual(st["tasks_today"]["queued"], 1)
+        self.assertEqual(st["tasks_today"]["completed"], 1)
+        self.assertEqual(st["tasks_today"]["failed"], 1)
+        self.assertFalse(st["jarvisd"]["running"])
+
+        text = project_status.format_project_status(st)
+        self.assertIn("Phases:", text)
+        self.assertIn("[done]", text)
+        self.assertIn("[partial]", text)
+        self.assertIn("[not started]", text)
+        self.assertIn("Tests: 25", text)
+        self.assertIn("jarvisd: stopped", text)
+        self.assertIn("Disk free:", text)
+        self.assertIn("RAM free:", text)
+        self.assertIn("queued=1, completed=1, failed=1", text)
+
+        status_sh = Path(__file__).resolve().parents[1] / "jarvis-status"
+        self.assertTrue(status_sh.is_file())
+        syn = subprocess.run(["bash", "-n", str(status_sh)], capture_output=True, text=True, check=False)
+        self.assertEqual(syn.returncode, 0, syn.stderr)
+        _ = c_done, c_fail
 
 
 if __name__ == "__main__":
