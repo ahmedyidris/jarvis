@@ -63,3 +63,23 @@
 16. **Voice fallback & loop tests without host-weight coupling**:
    - **Decision**: Isolate `test_phase_c`'s Piper flag test block from the host 325 MB Kokoro file via temp `kokoro_model` path while keeping all 12 existing assertions intact, and add `test_voice_fallback_order_kokoro_piper_then_text` plus `test_voice_loop_reads_lines_answers_speaks_and_stops`.
    - **Reason**: Keeps unit tests fast, deterministic, and offline while proving Kokoro -> Piper `amy` -> plain-text fallback and `--loop` stop behavior.
+
+17. **Git checkpoint & `port-jarvisx-1206` branch**:
+   - **Decision**: Confirmed `.gitignore` excludes `.env`/`*.env`, `approvals/`, `logs/`, `models/`, `**/models/`, ONNX/checkpoint binaries, audio files (`*.wav`, `*.mp3`, `*.ogg`, etc.), and caches; created checkpoint commit `b6058b0` on branch `port-jarvisx-1206` before porting files from `~/jarvis-x`.
+   - **Reason**: Guarantees clean rollback boundaries and keeps runtime audio (`huashu-design/assets/*.mp3`), templates, logs, and secrets out of git history.
+
+18. **Skills port & stdlib YAML frontmatter loader (`jarvis/skills.py`)**:
+   - **Decision**: Copied all 17 skill directories present in `~/jarvis-x/.agents/skills/` (every directory verified to contain a `SKILL.md`) read-only into `~/jarvis/skills/`, and built `jarvis/skills.py` using Python standard library only (`list_skills`, `get_skill`, `load_skill`, `parse_frontmatter`, plus `--list` / `--load` CLI).
+   - **Reason**: Avoids adding external YAML dependencies (`PyYAML`) while loading only lightweight names/descriptions upfront and reading full `SKILL.md` instructions on demand.
+
+19. **Voice manifest & Python router preserving defaults (`jarvis/voice_router.py`)**:
+   - **Decision**: Copied `~/jarvis-x/code/voice-manifest.json` into `~/jarvis/config/voice-manifest.json` and ported both manifest lookup (`language`, `accent`, `gender`, honoring `primary: true`) and `voice-router.js` `ROUTES`/`UNSUPPORTED` tables into `jarvis/voice_router.py`, falling back cleanly to Jarvis's current default (`kokoro` `af_heart` for default/English, `piper` `ar_JO-kareem-medium` for Arabic) when unmatched, without changing default `synthesize_speech()` behavior.
+   - **Reason**: Keeps existing voice defaults untouched while enabling accent/gender-aware routing across English and Arabic voices.
+
+20. **Lazy Arabic-only `egtts` port without background daemon thread (`jarvis/engines/egtts.py`)**:
+   - **Decision**: Ported `~/jarvis-x/code/egtts_engine.py` into `jarvis/engines/egtts.py`, keeping heavy `torch`/`torchaudio`/`TTS` imports strictly lazy inside `_load()` and returning cleanly (`None` from `synthesize()`, `{ok: False}` from `synthesize_wav()`) when models or dependencies are missing. Replaced the continuous `egtts-idle-unload` background daemon thread with lazy timestamp expiry checks (`_maybe_expire_idle`), and wired TTS fallback order strictly as Kokoro -> `egtts` (Arabic only) -> Piper -> plain text.
+   - **Reason**: Respects the Chromebook no-new-daemon constraint and ~14 GB RAM limit while ensuring missing optional XTTS-v2 weights never break Arabic or English synthesis.
+
+21. **Hands-free `--voice` microphone loop using pure-stdlib PCM silence & keypress detection (`jarvis/voice.py`, `talk.sh`)**:
+   - **Decision**: Added `record_voice_turn()` (using `arecord -t raw -f S16_LE -r 16000 -c 1`, `array('h')` RMS energy calculation to stop after trailing silence or non-blocking `select` keypress, then writing WAV via stdlib `wave`) and extended `run_voice_loop(..., voice=True)` + `./talk.sh --voice` while keeping `--loop` unchanged and injecting mockable `record_fn`/`transcribe_fn`/`popen_fn`/`keypress_fn` parameters.
+   - **Reason**: Works across Python 3.11 and 3.13 without deprecated `audioop` or external recording packages, tolerates headless non-TTY containers, and stops cleanly when speaking or typing `stop`.

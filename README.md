@@ -14,21 +14,26 @@ cd ~/jarvis && ./start.sh
 ```
 
 ### 2. Talk to Jarvis (voice first, text fallback)
-- **Conversation loop (type, hear reply via Kokoro TTS, type `stop` to quit):**
+- **Hands-free microphone conversation loop (speak, pause/Enter, hear reply, say `stop` to quit):**
+  ```bash
+  cd ~/jarvis && ./talk.sh --voice
+  ```
+  *(Records from ChromeOS mic via `arecord` until silence or `[Enter]`, transcribes locally with `faster-whisper`, answers through Groq + Second Brain memory, and speaks aloud via **Kokoro -> egtts (Arabic) -> Piper -> plain text**. Say `stop` anytime to quit.)*
+- **Text conversation loop (type, hear reply via Kokoro TTS, type `stop` to quit):**
   ```bash
   cd ~/jarvis && ./talk.sh --loop
   ```
-  *(Reads each line you type, answers through Groq + Second Brain memory, speaks aloud using Kokoro ONNX, falling back cleanly to Piper `amy` then plain text if audio isn't available. Type `stop` anytime to exit.)*
-- **Push-to-talk (speak & listen):**
+  *(Reads each line you type, answers through Groq + Second Brain memory, speaks aloud, and repeats until you type `stop`.)*
+- **Push-to-talk (single spoken turn):**
   ```bash
   cd ~/jarvis && ./talk.sh
   ```
-  *(Press Enter to start/stop speaking. Uses ChromeOS mic via `arecord`, transcribes locally with `faster-whisper`, and speaks aloud with Kokoro ONNX -> Piper `amy` fallback.)*
+  *(Press Enter to start/stop speaking a single question.)*
 - **Quick single question via text:**
   ```bash
   cd ~/jarvis && ./talk.sh --text "What are my top 3 ways to earn today?"
   ```
-- **Check voice, Kokoro/Piper models & mic hardware:**
+- **Check voice, Kokoro/egtts/Piper models & mic hardware:**
   ```bash
   cd ~/jarvis && ./talk.sh --probe
   ```
@@ -76,7 +81,9 @@ Jarvis runs safely offline out of the box using local rules and Second Brain sea
 
 ## How Jarvis Works & Where Everything Lives
 
-- **Core Settings**: [config.json](file:///home/ahmedyidris/jarvis/config.json) (models, voice, memory, safety RAM limits, schedule, clip size, paper watchlist)
+- **Core Settings**: [config.json](file:///home/ahmedyidris/jarvis/config.json) (models, voice, memory, safety RAM limits, schedule, clip size, paper watchlist) and [config/voice-manifest.json](file:///home/ahmedyidris/jarvis/config/voice-manifest.json)
+- **Skills Catalog & On-Demand Loader**: [jarvis/skills.py](file:///home/ahmedyidris/jarvis/jarvis/skills.py) + `~/jarvis/skills/` (`python3 -m jarvis.skills --list` lists all skills by name & description; `python3 -m jarvis.skills --load <skill-name>` prints a skill's `SKILL.md`)
+- **Voice Routing & Arabic Optional Engine**: [jarvis/voice_router.py](file:///home/ahmedyidris/jarvis/jarvis/voice_router.py) (routes by language, accent, and gender with safe default fallback) and [jarvis/engines/egtts.py](file:///home/ahmedyidris/jarvis/jarvis/engines/egtts.py) (optional lazy-loaded Arabic TTS)
 - **Task Core & Safe Executor**: [jarvis/core.py](file:///home/ahmedyidris/jarvis/jarvis/core.py) (`python3 -m jarvis.core --goal "..."`, `--list-tools`, `--list-tasks`)
 - **Second Brain Memory**: `~/jarvis/data/memory/` ([index.md](file:///home/ahmedyidris/jarvis/data/memory/index.md), `wiki/`, `raw/`, `log.md`, `memory.sqlite` FTS5 search)
 - **Daily Income Autonomy**: [jarvis/autonomy.py](file:///home/ahmedyidris/jarvis/jarvis/autonomy.py) (`python3 -m jarvis.autonomy --run` proposes today's Top 3 income actions and saves local drafts in `~/jarvis/data/drafts/`)
@@ -104,8 +111,8 @@ Jarvis **never** posts publicly, sends messages/emails, spends money, or logs in
 ## Microphone & Voice Notes on Chromebook (Crostini)
 
 1. In ChromeOS **Settings -> Developers -> Linux development environment**, make sure **"Allow Linux to access your microphone"** is turned **ON**.
-2. Always use `./talk.sh` (or `/home/ahmedyidris/venv-ai/bin/python3`) so Jarvis finds `kokoro-onnx`, `soundfile`, `faster-whisper`, and the `piper` neural TTS binary (avoiding Debian's unrelated `/usr/bin/piper`), with Kokoro ONNX (`~/jarvis-x/models/kokoro/kokoro-v1.0.onnx`) as preferred voice and Piper `en_US-amy-medium` (`~/.local/share/piper-tts/voices/`) as fallback.
-3. If neither Kokoro nor Piper is available (or in a headless terminal without speakers), `./talk.sh --loop` automatically falls back to plain text answers and never crashes. Type `stop` anytime to quit `--loop`.
+2. Always use `./talk.sh` (or `/home/ahmedyidris/venv-ai/bin/python3`) so Jarvis finds `kokoro-onnx`, `soundfile`, `faster-whisper`, and the `piper` neural TTS binary (avoiding Debian's unrelated `/usr/bin/piper`), with fallback chain **Kokoro -> `egtts` (Arabic only, if models are installed) -> Piper -> plain text**.
+3. If optional `egtts` Arabic models, Kokoro, or Piper are unavailable (or in a headless terminal without speakers), `./talk.sh --loop` and `./talk.sh --voice` never crash and fall back cleanly to plain text answers. Type or say `stop` anytime to quit.
 
 ---
 

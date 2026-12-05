@@ -12,17 +12,21 @@ Reuses the verified Chromebook fixes from ~/jarvis-x/code/{kokoro.js,tts_engine.
 from __future__ import annotations
 
 import argparse
+from array import array
 from datetime import datetime, timezone
 import inspect
 import io
 import json
+import math
 import os
 from pathlib import Path
 import re
+import select
 import shutil
 import signal
 import subprocess
 import sys
+import wave
 from typing import Any, Callable
 
 from jarvis.brain import GroqBrain
@@ -136,6 +140,9 @@ def probe_voice_capabilities(cfg: dict[str, Any] | None = None) -> dict[str, Any
     kokoro_paths = resolve_kokoro_paths(config)
     piper_bin = resolve_piper_binary()
     piper_voice = resolve_piper_voice("hello", config)
+    from jarvis.engines import egtts as egtts_engine
+
+    egtts_ok, egtts_reason = egtts_engine.is_available(config)
     recorder = next((b for b in ("arecord", "pw-record", "parec") if shutil.which(b)), None)
     player = next((b for b in ("aplay", "pw-play", "paplay", "ffplay") if shutil.which(b)), None)
     try:
@@ -159,6 +166,8 @@ def probe_voice_capabilities(cfg: dict[str, Any] | None = None) -> dict[str, Any
         "preferred_tts": voice_cfg.get("tts_engine", "kokoro"),
         "kokoro_packages_installed": kokoro_pkg,
         "kokoro_model_ready": str(kokoro_paths[0]) if kokoro_paths else None,
+        "egtts_ready": egtts_ok,
+        "egtts_status": egtts_reason,
         "piper_binary": piper_bin,
         "piper_voice_ready": str(piper_voice[0]) if piper_voice else None,
         "recorder_binary": recorder,
@@ -321,7 +330,7 @@ def synthesize_speech(
     language: str | None = None,
     subprocess_run: Callable[..., Any] = subprocess.run,
 ) -> dict[str, Any]:
-    """Synthesize speech: prefer Kokoro ONNX, fall back to Piper amy, then plain text."""
+    """Synthesize speech: Kokoro ONNX, then egtts for Arabic, then Piper, then plain text."""
     config = cfg or load_config()
     assert_not_stopped(config, "voice synthesis")
     out_wav_path.parent.mkdir(parents=True, exist_ok=True)
@@ -343,6 +352,15 @@ def synthesize_speech(
             return kokoro_res
         kokoro_reason = str(kokoro_res.get("reason", "Kokoro failed"))
 
+    egtts_reason = ""
+    if is_ar and voice_cfg.get("egtts_enabled", True):
+        from jarvis.engines import egtts as egtts_engine
+
+        egtts_res = egtts_engine.synthesize_wav(clean_text, out_wav_path, config)
+        if egtts_res.get("ok"):
+            return egtts_res
+        egtts_reason = str(egtts_res.get("reason", "EGTTS unavailable"))
+
     piper_res = synthesize_with_piper(
         clean_text,
         out_wav_path,
@@ -356,15 +374,16 @@ def synthesize_speech(
 
     logger = setup_logger("jarvis.voice", get_path(config, "logs_dir") / "voice.log")
     logger.warning(
-        "TTS unavailable (kokoro=%s, piper=%s); falling back to plain text.",
+        "TTS unavailable (kokoro=%s, egtts=%s, piper=%s); falling back to plain text.",
         kokoro_reason or "skipped",
+        egtts_reason or "skipped",
         piper_res.get("reason", "unavailable"),
     )
     return {
         "ok": False,
         "engine": "text_only",
         "wav_path": None,
-        "reason": "Kokoro and Piper unavailable; falling back to plain text.",
+        "reason": "Kokoro, egtts, and Piper unavailable; falling back to plain text.",
     }
 
 
@@ -441,6 +460,122 @@ def record_push_to_talk(
         return {"ok": True, "wav_path": str(out_wav_path)}
     stderr = proc.stderr.read().decode("utf-8", errors="replace").strip() if proc.stderr else ""
     return {"ok": False, "error": stderr or "Recorded clip was empty or mic is muted in ChromeOS."}
+
+
+def _chunk_rms(pcm_bytes: bytes) -> float:
+    """Compute 16-bit signed PCM RMS amplitude without external audio libs."""
+    usable = len(pcm_bytes) - (len(pcm_bytes) % 2)
+    if usable <= 0:
+        return 0.0
+    samples = array("h")
+    samples.frombytes(pcm_bytes[:usable])
+    if not samples:
+        return 0.0
+    return math.sqrt(sum(s * s for s in samples) / len(samples))
+
+
+def _stdin_keypress_ready() -> bool:
+    """Return True if an interactive TTY user pressed Enter without failing non-TTY/pytest stdin."""
+    try:
+        if not sys.stdin or not sys.stdin.isatty():
+            return False
+        ready, _, _ = select.select([sys.stdin], [], [], 0.0)
+        if ready:
+            sys.stdin.readline()
+            return True
+    except (OSError, ValueError, io.UnsupportedOperation):
+        return False
+    return False
+
+
+def record_voice_turn(
+    out_wav_path: Path,
+    cfg: dict[str, Any] | None = None,
+    *,
+    silence_threshold: float = 350.0,
+    silence_seconds: float = 1.5,
+    max_seconds: float = 15.0,
+    popen_fn: Callable[..., Any] = subprocess.Popen,
+    keypress_fn: Callable[[], bool] | None = None,
+    output_fn: Callable[[str], Any] | None = None,
+) -> dict[str, Any]:
+    """Record 16kHz mono PCM via arecord until trailing silence or a keypress, then write WAV."""
+    config = cfg or load_config()
+    assert_not_stopped(config, "microphone voice turn")
+    voice_cfg = config.get("voice", {})
+    sample_rate = int(voice_cfg.get("sample_rate", 16000))
+    out_wav_path.parent.mkdir(parents=True, exist_ok=True)
+    write_line = output_fn or print
+    check_key = keypress_fn or _stdin_keypress_ready
+
+    arecord = shutil.which("arecord")
+    if not arecord:
+        return {"ok": False, "error": "arecord not found; install alsa-utils or use --loop mode."}
+
+    chunk_seconds = 0.1
+    chunk_bytes = int(sample_rate * 2 * chunk_seconds)
+    max_chunks = max(1, int(max_seconds / chunk_seconds))
+    silence_chunks_needed = max(1, int(round(silence_seconds / chunk_seconds)))
+
+    cmd = [arecord, "-q", "-t", "raw", "-f", "S16_LE", "-r", str(sample_rate), "-c", "1"]
+    write_line("Listening... (speak, then pause or press [Enter] to send)")
+    try:
+        proc = popen_fn(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    except OSError as exc:
+        return {"ok": False, "error": f"Unable to open microphone: {exc}"}
+
+    pcm_frames: list[bytes] = []
+    heard_speech = False
+    silent_run = 0
+    stopped_by = "eof"
+    try:
+        for idx in range(max_chunks):
+            if check_key():
+                stopped_by = "keypress"
+                break
+            chunk = proc.stdout.read(chunk_bytes) if proc.stdout else b""
+            if not chunk:
+                stopped_by = "eof"
+                break
+            pcm_frames.append(chunk)
+            if _chunk_rms(chunk) >= silence_threshold:
+                heard_speech = True
+                silent_run = 0
+            elif heard_speech:
+                silent_run += 1
+                if silent_run >= silence_chunks_needed:
+                    stopped_by = "silence"
+                    break
+            if idx == max_chunks - 1:
+                stopped_by = "max_duration"
+    finally:
+        try:
+            proc.terminate()
+            proc.wait(timeout=3)
+        except Exception:
+            try:
+                proc.kill()
+                proc.wait(timeout=2)
+            except Exception:
+                pass
+
+    raw_audio = b"".join(pcm_frames)
+    if not raw_audio or len(raw_audio) < chunk_bytes:
+        stderr = ""
+        if getattr(proc, "stderr", None):
+            try:
+                stderr = proc.stderr.read().decode("utf-8", errors="replace").strip()
+            except Exception:
+                stderr = ""
+        return {"ok": False, "error": stderr or "Recorded clip was empty or mic is muted."}
+
+    with wave.open(str(out_wav_path), "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sample_rate)
+        wf.writeframes(raw_audio)
+
+    return {"ok": True, "wav_path": str(out_wav_path), "stopped_by": stopped_by}
 
 
 def _offline_voice_answer(query: str, memory_context: str, core_summary: str = "") -> str:
@@ -546,25 +681,71 @@ def answer_query(
     }
 
 
+def _is_stop_command(text: str, stop_words: tuple[str, ...]) -> bool:
+    normalized = re.sub(r"[^\w\s]", "", (text or "").lower()).strip()
+    return normalized in stop_words
+
+
 def run_voice_loop(
     cfg: dict[str, Any] | None = None,
     *,
+    voice: bool = False,
     speak: bool = True,
     play: bool = True,
     language: str | None = None,
     brain: GroqBrain | None = None,
     input_fn: Callable[[str], str] | None = None,
     output_fn: Callable[[str], Any] | None = None,
+    record_fn: Callable[[Path, dict[str, Any]], dict[str, Any]] | None = None,
+    transcribe_fn: Callable[..., dict[str, Any]] | None = None,
     subprocess_run: Callable[..., Any] = subprocess.run,
     stop_words: tuple[str, ...] = ("stop", "exit", "quit", "bye"),
 ) -> list[dict[str, Any]]:
-    """Read lines in a loop, answer via GroqBrain, and speak replies until 'stop'."""
+    """Run text (--loop) or microphone (--voice) conversation loop until 'stop'."""
     config = cfg or load_config()
     ensure_runtime_dirs(config)
     read_line = input_fn or input
     write_line = output_fn or print
     client = brain or GroqBrain(config)
     turns: list[dict[str, Any]] = []
+
+    if voice:
+        rec_callable = record_fn or record_voice_turn
+        stt_callable = transcribe_fn or transcribe_audio
+        wav_in = get_path(config, "data_dir") / "audio" / "voice_turn_input.wav"
+        write_line("Jarvis microphone loop ready. Say 'stop' (or Ctrl+C) to quit.")
+        while True:
+            assert_not_stopped(config, "voice microphone turn")
+            try:
+                rec = rec_callable(wav_in, config)
+            except KeyboardInterrupt:
+                break
+            if not rec.get("ok"):
+                write_line(f"Microphone stopped ({rec.get('error', 'unavailable')}).")
+                break
+            stt = stt_callable(Path(rec.get("wav_path", wav_in)), config, language=language)
+            if not stt.get("ok"):
+                write_line(f"Transcription stopped ({stt.get('error', 'stt failed')}).")
+                break
+            prompt = str(stt.get("text") or "").strip()
+            if not prompt:
+                continue
+            write_line(f"YOU: {prompt}")
+            if _is_stop_command(prompt, stop_words):
+                break
+            res = answer_query(
+                prompt,
+                config,
+                speak=speak,
+                play=play,
+                language=language or stt.get("language"),
+                brain=client,
+                subprocess_run=subprocess_run,
+            )
+            turns.append(res)
+            write_line(f"JARVIS ({res['source']}): {res['reply']}")
+        return turns
+
     write_line("Jarvis voice loop ready. Type 'stop' to quit.")
     while True:
         assert_not_stopped(config, "voice loop turn")
@@ -596,6 +777,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--probe", action="store_true", help="Inspect STT, Kokoro/Piper TTS, mic, and playback support")
     parser.add_argument("--text", type=str, help="Ask Jarvis once via text (optionally speaks reply aloud)")
     parser.add_argument("--loop", action="store_true", help="Read lines in a loop, answer via Groq, speak reply until 'stop'")
+    parser.add_argument("--voice", action="store_true", help="Continuous microphone loop (arecord -> STT -> brain -> TTS until 'stop')")
     parser.add_argument("--chat", action="store_true", help="Alias for interactive --loop mode")
     parser.add_argument("--audio", type=Path, help="Transcribe a WAV file and answer via voice/text")
     parser.add_argument("--ptt", action="store_true", help="Push-to-talk microphone mode (falls back cleanly to text)")
@@ -648,8 +830,8 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"Microphone unavailable ({rec.get('error')}). Falling back to text mode.")
             args.chat = True
 
-        if args.loop or args.chat or (not args.text and not args.audio):
-            run_voice_loop(cfg, speak=speak, play=play, language=args.lang)
+        if args.voice or args.loop or args.chat or (not args.text and not args.audio):
+            run_voice_loop(cfg, voice=args.voice, speak=speak, play=play, language=args.lang)
             return 0
 
     except (KillSwitchActiveError, LowMemoryError) as exc:

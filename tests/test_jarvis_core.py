@@ -209,6 +209,7 @@ class JarvisCorePhaseTests(unittest.TestCase):
         (voices_dir / "ar_JO-kareem-medium.onnx.json").write_text("{}", encoding="utf-8")
         self.cfg["voice"]["piper_voices_dir"] = str(voices_dir)
         self.cfg["voice"]["kokoro_model"] = str(self.tmp / "missing_kokoro.onnx")
+        self.cfg["voice"]["egtts_model_dir"] = str(self.tmp / "missing_egtts")
 
         fake_piper = self.tmp / "fake_piper"
         fake_piper.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
