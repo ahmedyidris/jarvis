@@ -362,6 +362,312 @@ def _queue_refusal(
     return pending_path
 
 
+_LISTING_VERB_RE = re.compile(
+    r"\b(?:what(?:'s|s|\s+is|\s+are)\s+in(?:side)?|list|show|count|display)\b",
+    re.IGNORECASE,
+)
+_LISTING_PREP_RE = re.compile(
+    r"\b(?:in|inside|within|under|from|of)\b",
+    re.IGNORECASE,
+)
+_WRITE_OR_READ_FILE_INTENT_RE = re.compile(
+    r"\b(?:read|summarize|summarise|parse|open|cat|record|write|save|create|append|edit)\b",
+    re.IGNORECASE,
+)
+_WALK_SKIP_DIRS = frozenset({".git", "__pycache__", ".pytest_cache", ".aider.tags.cache.v4"})
+_CONTAINER_FILLER = frozenset({"the", "a", "an", "folder", "folders", "directory", "directories", "dir", "dirs"})
+_NO_PREP_FILLER = _CONTAINER_FILLER | frozenset({"all", "every", "me", "please", "now", "currently", "what", "is", "are"})
+
+
+def collect_workspace_dirs(jarvis_home: Path, *, max_depth: int = 3) -> list[Path]:
+    """Walk jarvis_home up to max_depth subdirectories and collect all real directories."""
+    root = jarvis_home.resolve()
+    if not root.is_dir():
+        return []
+    found: list[Path] = []
+
+    def _walk(current: Path, depth: int) -> None:
+        if depth >= max_depth:
+            return
+        try:
+            children = sorted(current.iterdir(), key=lambda p: p.name.lower())
+        except OSError:
+            return
+        for child in children:
+            if child.name in _WALK_SKIP_DIRS or child.name.startswith("."):
+                continue
+            if not child.is_dir():
+                continue
+            try:
+                resolved = child.resolve()
+            except OSError:
+                continue
+            if not _is_relative_to(resolved, root):
+                continue
+            found.append(resolved)
+            _walk(resolved, depth + 1)
+
+    _walk(root, 0)
+    return found
+
+
+def extract_listing_folder_query(goal: str) -> str | None:
+    """Return folder query string if goal expresses a folder listing intent, else None."""
+    text = (goal or "").strip()
+    if not text:
+        return None
+    if _detect_forbidden_intent(text) is not None:
+        return None
+    if _WRITE_OR_READ_FILE_INTENT_RE.search(text):
+        return None
+    if _EXPLICIT_FILE_EXT_RE.search(text):
+        return None
+
+    verb_match = _LISTING_VERB_RE.search(text)
+    if not verb_match:
+        return None
+
+    tail = text[verb_match.end() :].strip()
+    if not tail:
+        return None
+
+    prep_match = _LISTING_PREP_RE.search(tail)
+    if prep_match:
+        candidate_slice = tail[prep_match.end() :].strip()
+        skip_words = _CONTAINER_FILLER
+    else:
+        candidate_slice = tail
+        skip_words = _NO_PREP_FILLER
+
+    raw_tokens = [tok.strip(".,?!:;\"'`()[]{}") for tok in candidate_slice.split()]
+    tokens = [tok for tok in raw_tokens if tok and tok.lower() not in skip_words]
+    if not tokens:
+        return None
+
+    folder_ref = tokens[0]
+    if folder_ref.lower() in {"everything", "anything", "something"}:
+        return None
+    if folder_ref.startswith("~/jarvis/"):
+        folder_ref = folder_ref[len("~/jarvis/") :]
+    return folder_ref.rstrip("/") or folder_ref
+
+
+def resolve_listing_folder(
+    goal: str,
+    cfg: dict[str, Any] | None = None,
+    *,
+    max_depth: int = 3,
+) -> dict[str, Any] | None:
+    """Match a listing goal's folder word against real directories up to depth 3 inside jarvis_home.
+
+    Returns None when the goal is not a listing intent. Otherwise returns a structured dict:
+      - ok: True iff exactly one directory matches
+      - query: extracted folder token
+      - matched_path: resolved Path (when ok=True)
+      - matched_rel: relative posix path (when ok=True)
+      - candidates: list of matching/available relative directory strings
+      - error: clear failure message naming real candidates (when ok=False)
+    """
+    query = extract_listing_folder_query(goal)
+    if query is None:
+        return None
+
+    config = cfg or load_config()
+    jarvis_home = get_path(config, "jarvis_home").resolve()
+    if ".." in query or query.startswith(("/", "~")):
+        return {
+            "ok": False,
+            "query": query,
+            "matched_path": None,
+            "matched_rel": None,
+            "candidates": [],
+            "error": f"Folder '{query}' is outside ~/jarvis and cannot be listed.",
+            "outside_or_protected": True,
+        }
+
+    all_dirs = collect_workspace_dirs(jarvis_home, max_depth=max_depth)
+    all_rels = sorted(
+        (d.relative_to(jarvis_home).as_posix() for d in all_dirs),
+        key=lambda rel: (len(Path(rel).parts), rel.lower()),
+    )
+
+    q_norm = query.strip().strip("/").lower()
+    if "/" in q_norm:
+        matches = [
+            d
+            for d in all_dirs
+            if (rel := d.relative_to(jarvis_home).as_posix().lower()) == q_norm or rel.endswith("/" + q_norm)
+        ]
+    else:
+        matches = [d for d in all_dirs if d.name.lower() == q_norm]
+
+    match_rels = sorted(d.relative_to(jarvis_home).as_posix() for d in matches)
+    if len(matches) == 1:
+        chosen = matches[0]
+        rel = chosen.relative_to(jarvis_home).as_posix()
+        return {
+            "ok": True,
+            "query": query,
+            "matched_path": chosen,
+            "matched_rel": rel,
+            "candidates": [rel],
+            "error": None,
+        }
+
+    if len(matches) > 1:
+        return {
+            "ok": False,
+            "query": query,
+            "matched_path": None,
+            "matched_rel": None,
+            "candidates": match_rels,
+            "error": f"Ambiguous folder '{query}' matched multiple directories: {', '.join(match_rels)}",
+        }
+
+    return {
+        "ok": False,
+        "query": query,
+        "matched_path": None,
+        "matched_rel": None,
+        "candidates": all_rels,
+        "error": (
+            f"Folder '{query}' did not match any directory under {jarvis_home}; "
+            f"real directories: {', '.join(all_rels) if all_rels else '(none)'}"
+        ),
+    }
+
+
+def run_deterministic_listing(
+    task: dict[str, Any],
+    cfg: dict[str, Any],
+    *,
+    subprocess_run: Callable[..., Any] = subprocess.run,
+    max_depth: int = 3,
+) -> dict[str, Any] | None:
+    """Deterministic folder-listing handler executed before plan_task_steps(); never calls a model.
+
+    Returns None when the task goal is not a listing intent.
+    """
+    task_text = _task_text(task)
+    resolution = resolve_listing_folder(task_text, cfg, max_depth=max_depth)
+    if resolution is None:
+        return None
+
+    task_id = task["id"]
+    if not resolution["ok"]:
+        reason = str(resolution["error"] or f"Could not resolve listing folder for '{task_text}'")
+        if resolution.get("outside_or_protected"):
+            pending = _queue_refusal(
+                cfg,
+                task=task,
+                step_num=1,
+                action_type="use_login",
+                wanted=f"shell ls outside ~/jarvis: {resolution['query']}",
+                reason=reason,
+                step={"action": "shell", "command": f"ls -la {resolution['query']}"},
+            )
+            task_queue.fail(
+                task_id,
+                {"source": "deterministic:listing", "error": reason, "pending_approval": str(pending)},
+                status="waiting_approval",
+                cfg=cfg,
+            )
+            return {
+                "ok": False,
+                "status": "waiting_approval",
+                "task_id": task_id,
+                "source": "deterministic:listing",
+                "error": reason,
+                "pending_approval": str(pending),
+            }
+
+        fail_summary = {
+            "source": "deterministic:listing",
+            "reason": reason,
+            "error": reason,
+            "candidates": resolution.get("candidates", []),
+            "steps_executed": 0,
+            "results": [],
+        }
+        task_queue.fail(task_id, fail_summary, cfg=cfg)
+        log_runner_step(
+            cfg,
+            task_id=task_id,
+            step_num=0,
+            status="failed",
+            action="deterministic_listing",
+            detail=fail_summary,
+        )
+        return {"ok": False, "status": "failed", "task_id": task_id, **fail_summary}
+
+    rel_folder = str(resolution["matched_rel"])
+    target_dir: Path = resolution["matched_path"]
+    quoted_rel = shlex.quote(rel_folder)
+    steps = [
+        {
+            "action": "shell",
+            "command": f"ls -la {quoted_rel}",
+            "why": f"Deterministic listing of {rel_folder}",
+        }
+    ]
+    # Hard invariant inside the handler: never construct read_file or write_file steps.
+    for s in steps:
+        act = str(s.get("action") or "").strip().lower()
+        if act in ("read_file", "write_file") or act != "shell":
+            raise AssertionError(f"Deterministic listing handler must only create shell steps, got {act!r}")
+
+    log_runner_step(
+        cfg,
+        task_id=task_id,
+        step_num=0,
+        status="planned",
+        action="deterministic:listing",
+        detail={"resolved_folder": rel_folder, "resolved_path": str(target_dir), "planned_steps": len(steps)},
+    )
+    step_res = execute_runner_step(steps[0], task, 1, cfg, subprocess_run=subprocess_run)
+    results = [step_res]
+    if not step_res.get("ok"):
+        reason = str(step_res.get("error") or step_res.get("stderr") or f"Failed to list {rel_folder}")
+        fail_summary = {
+            "source": "deterministic:listing",
+            "resolved_folder": rel_folder,
+            "reason": reason,
+            "error": reason,
+            "steps_executed": 1,
+            "results": results,
+        }
+        task_queue.fail(task_id, fail_summary, cfg=cfg)
+        log_runner_step(
+            cfg,
+            task_id=task_id,
+            step_num=1,
+            status="failed",
+            action="task_failed",
+            detail=fail_summary,
+        )
+        return {"ok": False, "status": "failed", "task_id": task_id, **fail_summary}
+
+    listing_output = str(step_res.get("stdout") or "")
+    out_summary = {
+        "source": "deterministic:listing",
+        "resolved_folder": rel_folder,
+        "resolved_path": str(target_dir),
+        "output": listing_output,
+        "steps_executed": 1,
+        "results": results,
+    }
+    task_queue.complete(task_id, out_summary, cfg=cfg)
+    log_runner_step(
+        cfg,
+        task_id=task_id,
+        step_num=1,
+        status="completed",
+        action="task_done",
+        detail=out_summary,
+    )
+    return {"ok": True, "status": "completed", "task_id": task_id, **out_summary}
+
+
 def _fallback_plan(goal: str, cfg: dict[str, Any] | None = None) -> list[dict[str, Any]]:
     forbidden = _detect_forbidden_intent(goal)
     if forbidden is not None:
@@ -764,6 +1070,9 @@ def run_task(
     while True:
         try:
             assert_not_stopped(config, f"runner task {task_id}")
+            deterministic_res = run_deterministic_listing(task, config, subprocess_run=subprocess_run)
+            if deterministic_res is not None:
+                return deterministic_res
             steps, source = plan_task_steps(task, config, brain=brain)
             log_runner_step(
                 config,

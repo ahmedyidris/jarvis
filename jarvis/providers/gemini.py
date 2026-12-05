@@ -248,11 +248,30 @@ def _extract_candidate_text(data: dict[str, Any]) -> str:
     candidates = data.get("candidates") or []
     if not candidates:
         raise ValueError("Gemini response contained no candidates")
-    parts = candidates[0].get("content", {}).get("parts") or []
-    chunks = [str(p.get("text") or "") for p in parts if isinstance(p, dict) and p.get("text")]
+    cand = candidates[0] if isinstance(candidates[0], dict) else {}
+    finish_reason = cand.get("finishReason") or "UNKNOWN"
+    parts = cand.get("content", {}).get("parts") or []
+    if not isinstance(parts, list):
+        parts = []
+
+    chunks: list[str] = []
+    for part in parts:
+        if not isinstance(part, dict):
+            continue
+        # Skip thought-only parts (only thought and/or thoughtSignature keys, or native thought=True).
+        if set(part.keys()) <= {"thought", "thoughtSignature"}:
+            continue
+        if part.get("thought") is True:
+            continue
+        part_text = part.get("text")
+        if isinstance(part_text, str) and part_text:
+            chunks.append(part_text)
+
     text = "".join(chunks).strip()
     if not text:
-        raise ValueError("Gemini response candidate contained no text")
+        raise ValueError(
+            f"Gemini response candidate contained no text (finishReason={finish_reason}, parts={len(parts)})"
+        )
     return text
 
 

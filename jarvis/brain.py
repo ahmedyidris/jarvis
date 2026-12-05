@@ -54,6 +54,18 @@ class BrainResult:
     attempts: int = 0
     parsed_json: dict[str, Any] | list[Any] | None = None
     provider: str | None = None
+    latency_ms: int | None = None
+
+
+def _approx_tokens(text: str) -> int:
+    """Rough stdlib token estimate (~4 chars/token) for telemetry logging."""
+    if not text:
+        return 0
+    return (len(text) + 3) // 4
+
+
+def _approx_prompt_tokens(messages: list[dict[str, str]]) -> int:
+    return sum(_approx_tokens(f"{m.get('role', '')}: {m.get('content', '')}") for m in messages)
 
 
 def ensure_env_template(env_path: Path) -> bool:
@@ -249,6 +261,27 @@ class GroqBrain:
             raise ValueError("Groq response message content was empty")
         return content.strip()
 
+    def _log_call_metrics(
+        self,
+        *,
+        provider: str,
+        model: str | None,
+        status: str,
+        latency_ms: int,
+        prompt_tokens: int,
+        completion_tokens: int,
+    ) -> None:
+        self.logger.info(
+            "Brain call provider=%s model=%s status=%s latency_ms=%d approx_tokens_in=%d approx_tokens_out=%d approx_tokens_total=%d",
+            provider,
+            model or "none",
+            status,
+            latency_ms,
+            prompt_tokens,
+            completion_tokens,
+            prompt_tokens + completion_tokens,
+        )
+
     def _chat_gemini(
         self,
         messages: list[dict[str, str]],
@@ -257,6 +290,8 @@ class GroqBrain:
         temperature: float,
         max_tokens: int,
     ) -> BrainResult:
+        prompt_tokens = _approx_prompt_tokens(messages)
+        started = time.perf_counter()
         try:
             content, model_used, attempts = self.gemini_provider.chat(
                 messages,
@@ -264,8 +299,17 @@ class GroqBrain:
                 temperature=temperature,
                 max_tokens=max_tokens,
             )
+            latency_ms = max(0, int(round((time.perf_counter() - started) * 1000)))
+            out_tokens = _approx_tokens(content)
             parsed = extract_json_payload(content) if json_mode else None
-            self.logger.info("Brain response succeeded using provider=gemini model=%s", model_used)
+            self._log_call_metrics(
+                provider="gemini",
+                model=model_used,
+                status="ok",
+                latency_ms=latency_ms,
+                prompt_tokens=prompt_tokens,
+                completion_tokens=out_tokens,
+            )
             return BrainResult(
                 ok=True,
                 offline=False,
@@ -274,15 +318,33 @@ class GroqBrain:
                 attempts=attempts,
                 parsed_json=parsed,
                 provider="gemini",
+                latency_ms=latency_ms,
             )
         except GeminiMissingKeyError as exc:
             msg = str(exc)
             self.logger.info("Gemini skipped (%s); falling back to next provider.", msg)
             return BrainResult(ok=False, offline=True, content="", model=None, error=msg, provider="gemini")
         except GeminiProviderError as exc:
+            latency_ms = max(0, int(round((time.perf_counter() - started) * 1000)))
             msg = str(exc)
+            self._log_call_metrics(
+                provider="gemini",
+                model=getattr(self.gemini_provider, "model", None),
+                status="error",
+                latency_ms=latency_ms,
+                prompt_tokens=prompt_tokens,
+                completion_tokens=0,
+            )
             self.logger.warning("Gemini failed (%s); falling back to next provider.", msg)
-            return BrainResult(ok=False, offline=True, content="", model=None, error=msg, provider="gemini")
+            return BrainResult(
+                ok=False,
+                offline=True,
+                content="",
+                model=None,
+                error=msg,
+                provider="gemini",
+                latency_ms=latency_ms,
+            )
 
     def _chat_groq(
         self,
@@ -298,13 +360,16 @@ class GroqBrain:
             self.logger.info(msg)
             return BrainResult(ok=False, offline=True, content="", model=None, error=msg, provider="groq")
 
+        prompt_tokens = _approx_prompt_tokens(messages)
         total_attempts = 0
         last_error = "Unknown error"
+        last_latency_ms = 0
 
         for model in self._models_to_try():
             use_json_mode = json_mode
             for attempt in range(self.max_retries):
                 total_attempts += 1
+                started = time.perf_counter()
                 try:
                     content = self._post_chat(
                         api_key=api_key,
@@ -314,8 +379,17 @@ class GroqBrain:
                         max_tokens=max_tokens,
                         json_mode=use_json_mode,
                     )
+                    latency_ms = max(0, int(round((time.perf_counter() - started) * 1000)))
+                    out_tokens = _approx_tokens(content)
                     parsed = extract_json_payload(content) if json_mode else None
-                    self.logger.info("Brain response succeeded using provider=groq model=%s", model)
+                    self._log_call_metrics(
+                        provider="groq",
+                        model=model,
+                        status="ok",
+                        latency_ms=latency_ms,
+                        prompt_tokens=prompt_tokens,
+                        completion_tokens=out_tokens,
+                    )
                     return BrainResult(
                         ok=True,
                         offline=False,
@@ -324,14 +398,24 @@ class GroqBrain:
                         attempts=total_attempts,
                         parsed_json=parsed,
                         provider="groq",
+                        latency_ms=latency_ms,
                     )
                 except urllib.error.HTTPError as exc:
+                    last_latency_ms = max(0, int(round((time.perf_counter() - started) * 1000)))
                     err_body = ""
                     try:
                         err_body = exc.read().decode("utf-8", errors="replace")[:300]
                     except OSError:
                         pass
                     last_error = f"HTTP {exc.code} from Groq ({model})"
+                    self._log_call_metrics(
+                        provider="groq",
+                        model=model,
+                        status=f"http_{exc.code}",
+                        latency_ms=last_latency_ms,
+                        prompt_tokens=prompt_tokens,
+                        completion_tokens=0,
+                    )
                     self.logger.warning("%s: %s", last_error, err_body)
 
                     if exc.code in (401, 403):
@@ -343,6 +427,7 @@ class GroqBrain:
                             error=f"Groq authentication failed (HTTP {exc.code}); offline fallback.",
                             attempts=total_attempts,
                             provider="groq",
+                            latency_ms=last_latency_ms,
                         )
                     if exc.code == 400 and use_json_mode:
                         # Some models reject json_object response_format; retry without it.
@@ -357,7 +442,16 @@ class GroqBrain:
                     if attempt + 1 < self.max_retries:
                         time.sleep(delay)
                 except (urllib.error.URLError, TimeoutError, socket.timeout, OSError, ValueError) as exc:
+                    last_latency_ms = max(0, int(round((time.perf_counter() - started) * 1000)))
                     last_error = f"{type(exc).__name__}: {exc}"
+                    self._log_call_metrics(
+                        provider="groq",
+                        model=model,
+                        status="error",
+                        latency_ms=last_latency_ms,
+                        prompt_tokens=prompt_tokens,
+                        completion_tokens=0,
+                    )
                     self.logger.warning("Brain request error (%s, attempt %d): %s", model, attempt + 1, last_error)
                     if attempt + 1 < self.max_retries:
                         time.sleep(self.backoff_base_seconds * (2**attempt))
@@ -370,6 +464,7 @@ class GroqBrain:
             error=last_error,
             attempts=total_attempts,
             provider="groq",
+            latency_ms=last_latency_ms,
         )
 
     def chat(

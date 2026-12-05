@@ -722,6 +722,77 @@ class JarvisAutonomyTests(unittest.TestCase):
         self.assertEqual(res_no_out["status"], "failed")
         self.assertNotEqual(res_no_out["reason"], "planned paths do not exist")
 
+    def test_runner_deterministic_listing_handler_and_filesystem_resolution(self) -> None:
+        # Layout mirrors ~/jarvis where drafts exists ONLY under ~/jarvis/data/drafts (depth 2)
+        (self.tmp / "data" / "drafts").mkdir(parents=True, exist_ok=True)
+        (self.tmp / "data" / "drafts" / "clip_alpha.mp4").write_bytes(b"mp4")
+        (self.tmp / "logs").mkdir(parents=True, exist_ok=True)
+        (self.tmp / "logs" / "runner.log").write_text("entry\n", encoding="utf-8")
+
+        # 1) "list the clips in drafts" resolves to data/drafts, runs ls without EVER calling model/planner
+        task_queue.add("list the clips in drafts", cfg=self.cfg)
+        claimed_drafts = task_queue.next(cfg=self.cfg)
+        never_call_brain = mock.MagicMock()
+        never_call_brain.ask_json.side_effect = AssertionError("model must not be called for listing goals")
+
+        with mock.patch("jarvis.runner.plan_task_steps", side_effect=AssertionError("planner must not be called")):
+            res_drafts = task_runner.run_task(claimed_drafts, self.cfg, brain=never_call_brain)
+
+        never_call_brain.ask_json.assert_not_called()
+        self.assertTrue(res_drafts["ok"])
+        self.assertEqual(res_drafts["status"], "completed")
+        self.assertEqual(res_drafts["source"], "deterministic:listing")
+        self.assertEqual(res_drafts["resolved_folder"], "data/drafts")
+        self.assertEqual(Path(res_drafts["resolved_path"]).resolve(), (self.tmp / "data" / "drafts").resolve())
+        self.assertIn("clip_alpha.mp4", res_drafts["output"])
+        self.assertEqual(len(res_drafts["results"]), 1)
+        self.assertEqual(res_drafts["results"][0]["action"], "shell")
+        self.assertFalse(any(r.get("action") in ("read_file", "write_file") for r in res_drafts["results"]))
+
+        # Case-insensitive folder word with "what's in" and "count" also skips the model cleanly
+        for goal_txt in ("What's in DRAFTS?", "count files in Logs", "display data"):
+            task_queue.add(goal_txt, cfg=self.cfg)
+            claimed_var = task_queue.next(cfg=self.cfg)
+            with mock.patch("jarvis.runner.plan_task_steps", side_effect=AssertionError("planner must not be called")):
+                res_var = task_runner.run_task(claimed_var, self.cfg, brain=never_call_brain)
+            self.assertTrue(res_var["ok"], goal_txt)
+            self.assertEqual(res_var["status"], "completed", goal_txt)
+
+        # 2) Folder word matching TWO real directories fails clearly with BOTH candidates named (never guesses)
+        (self.tmp / "drafts").mkdir(parents=True, exist_ok=True)
+        task_queue.add("list the clips in drafts", cfg=self.cfg)
+        claimed_ambig = task_queue.next(cfg=self.cfg)
+        with mock.patch("jarvis.runner.plan_task_steps", side_effect=AssertionError("planner must not be called")):
+            res_ambig = task_runner.run_task(claimed_ambig, self.cfg, brain=never_call_brain)
+        self.assertFalse(res_ambig["ok"])
+        self.assertEqual(res_ambig["status"], "failed")
+        self.assertIn("drafts", res_ambig["reason"])
+        self.assertIn("data/drafts", res_ambig["reason"])
+        self.assertEqual(sorted(res_ambig["candidates"]), ["data/drafts", "drafts"])
+
+        # 3) Folder word matching ZERO real directories fails clearly naming real candidates
+        task_queue.add("show what is in bogusdir", cfg=self.cfg)
+        claimed_zero = task_queue.next(cfg=self.cfg)
+        with mock.patch("jarvis.runner.plan_task_steps", side_effect=AssertionError("planner must not be called")):
+            res_zero = task_runner.run_task(claimed_zero, self.cfg, brain=never_call_brain)
+        self.assertFalse(res_zero["ok"])
+        self.assertEqual(res_zero["status"], "failed")
+        self.assertIn("bogusdir", res_zero["reason"])
+        self.assertIn("data/drafts", res_zero["reason"])
+        self.assertIn("logs", res_zero["reason"])
+
+        # 4) Verify real ~/jarvis repository resolves "drafts" specifically to ~/jarvis/data/drafts
+        real_home = Path(__file__).resolve().parents[1]
+        real_res = task_runner.resolve_listing_folder(
+            "list the clips in drafts",
+            {"paths": {"jarvis_home": str(real_home)}},
+        )
+        self.assertIsNotNone(real_res)
+        assert real_res is not None
+        self.assertTrue(real_res["ok"], real_res.get("error"))
+        self.assertEqual(real_res["matched_rel"], "data/drafts")
+        self.assertEqual(Path(real_res["matched_path"]).resolve(), (real_home / "data" / "drafts").resolve())
+
 
 if __name__ == "__main__":
     unittest.main()

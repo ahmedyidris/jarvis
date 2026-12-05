@@ -293,10 +293,22 @@ def run_live_smoke_check(
         text, model_id, attempts = provider.chat(
             [{"role": "user", "content": prompt}],
             json_mode=False,
-            max_tokens=64,
+            max_tokens=256,
         )
         elapsed_ms = max(0, int(round((clock_fn() - started) * 1000)))
         preview = redact_text(" ".join(str(text).split()))[:80]
+        if getattr(provider, "logger", None) is not None:
+            in_tokens = (len(prompt) + 3) // 4
+            out_tokens = (len(str(text)) + 3) // 4
+            provider.logger.info(
+                "Brain call provider=%s model=%s status=ok latency_ms=%d approx_tokens_in=%d approx_tokens_out=%d approx_tokens_total=%d",
+                getattr(provider, "name", "gemini"),
+                model_id,
+                elapsed_ms,
+                in_tokens,
+                out_tokens,
+                in_tokens + out_tokens,
+            )
         return {
             "ok": True,
             "provider": getattr(provider, "name", "gemini"),

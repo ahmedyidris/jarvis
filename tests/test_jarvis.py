@@ -31,6 +31,7 @@ from jarvis.providers.gemini import (
     GEMINI_MODEL,
     GeminiMissingKeyError,
     GeminiProvider,
+    _extract_candidate_text,
     get_model_cache_path,
     load_cached_gemini_model,
     select_flash_model,
@@ -350,6 +351,90 @@ class JarvisTestSuite(unittest.TestCase):
         self.assertFalse(res_local.ok)
         self.assertTrue(res_local.offline)
         self.assertEqual(res_local.provider, "local")
+
+    def test_phase2_gemini_thought_parts_and_brain_latency_logging(self) -> None:
+        # 1) Thought-only parts are skipped and remaining text parts are concatenated.
+        parsed = _extract_candidate_text(
+            {
+                "candidates": [
+                    {
+                        "finishReason": "STOP",
+                        "content": {
+                            "parts": [
+                                {"thought": "internal reasoning"},
+                                {"thoughtSignature": "sig_abc"},
+                                {"thought": True, "thoughtSignature": "sig_def"},
+                                {"thought": True, "text": "hidden chain of thought"},
+                                {"text": "Online "},
+                                {"text": "and ready.", "thoughtSignature": "sig_final"},
+                            ]
+                        },
+                    }
+                ]
+            }
+        )
+        self.assertEqual(parsed, "Online and ready.")
+
+        # 2) All-thought response raises ValueError containing finishReason and parts count.
+        with self.assertRaises(ValueError) as err_ctx:
+            _extract_candidate_text(
+                {
+                    "candidates": [
+                        {
+                            "finishReason": "MAX_TOKENS",
+                            "content": {
+                                "parts": [
+                                    {"thought": True, "thoughtSignature": "sig1"},
+                                    {"thoughtSignature": "sig2"},
+                                ]
+                            },
+                        }
+                    ]
+                }
+            )
+        err_msg = str(err_ctx.exception)
+        self.assertIn("MAX_TOKENS", err_msg)
+        self.assertIn("parts=2", err_msg)
+
+        # 3) Brain logs per-call latency at INFO with provider, model, latency_ms, and approximate token counts.
+        logger = setup_logger("test.brain.telemetry", self.tmp / "logs" / "brain_telemetry.log")
+        self.cfg["brain"]["max_retries"] = 1
+        brain = GroqBrain(self.cfg, logger=logger)
+
+        def fake_gemini_resp(req, timeout=30):
+            return _FakeResponse(
+                {
+                    "candidates": [
+                        {
+                            "finishReason": "STOP",
+                            "content": {
+                                "parts": [
+                                    {"thoughtSignature": "sig_only"},
+                                    {"text": "Telemetry works"},
+                                ]
+                            },
+                        }
+                    ]
+                }
+            )
+
+        with mock.patch.dict(os.environ, {"GEMINI_API_KEY": "AIza_tel"}, clear=True):
+            with mock.patch("urllib.request.urlopen", side_effect=fake_gemini_resp):
+                with self.assertLogs("test.brain.telemetry", level="INFO") as tel_logs:
+                    res = brain.chat([{"role": "user", "content": "Say hello cleanly"}])
+        self.assertTrue(res.ok)
+        self.assertIsNotNone(res.latency_ms)
+        self.assertTrue(
+            any(
+                "provider=gemini" in line
+                and "model=gemini-3.5-flash" in line
+                and "latency_ms=" in line
+                and "approx_tokens_in=" in line
+                and "approx_tokens_out=" in line
+                for line in tel_logs.output
+            ),
+            tel_logs.output,
+        )
 
     def test_phase3_window_clamping_and_transcript_selection(self) -> None:
         self.assertEqual(clamp_highlight_window(10, 28, 40.0), (10.0, 28.0, "brain_selected"))
