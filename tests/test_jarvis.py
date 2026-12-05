@@ -36,7 +36,14 @@ from jarvis.providers.gemini import (
     load_cached_gemini_model,
     select_flash_model,
 )
-from jarvis.clipper import choose_highlight_window, clamp_highlight_window, publish_clip
+from jarvis.clipper import (
+    CLIP_PROCESS_MEMORY_CAP_MB,
+    choose_highlight_window,
+    clamp_highlight_window,
+    process_clip,
+    publish_clip,
+    transcribe_video,
+)
 from jarvis.config import load_config, setup_logger
 from jarvis.digest import generate_daily_digest
 from jarvis.paper_trader import assert_paper_only_limits, evaluate_sma_signal, run_paper_trader
@@ -458,6 +465,67 @@ class JarvisTestSuite(unittest.TestCase):
         sent_user_prompt = mock_brain.ask_json.call_args.args[1]
         self.assertIn("Here is the key insight.", sent_user_prompt)
         self.assertNotIn("/home/", sent_user_prompt)
+
+    def test_phase3_clipper_hardened_transcribe_loud_fallback_and_3072_cap(self) -> None:
+        logger = setup_logger("test.clipper.hardened", self.tmp / "logs" / "clipper_h.log")
+        fake_vid = self.tmp / "clip.mp4"
+        fake_vid.write_bytes(b"mp4")
+
+        # 1) transcribe_video passes hardened flags + word_timestamps=True and logs language/probability
+        fake_seg = mock.MagicMock(start=1.0, end=3.5, text="Hello world")
+        fake_info = mock.MagicMock(language="en", language_probability=0.98)
+        fake_model_ok = mock.MagicMock()
+        fake_model_ok.transcribe.return_value = ([fake_seg], fake_info)
+        fake_whisper_cls = mock.MagicMock(return_value=fake_model_ok)
+
+        with mock.patch.dict("sys.modules", {"faster_whisper": mock.MagicMock(WhisperModel=fake_whisper_cls)}):
+            with self.assertLogs("test.clipper.hardened", level="INFO") as logs_ok:
+                segs, used_model = transcribe_video(fake_vid, self.cfg, logger, has_audio=True)
+
+        self.assertEqual(used_model, "base")
+        self.assertEqual(len(segs), 1)
+        self.assertEqual(segs[0]["text"], "Hello world")
+        call_kwargs = fake_model_ok.transcribe.call_args.kwargs
+        self.assertEqual(call_kwargs["beam_size"], 5)
+        self.assertTrue(call_kwargs["vad_filter"])
+        self.assertEqual(call_kwargs["vad_parameters"], {"min_silence_duration_ms": 500})
+        self.assertFalse(call_kwargs["condition_on_previous_text"])
+        self.assertTrue(call_kwargs["word_timestamps"])
+        self.assertEqual(call_kwargs["temperature"], [0.0, 0.2, 0.4, 0.6, 0.8, 1.0])
+        self.assertEqual(call_kwargs["no_speech_threshold"], 0.6)
+        self.assertEqual(call_kwargs["log_prob_threshold"], -1.0)
+        self.assertEqual(call_kwargs["compression_ratio_threshold"], 2.4)
+        self.assertTrue(
+            any("info.language=en" in ln and "info.language_probability=0.98" in ln for ln in logs_ok.output),
+            logs_ok.output,
+        )
+
+        # 2) Fallback from 'base' to 'tiny' logs loudly at ERROR
+        def fake_whisper_fallback(size, **_kwargs):
+            if size == "base":
+                raise RuntimeError("mkl_malloc: failed to allocate memory")
+            return fake_model_ok
+
+        with mock.patch.dict("sys.modules", {"faster_whisper": mock.MagicMock(WhisperModel=fake_whisper_fallback)}):
+            with self.assertLogs("test.clipper.hardened", level="ERROR") as err_logs:
+                segs_fb, used_fb = transcribe_video(fake_vid, self.cfg, logger, has_audio=True)
+        self.assertEqual(used_fb, "tiny")
+        self.assertEqual(len(segs_fb), 1)
+        self.assertTrue(any("FALLBACK" in ln and "base" in ln and "tiny" in ln for ln in err_logs.output), err_logs.output)
+
+        # 3) process_clip uses 3072 MB clip cap while enforcing require_ram_headroom
+        self.assertEqual(CLIP_PROCESS_MEMORY_CAP_MB, 3072)
+        with mock.patch("jarvis.clipper.apply_process_memory_cap", return_value={"applied": True}) as cap_mock:
+            with mock.patch("jarvis.clipper.probe_video", side_effect=FileNotFoundError("stop_after_cap")):
+                with self.assertRaises(FileNotFoundError):
+                    process_clip(
+                        fake_vid,
+                        cfg=self.cfg,
+                        logger=logger,
+                        ram_override={"total_mb": 14400, "free_mb": 3000, "available_mb": 4000},
+                    )
+        cap_mock.assert_called_once()
+        self.assertEqual(cap_mock.call_args.kwargs["max_mb"], 3072)
 
     def test_phase4_watcher_ignores_non_mp4_survives_bad_file_and_dedups(self) -> None:
         inbox = self.cfg["_resolved_paths"]["clips_inbox"]
