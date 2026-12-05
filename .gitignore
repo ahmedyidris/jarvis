@@ -33,3 +33,6 @@ today_summary.txt
 TASK1.txt
 data/queue.json
 data/models/
+data/clip_batch_manifest_*.json
+data/test_assets/*.mp4
+data/test_assets/*.png

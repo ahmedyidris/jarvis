@@ -18,6 +18,7 @@ from jarvis.captions import (
     SAFE_TOP_PX,
     build_ass_subtitles,
     burn_captions_ass,
+    compute_word_error_rate,
     extract_verification_frame,
     inspect_png_bright_pixel_bands,
 )
@@ -339,6 +340,14 @@ class ClipBatchTests(unittest.TestCase):
         self.assertEqual(bands["top_unsafe_bright_px"], 0, msg=f"Top unsafe zone <= {SAFE_TOP_PX}px polluted")
         self.assertEqual(bands["bottom_unsafe_bright_px"], 0, msg=f"Bottom unsafe zone >= {SAFE_BOTTOM_PX}px polluted")
         self.assertGreater(bands["safe_band_bright_px"], 100)
+
+    def test_compute_word_error_rate_normalization_and_distance(self) -> None:
+        self.assertEqual(
+            compute_word_error_rate("Hello, world! Today.", "hello world today"),
+            0.0,
+        )
+        self.assertEqual(compute_word_error_rate("one two three four", "one two nine four"), 0.25)
+        self.assertEqual(compute_word_error_rate("", ""), 0.0)
 
 
 if __name__ == "__main__":

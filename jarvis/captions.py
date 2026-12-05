@@ -6,6 +6,7 @@ import logging
 import math
 import os
 from pathlib import Path
+import re
 import struct
 import subprocess
 import tempfile
@@ -431,3 +432,21 @@ def render_window_captions(
         "verification_png": str(png_path),
         "sample_timestamp_s": round(sample_t, 3),
     }
+
+
+def compute_word_error_rate(reference: str, hypothesis: str) -> float:
+    """Compute case/punctuation-normalized Word Error Rate (WER) via Levenshtein edit distance."""
+    norm = lambda text: re.findall(r"[a-z0-9']+", text.lower())
+    ref = norm(reference)
+    hyp = norm(hypothesis)
+    if not ref:
+        return 0.0 if not hyp else 1.0
+
+    prev_row = list(range(len(hyp) + 1))
+    for i, r_tok in enumerate(ref, start=1):
+        curr = [i]
+        for j, h_tok in enumerate(hyp, start=1):
+            cost = 0 if r_tok == h_tok else 1
+            curr.append(min(curr[j - 1] + 1, prev_row[j] + 1, prev_row[j - 1] + cost))
+        prev_row = curr
+    return round(prev_row[-1] / len(ref), 4)
