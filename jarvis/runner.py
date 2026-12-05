@@ -387,25 +387,154 @@ def _fallback_plan(goal: str) -> list[dict[str, Any]]:
     ]
 
 
+def _iter_dir_entries(directory: Path) -> list[str]:
+    """List direct child names cleanly (dirs end with '/'), skipping hidden/VCS/cache noise."""
+    skip_names = {".git", "__pycache__", ".pytest_cache", ".aider.tags.cache.v4"}
+    entries: list[str] = []
+    for child in sorted(directory.iterdir(), key=lambda p: p.name.lower()):
+        if child.name in skip_names or child.name.startswith(".aider") or child.name.startswith(".env"):
+            continue
+        entries.append(f"{child.name}/" if child.is_dir() else child.name)
+    return entries
+
+
+def build_context(cfg: dict[str, Any] | None = None, *, max_lines: int = 60) -> str:
+    """Build a compact workspace path listing (names only, ~ expanded, capped at max_lines)."""
+    if cfg is not None:
+        raw_home = str(get_path(cfg, "jarvis_home"))
+    else:
+        raw_home = "~/jarvis"
+    expanded_home, _ = _expand_user_prefix(raw_home)
+    home_root = Path(expanded_home).resolve()
+    data_dir = (home_root / "data").resolve()
+    drafts_dir = (home_root / "drafts").resolve()
+
+    lines: list[str] = [f"{home_root}:"]
+    if home_root.is_dir():
+        for name in _iter_dir_entries(home_root):
+            lines.append(f"  {home_root / name.rstrip('/')}{'/' if name.endswith('/') else ''}")
+    else:
+        lines.append("  (missing)")
+
+    if drafts_dir.is_dir():
+        lines.append(f"{drafts_dir}:")
+        draft_entries = _iter_dir_entries(drafts_dir)
+        if draft_entries:
+            for name in draft_entries:
+                lines.append(f"  {drafts_dir / name.rstrip('/')}{'/' if name.endswith('/') else ''}")
+        else:
+            lines.append("  (empty)")
+
+    lines.append(f"{data_dir}:")
+    if data_dir.is_dir():
+        data_subdirs: list[Path] = []
+        for name in _iter_dir_entries(data_dir):
+            child = data_dir / name.rstrip("/")
+            lines.append(f"  {child}{'/' if name.endswith('/') else ''}")
+            if child.is_dir():
+                data_subdirs.append(child)
+        # Put data/audio last so WAV recordings do not crowd out data/drafts or data/memory files.
+        data_subdirs.sort(key=lambda p: (p.name == "audio", p.name.lower()))
+        for subdir in data_subdirs:
+            lines.append(f"{subdir}:")
+            for subname in _iter_dir_entries(subdir):
+                sub = subdir / subname.rstrip("/")
+                lines.append(f"  {sub}{'/' if subname.endswith('/') else ''}")
+    else:
+        lines.append("  (missing)")
+
+    if len(lines) > max_lines:
+        return "\n".join(lines[: max(1, max_lines - 1)] + ["[truncated]"])
+    return "\n".join(lines)
+
+
 def plan_task_steps(task: dict[str, Any], cfg: dict[str, Any], brain: GroqBrain | None = None) -> tuple[list[dict[str, Any]], str]:
     """Use GroqBrain to break a task goal into concrete steps (or safe offline fallback)."""
     client = brain or GroqBrain(cfg)
+    workspace_context = build_context(cfg)
     system_prompt = (
         "You are Jarvis autonomous task planner on a Linux Chromebook.\n"
         "Break the goal into concrete JSON steps inside key 'steps'.\n"
         "Allowed actions ONLY: read_file (path), write_file (path, content) strictly inside ~/jarvis, "
         "and shell (read-only single command without pipes/chaining).\n"
-        "Use paths inside ~/jarvis (e.g. data/, logs/, data/drafts/) and include at least one read_file or write_file step.\n"
+        "Rule: you may only use file paths that appear in CONTEXT. If you need something that is not listed, "
+        "make the first step a shell step that lists the directory, then plan from what it shows.\n"
+        "Include at least one read_file or write_file step when producing output.\n"
         "Never exceed 20 steps. Return valid JSON: {\"summary\": str, \"steps\": [{\"action\": str, ...}]}"
     )
     task_text = _task_text(task)
-    user_prompt = f"Task ID: {task['id']}\nGoal: {task_text}"
+    user_prompt = f"Task ID: {task['id']}\nGoal: {task_text}\n\nCONTEXT\n{workspace_context}"
     res = client.ask_json(system_prompt, user_prompt, max_tokens=900)
     if res.ok and isinstance(res.parsed_json, dict) and isinstance(res.parsed_json.get("steps"), list):
         steps = [s for s in res.parsed_json["steps"] if isinstance(s, dict)]
         if steps:
             return steps, f"groq:{res.model}"
     return _fallback_plan(task_text), "offline_fallback"
+
+
+def preflight_file_step(
+    action: str,
+    raw_path: str,
+    step: dict[str, Any],
+    task: dict[str, Any],
+    step_num: int,
+    cfg: dict[str, Any],
+) -> tuple[Path, dict[str, Any] | None]:
+    """Preflight path expansion, containment, protection, and existence checks for read/write steps."""
+    why = str(step.get("why") or step.get("reason") or _task_text(task) or "").strip()
+    if not raw_path:
+        raise ValueError(f"{action} step missing 'path'")
+
+    jarvis_home = get_path(cfg, "jarvis_home").resolve()
+    target = _resolve_target_path(raw_path, cfg)
+
+    if not _is_relative_to(target, jarvis_home):
+        pending = _queue_refusal(
+            cfg,
+            task=task,
+            step_num=step_num,
+            action_type="use_login",
+            wanted=f"{action} outside ~/jarvis: {raw_path}",
+            reason=f"Runner may only {action.replace('_', ' ')} inside ~/jarvis ({why})",
+            step=step,
+        )
+        raise ApprovalRequiredError(f"Refused {action} outside ~/jarvis: {raw_path}", pending)
+
+    if (
+        _touches_approvals(raw_path, target, cfg)
+        or _is_sensitive_path(target, cfg)
+        or (
+            action == "write_file"
+            and (
+                _is_relative_to(target, jarvis_home / ".git")
+                or target == get_path(cfg, "stop_file").resolve()
+            )
+        )
+    ):
+        pending = _queue_refusal(
+            cfg,
+            task=task,
+            step_num=step_num,
+            action_type="use_login",
+            wanted=f"{action} protected path: {raw_path}",
+            reason=f"Cannot touch approvals, STOP switch, .git, or secrets ({why})",
+            step=step,
+        )
+        raise ApprovalRequiredError(f"Refused {action} on protected path {raw_path}", pending)
+
+    if action == "read_file" and not target.is_file():
+        skipped = {
+            "ok": False,
+            "skipped": True,
+            "status": "skipped",
+            "action": "read_file",
+            "path": str(target),
+            "reason": "path not in context / does not exist",
+        }
+        log_runner_step(cfg, task_id=task["id"], step_num=step_num, status="skipped", action="read_file", detail=skipped)
+        return target, skipped
+
+    return target, None
 
 
 def execute_runner_step(
@@ -437,36 +566,9 @@ def execute_runner_step(
 
     if action == "read_file":
         raw_path = str(step.get("path") or "")
-        if not raw_path:
-            raise ValueError("read_file step missing 'path'")
-        jarvis_home = get_path(cfg, "jarvis_home").resolve()
-        target = _resolve_target_path(raw_path, cfg)
-        if not _is_relative_to(target, jarvis_home):
-            pending = _queue_refusal(
-                cfg,
-                task=task,
-                step_num=step_num,
-                action_type="use_login",
-                wanted=f"read_file outside ~/jarvis: {raw_path}",
-                reason=f"Runner may only read files inside ~/jarvis ({why})",
-                step=step,
-            )
-            raise ApprovalRequiredError(f"Refused read outside ~/jarvis: {raw_path}", pending)
-        if _touches_approvals(raw_path, target, cfg) or _is_sensitive_path(target, cfg):
-            pending = _queue_refusal(
-                cfg,
-                task=task,
-                step_num=step_num,
-                action_type="use_login",
-                wanted=f"read_file {raw_path}",
-                reason=f"Reading protected/sensitive path '{raw_path}' requires human review ({why})",
-                step=step,
-            )
-            raise ApprovalRequiredError(f"Refused reading protected path {raw_path}", pending)
-        if not target.is_file():
-            out = {"ok": False, "action": "read_file", "path": str(target), "error": f"File not found: {raw_path}"}
-            log_runner_step(cfg, task_id=task["id"], step_num=step_num, status="failed", action="read_file", detail=out)
-            return out
+        target, skipped_out = preflight_file_step("read_file", raw_path, step, task, step_num, cfg)
+        if skipped_out is not None:
+            return skipped_out
         content = redact_text(target.read_text(encoding="utf-8", errors="replace")[:8000])
         out = {"ok": True, "action": "read_file", "path": str(target), "chars": len(content), "preview": content[:300]}
         log_runner_step(cfg, task_id=task["id"], step_num=step_num, status="ok", action="read_file", detail=out)
@@ -474,39 +576,7 @@ def execute_runner_step(
 
     if action == "write_file":
         raw_path = str(step.get("path") or "")
-        if not raw_path:
-            raise ValueError("write_file step missing 'path'")
-        jarvis_home = get_path(cfg, "jarvis_home").resolve()
-        target = _resolve_target_path(raw_path, cfg)
-
-        if not _is_relative_to(target, jarvis_home):
-            pending = _queue_refusal(
-                cfg,
-                task=task,
-                step_num=step_num,
-                action_type="use_login",
-                wanted=f"write_file outside ~/jarvis: {raw_path}",
-                reason=f"Runner may only write inside ~/jarvis ({why})",
-                step=step,
-            )
-            raise ApprovalRequiredError(f"Refused write outside ~/jarvis: {raw_path}", pending)
-
-        if (
-            _touches_approvals(raw_path, target, cfg)
-            or _is_sensitive_path(target, cfg)
-            or _is_relative_to(target, jarvis_home / ".git")
-            or target == get_path(cfg, "stop_file").resolve()
-        ):
-            pending = _queue_refusal(
-                cfg,
-                task=task,
-                step_num=step_num,
-                action_type="use_login",
-                wanted=f"write_file protected path: {raw_path}",
-                reason=f"Cannot touch approvals, STOP switch, .git, or secrets ({why})",
-                step=step,
-            )
-            raise ApprovalRequiredError(f"Refused write to protected path {raw_path}", pending)
+        target, _ = preflight_file_step("write_file", raw_path, step, task, step_num, cfg)
 
         content = str(step.get("content") or "")
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -638,18 +708,29 @@ def run_task(
                 r.get("ok") and r.get("action") in ("read_file", "write_file")
                 for r in results
             )
+            all_skipped_missing = bool(results) and all(
+                r.get("skipped") and r.get("reason") == "path not in context / does not exist"
+                for r in results
+            )
             last_error_reason = ""
             for r in reversed(failed_steps):
-                cand = str(r.get("error") or r.get("stderr") or "").strip()
+                cand = str(r.get("error") or r.get("reason") or r.get("stderr") or "").strip()
                 if cand:
                     last_error_reason = cand
                     break
 
-            if not successful_steps or not has_read_or_write:
-                reason = last_error_reason or (
-                    "No successful read_file or write_file produced"
-                    if successful_steps
-                    else "Every step failed"
+            if all_skipped_missing or not successful_steps or not has_read_or_write:
+                reason = (
+                    "planned paths do not exist"
+                    if all_skipped_missing
+                    else (
+                        last_error_reason
+                        or (
+                            "No successful read_file or write_file produced"
+                            if successful_steps
+                            else "Every step failed"
+                        )
+                    )
                 )
                 fail_summary = {
                     "source": source,

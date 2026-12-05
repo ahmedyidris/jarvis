@@ -495,6 +495,88 @@ class JarvisAutonomyTests(unittest.TestCase):
         self.assertEqual(syn.returncode, 0, syn.stderr)
         _ = c_done, c_fail
 
+    def test_runner_build_context_missing_read_preflight_and_existing_read(self) -> None:
+        # Three: build_context() expands ~ to real home, lists entries without contents, and caps at 60 lines with [truncated]
+        fake_home = self.tmp / "ctx_home"
+        fake_jarvis = fake_home / "jarvis"
+        (fake_jarvis / "data" / "drafts").mkdir(parents=True)
+        (fake_jarvis / "drafts").mkdir(parents=True)
+        (fake_jarvis / "data" / "queue.json").write_text('{"secret_content_not_shown": true}', encoding="utf-8")
+        (fake_jarvis / "drafts" / "clip_a.mp4").write_bytes(b"mp4")
+        (fake_jarvis / "data" / "drafts" / "note_a.md").write_text("do not leak contents", encoding="utf-8")
+
+        with mock.patch.dict(os.environ, {"HOME": str(fake_home)}, clear=False):
+            ctx_no_cfg = task_runner.build_context()
+        self.assertIn(str(fake_jarvis.resolve()), ctx_no_cfg)
+        self.assertIn("queue.json", ctx_no_cfg)
+        self.assertIn("clip_a.mp4", ctx_no_cfg)
+        self.assertIn("note_a.md", ctx_no_cfg)
+        self.assertNotIn("~", ctx_no_cfg)
+        self.assertNotIn("secret_content_not_shown", ctx_no_cfg)
+        self.assertNotIn("do not leak contents", ctx_no_cfg)
+
+        # Verify >60 entries truncates strictly to <=60 lines ending with "[truncated]"
+        for i in range(70):
+            (fake_jarvis / "drafts" / f"extra_{i:02d}.mp4").write_bytes(b"x")
+        with mock.patch.dict(os.environ, {"HOME": str(fake_home)}, clear=False):
+            ctx_capped = task_runner.build_context()
+        cap_lines = ctx_capped.splitlines()
+        self.assertEqual(len(cap_lines), 60)
+        self.assertEqual(cap_lines[-1], "[truncated]")
+
+        # Verify plan_task_steps injects CONTEXT heading and rule into Brain prompt
+        home_cfg = _temp_cfg(fake_jarvis)
+        prompt_brain = mock.MagicMock()
+        prompt_brain.ask_json.return_value = mock.MagicMock(
+            ok=True,
+            model="test-model",
+            parsed_json={"steps": [{"action": "read_file", "path": "data/queue.json", "why": "ok"}]},
+        )
+        task_runner.plan_task_steps({"id": "t_ctx", "goal": "check queue"}, home_cfg, brain=prompt_brain)
+        sys_p, usr_p = prompt_brain.ask_json.call_args.args[:2]
+        self.assertIn("only use file paths that appear in CONTEXT", sys_p)
+        self.assertIn("CONTEXT\n", usr_p)
+        self.assertIn("queue.json", usr_p)
+
+        # One: plan referencing missing path skips read_file and fails cleanly with "planned paths do not exist"
+        task_queue.add("Invented readme task", cfg=home_cfg)
+        c_missing = task_queue.next(cfg=home_cfg)
+        missing_brain = mock.MagicMock()
+        missing_brain.ask_json.return_value = mock.MagicMock(
+            ok=True,
+            model="test-model",
+            parsed_json={
+                "steps": [
+                    {"action": "read_file", "path": "data/drafts/README.txt", "why": "Hallucinated path"}
+                ]
+            },
+        )
+        res_missing = task_runner.run_task(c_missing, home_cfg, brain=missing_brain)
+        self.assertFalse(res_missing["ok"])
+        self.assertEqual(res_missing["status"], "failed")
+        self.assertEqual(res_missing["reason"], "planned paths do not exist")
+        self.assertTrue(res_missing["results"][0]["skipped"])
+        self.assertEqual(res_missing["results"][0]["reason"], "path not in context / does not exist")
+
+        # Two: plan reading a path that DOES exist still succeeds cleanly
+        task_queue.add("Read real draft note", cfg=home_cfg)
+        c_real = task_queue.next(cfg=home_cfg)
+        real_brain = mock.MagicMock()
+        real_brain.ask_json.return_value = mock.MagicMock(
+            ok=True,
+            model="test-model",
+            parsed_json={
+                "steps": [
+                    {"action": "read_file", "path": "data/drafts/note_a.md", "why": "Read real file"}
+                ]
+            },
+        )
+        res_real = task_runner.run_task(c_real, home_cfg, brain=real_brain)
+        self.assertTrue(res_real["ok"])
+        self.assertEqual(res_real["status"], "completed")
+        self.assertEqual(res_real["steps_executed"], 1)
+        self.assertIn("do not leak contents", res_real["results"][0]["preview"])
+
 
 if __name__ == "__main__":
     unittest.main()
