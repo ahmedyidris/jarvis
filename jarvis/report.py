@@ -11,6 +11,7 @@ from typing import Any
 from jarvis import queue as task_queue
 from jarvis.approvals import list_requests
 from jarvis.config import ensure_runtime_dirs, get_path, load_config
+from jarvis.money import format_daily_line, get_daily_summary
 from jarvis.safety import redact_text, sanitize_record
 
 
@@ -67,6 +68,7 @@ def generate_report(cfg: dict[str, Any] | None = None, *, log_limit: int = 20) -
     ]
 
     recent_logs = _read_recent_runner_entries(config, limit=log_limit)
+    money_summary = get_daily_summary(config)
     return sanitize_record(
         {
             "generated_at": datetime.now(timezone.utc).isoformat(),
@@ -111,6 +113,8 @@ def generate_report(cfg: dict[str, Any] | None = None, *, log_limit: int = 20) -
                 }
                 for t in queued
             ],
+            "money_summary": money_summary,
+            "money_line": format_daily_line(money_summary),
             "recent_runner_steps": recent_logs,
         }
     )
@@ -119,9 +123,11 @@ def generate_report(cfg: dict[str, Any] | None = None, *, log_limit: int = 20) -
 def format_report(report: dict[str, Any]) -> str:
     """Render structured morning report into crisp terminal text."""
     counts = report.get("counts", {})
+    money_line = str(report.get("money_line") or format_daily_line(report.get("money_summary") or {}))
     lines = [
         f"=== JARVIS MORNING REPORT ({report.get('generated_at', '')}) ===",
         f"Queued tasks: {counts.get('queued', 0)} | Ran: {counts.get('ran', 0)} | Completed: {counts.get('completed', 0)} | Failed: {counts.get('failed', 0)} | Waiting approval: {counts.get('waiting_approval', 0)}",
+        money_line,
         "",
         "Ran:",
     ]

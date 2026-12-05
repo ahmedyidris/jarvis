@@ -1,0 +1,227 @@
+"""Tests for jarvis/money.py SQLite ledger, CLI ./jarvis-money, and daily report/status integration."""
+
+from __future__ import annotations
+
+import copy
+from datetime import datetime, timedelta, timezone
+import json
+from pathlib import Path
+import shutil
+import sqlite3
+import subprocess
+import tempfile
+import unittest
+from unittest import mock
+
+from jarvis import money, project_status, report
+from jarvis.config import load_config
+
+
+def _temp_cfg(base_dir: Path) -> dict:
+    cfg = copy.deepcopy(load_config())
+    cfg["paths"]["jarvis_home"] = str(base_dir)
+    cfg["_resolved_paths"] = {
+        "jarvis_home": base_dir,
+        "clips_inbox": base_dir / "inbox",
+        "clips_drafts": base_dir / "drafts",
+        "logs_dir": base_dir / "logs",
+        "data_dir": base_dir / "data",
+        "approvals_pending_dir": base_dir / "approvals" / "pending",
+        "approvals_approved_dir": base_dir / "approvals" / "approved",
+        "memory_dir": base_dir / "data" / "memory",
+        "stop_file": base_dir / "STOP",
+        "env_file": base_dir / "config" / ".env",
+    }
+    return cfg
+
+
+class JarvisMoneyTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="jarvis_money_test_"))
+        self.cfg = _temp_cfg(self.tmp)
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_money_schema_campaign_clip_submit_and_empty_daily_line(self) -> None:
+        # Empty state initializes data/money.db automatically and returns one clean empty line
+        db_file = self.tmp / "data" / "money.db"
+        self.assertFalse(db_file.exists())
+        empty_line = money.daily_money_line(self.cfg)
+        self.assertTrue(db_file.is_file())
+        self.assertIn("nothing due today", empty_line.lower())
+        self.assertIn("0 submitted unpaid", empty_line.lower())
+        self.assertEqual(len(empty_line.splitlines()), 1)
+
+        # Verify SQLite schema tables & columns exist
+        with sqlite3.connect(str(db_file)) as conn:
+            cols = {row[1] for row in conn.execute("PRAGMA table_info(campaigns)").fetchall()}
+        for required_col in (
+            "id",
+            "platform",
+            "name",
+            "rate_per_1k_views",
+            "cap",
+            "budget_remaining",
+            "deadline",
+            "submission_window_minutes",
+            "required_hashtags",
+            "required_disclosure",
+            "audience_rule",
+            "status",
+        ):
+            self.assertIn(required_col, cols)
+
+        # Reject invalid status
+        with self.assertRaises(ValueError):
+            money.add_campaign(platform="whop", name="Bad status", status="paused", cfg=self.cfg)
+
+        # Add campaign, list, show, attach clip, record submission
+        now_fixed = datetime(2026, 12, 5, 13, 0, 0, tzinfo=timezone.utc)
+        camp = money.add_campaign(
+            platform="whop",
+            name="Gaming Highlight Bounty",
+            rate_per_1k_views=1.50,
+            cap=500.0,
+            budget_remaining=420.0,
+            deadline="2026-12-05T20:00:00+00:00",
+            submission_window_minutes=180,
+            required_hashtags="#gaming #clips",
+            required_disclosure="#ad",
+            audience_rule="40% US/UK/CA/AU",
+            status="open",
+            cfg=self.cfg,
+        )
+        self.assertEqual(camp["status"], "open")
+        self.assertEqual(len(money.list_campaigns(status="open", cfg=self.cfg)), 1)
+
+        clip_file = self.tmp / "drafts" / "clip-highlight.mp4"
+        clip_file.parent.mkdir(parents=True, exist_ok=True)
+        clip_file.write_bytes(b"mp4")
+
+        attached = money.add_clip(
+            camp["id"],
+            clip_file,
+            attached_at="2026-12-05T12:30:00+00:00",
+            cfg=self.cfg,
+        )
+        self.assertEqual(attached["status"], "attached")
+        self.assertEqual(attached["campaign_id"], camp["id"])
+
+        shown = money.show_campaign(camp["id"], cfg=self.cfg)
+        self.assertEqual(len(shown["clips"]), 1)
+
+        # Before submit: due today + window closing in <24h both show up cleanly
+        pre_summary = money.get_daily_summary(self.cfg, now_dt=now_fixed)
+        self.assertEqual(len(pre_summary["due_today"]), 1)
+        self.assertGreaterEqual(len(pre_summary["closing_24h"]), 1)
+        self.assertEqual(len(pre_summary["submitted_unpaid"]), 0)
+
+        # Record submission with link, timestamp, and proof file
+        proof_file = self.tmp / "proof.png"
+        proof_file.write_bytes(b"png")
+        sub = money.record_submission(
+            attached["id"],
+            submission_link="https://whop.com/submissions/123",
+            proof_path=proof_file,
+            submitted_at="2026-12-05T13:05:00+00:00",
+            cfg=self.cfg,
+        )
+        self.assertEqual(sub["status"], "submitted")
+        self.assertEqual(sub["submission_link"], "https://whop.com/submissions/123")
+        self.assertEqual(sub["proof_path"], str(proof_file))
+
+        # After submit (unpaid): shows submitted unpaid AND due today + closing deadline
+        post_summary = money.get_daily_summary(self.cfg, now_dt=now_fixed)
+        self.assertEqual(len(post_summary["submitted_unpaid"]), 1)
+        self.assertEqual(post_summary["submitted_unpaid"][0]["clip_id"], attached["id"])
+
+        # Mark paid clears submitted unpaid count
+        paid = money.mark_paid(attached["id"], payout_amount=15.0, cfg=self.cfg)
+        self.assertEqual(paid["status"], "paid")
+        after_paid = money.get_daily_summary(self.cfg, now_dt=now_fixed)
+        self.assertEqual(len(after_paid["submitted_unpaid"]), 0)
+
+    def test_daily_money_line_in_report_status_and_jarvis_money_cli(self) -> None:
+        today_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        future_in_3h = (datetime.now(timezone.utc) + timedelta(hours=3)).isoformat()
+
+        c_due = money.add_campaign(
+            platform="tiktok",
+            name="Creator Bounty Today",
+            rate_per_1k_views=2.0,
+            deadline=future_in_3h,
+            submission_window_minutes=120,
+            status="open",
+            cfg=self.cfg,
+        )
+        clip = money.add_clip(c_due["id"], self.tmp / "clip1.mp4", cfg=self.cfg)
+        money.record_submission(
+            clip["id"],
+            submission_link="https://example.com/post/1",
+            proof_path=self.tmp / "proof1.png",
+            cfg=self.cfg,
+        )
+
+        # Verify both ./jarvis-report and ./jarvis-status include the exact daily money line
+        rep = report.generate_report(self.cfg)
+        rep_txt = report.format_report(rep)
+        self.assertIn("Creator Bounty Today", rep_txt)
+        self.assertIn("submitted unpaid (1)", rep_txt)
+        self.assertIn("closing <24h=", rep_txt)
+
+        st = project_status.collect_project_status(
+            self.cfg,
+            test_count_override=26,
+            meminfo_override={"total_mb": 14458, "free_mb": 400, "available_mb": 3500},
+            today_str=today_str,
+        )
+        st_txt = project_status.format_project_status(st)
+        self.assertIn("Creator Bounty Today", st_txt)
+        self.assertIn("submitted unpaid (1)", st_txt)
+        self.assertIn("closing <24h=", st_txt)
+
+        # CLI ./jarvis-money syntax + end-to-end subcommand round-trip under isolated cfg
+        money_sh = Path(__file__).resolve().parents[1] / "jarvis-money"
+        self.assertTrue(money_sh.is_file())
+        syn = subprocess.run(["bash", "-n", str(money_sh)], capture_output=True, text=True, check=False)
+        self.assertEqual(syn.returncode, 0, syn.stderr)
+
+        with mock.patch("jarvis.money.load_config", return_value=self.cfg):
+            buf: list[str] = []
+            with mock.patch("builtins.print", side_effect=lambda s: buf.append(str(s))):
+                self.assertEqual(
+                    money.main(
+                        [
+                            "campaign",
+                            "add",
+                            "--platform",
+                            "youtube",
+                            "--name",
+                            "Shorts Test",
+                            "--rate",
+                            "1.2",
+                            "--deadline",
+                            today_str,
+                            "--status",
+                            "open",
+                        ]
+                    ),
+                    0,
+                )
+                camp_out = json.loads(buf[-1])
+                self.assertEqual(money.main(["campaign", "list"]), 0)
+                self.assertEqual(money.main(["campaign", "show", camp_out["id"]]), 0)
+                self.assertEqual(money.main(["clip", "add", camp_out["id"], str(self.tmp / "c2.mp4")]), 0)
+                clip_out = json.loads(buf[-1])
+                self.assertEqual(
+                    money.main(["submit", clip_out["id"], "--link", "https://yt.example/1", "--proof", str(self.tmp / "p2.png")]),
+                    0,
+                )
+                self.assertEqual(money.main(["status"]), 0)
+            self.assertIn("Shorts Test", buf[-1])
+            self.assertIn("submitted unpaid", buf[-1])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -14,6 +14,7 @@ from typing import Any, Callable
 from jarvis import queue as task_queue
 from jarvis.config import ensure_runtime_dirs, get_path, load_config
 from jarvis.health import read_disk_status
+from jarvis.money import format_daily_line, get_daily_summary
 from jarvis.safety import is_stopped, read_meminfo
 
 
@@ -79,9 +80,15 @@ def _detect_phases(code_root: Path) -> list[dict[str, Any]]:
             "earned": 13 if has("jarvis/queue.py", "jarvis/runner.py", "jarvis/report.py", "jarvis-daemon", "jarvis-report", "jarvis-queue") else 5,
         },
         {
-            "phase": "Revenue & Outreach (Captions, Money Tracker, Notifications)",
+            "phase": "Money Tracker (SQLite Campaigns, Clips & Daily Alerts)",
+            "status": "done" if has("jarvis/money.py", "jarvis-money") else "not started",
+            "weight": 4,
+            "earned": 4 if has("jarvis/money.py", "jarvis-money") else 0,
+        },
+        {
+            "phase": "Clip Batching, Captions & Campaign Outreach",
             "status": "not started",
-            "weight": 10,
+            "weight": 6,
             "earned": 0,
         },
     ]
@@ -212,6 +219,7 @@ def collect_project_status(
     completed_today = sum(1 for t in today_tasks if t.get("status") == "completed")
     failed_today = sum(1 for t in today_tasks if t.get("status") == "failed")
     waiting_approval = sum(1 for t in tasks if t.get("status") == "waiting_approval")
+    money_summary = get_daily_summary(config)
 
     return {
         "generated_at": datetime.now(timezone.utc).isoformat(),
@@ -223,6 +231,8 @@ def collect_project_status(
         "ram": ram,
         "kill_switch_stopped": is_stopped(config),
         "jarvisd": daemon,
+        "money": money_summary,
+        "money_line": format_daily_line(money_summary),
         "tasks_today": {
             "date": today_utc,
             "queued": queued_count,
@@ -257,6 +267,7 @@ def format_project_status(status: dict[str, Any]) -> str:
             f"completed={tasks.get('completed', 0)}, failed={tasks.get('failed', 0)}, "
             f"waiting_approval={tasks.get('waiting_approval', 0)}"
         ),
+        str(status.get("money_line") or format_daily_line(status.get("money") or {})),
         "Phases:",
     ]
     for p in status.get("phases", []):

@@ -24,4 +24,7 @@ __pycache__/
 .pytest_cache/
 *.pid
 *.lock
+*.db
+*.db-wal
+*.db-shm
 build.log

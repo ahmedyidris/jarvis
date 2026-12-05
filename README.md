@@ -61,6 +61,15 @@ cd ~/jarvis && ./status.sh
   ```bash
   cd ~/jarvis && ./jarvis-report
   ```
+- **Track campaigns, clips, submissions & unpaid earnings (`./jarvis-money`, stored in `data/money.db`):**
+  ```bash
+  cd ~/jarvis && ./jarvis-money campaign add --platform whop --name "Clipping Campaign" --rate 1.5 --deadline 2026-12-06 --status open
+  cd ~/jarvis && ./jarvis-money campaign list
+  cd ~/jarvis && ./jarvis-money campaign show <campaign_id>
+  cd ~/jarvis && ./jarvis-money clip add <campaign_id> ~/jarvis-clips/drafts/clip-highlight.mp4
+  cd ~/jarvis && ./jarvis-money submit <clip_id> --link "https://..." --proof /path/to/proof.png
+  cd ~/jarvis && ./jarvis-money status
+  ```
 - **Check overall project phase completion, tests, git, disk/RAM, `jarvisd`, and today's tasks:**
   ```bash
   cd ~/jarvis && ./jarvis-status
@@ -107,7 +116,7 @@ Jarvis runs safely offline out of the box using local rules and Second Brain sea
 - **Core Settings**: [config.json](file:///home/ahmedyidris/jarvis/config.json) (models, voice, memory, safety RAM limits, schedule, clip size, paper watchlist) and [config/voice-manifest.json](file:///home/ahmedyidris/jarvis/config/voice-manifest.json)
 - **Skills Catalog & On-Demand Loader**: [jarvis/skills.py](file:///home/ahmedyidris/jarvis/jarvis/skills.py) + `~/jarvis/skills/` (`python3 -m jarvis.skills --list` lists all skills by name & description; `python3 -m jarvis.skills --load <skill-name>` prints a skill's `SKILL.md`)
 - **Voice Routing & Arabic Optional Engine**: [jarvis/voice_router.py](file:///home/ahmedyidris/jarvis/jarvis/voice_router.py) (routes by language, accent, and gender with safe default fallback) and [jarvis/engines/egtts.py](file:///home/ahmedyidris/jarvis/jarvis/engines/egtts.py) (optional lazy-loaded Arabic TTS)
-- **Autonomous Queue, Runner & Report**: [jarvis-queue](file:///home/ahmedyidris/jarvis/jarvis-queue) / [jarvis/queue.py](file:///home/ahmedyidris/jarvis/jarvis/queue.py) (`data/queue.json`), [jarvis/runner.py](file:///home/ahmedyidris/jarvis/jarvis/runner.py) (`logs/actions.jsonl` + `logs/runner/YYYY-MM-DD.log`), [jarvis-daemon](file:///home/ahmedyidris/jarvis/jarvis-daemon) (`data/jarvisd.pid`), [jarvis/report.py](file:///home/ahmedyidris/jarvis/jarvis/report.py) / [jarvis-report](file:///home/ahmedyidris/jarvis/jarvis-report), [jarvis-status](file:///home/ahmedyidris/jarvis/jarvis-status) / [jarvis/project_status.py](file:///home/ahmedyidris/jarvis/jarvis/project_status.py)
+- **Autonomous Queue, Runner, Money & Reports**: [jarvis-queue](file:///home/ahmedyidris/jarvis/jarvis-queue) / [jarvis/queue.py](file:///home/ahmedyidris/jarvis/jarvis/queue.py) (`data/queue.json`), [jarvis/runner.py](file:///home/ahmedyidris/jarvis/jarvis/runner.py) (`logs/actions.jsonl` + `logs/runner/YYYY-MM-DD.log`), [jarvis-daemon](file:///home/ahmedyidris/jarvis/jarvis-daemon) (`data/jarvisd.pid`), [jarvis-money](file:///home/ahmedyidris/jarvis/jarvis-money) / [jarvis/money.py](file:///home/ahmedyidris/jarvis/jarvis/money.py) (`data/money.db`), [jarvis/report.py](file:///home/ahmedyidris/jarvis/jarvis/report.py) / [jarvis-report](file:///home/ahmedyidris/jarvis/jarvis-report), [jarvis-status](file:///home/ahmedyidris/jarvis/jarvis-status) / [jarvis/project_status.py](file:///home/ahmedyidris/jarvis/jarvis/project_status.py)
 - **Inventory & Handover Docs**: [docs/INVENTORY.md](file:///home/ahmedyidris/jarvis/docs/INVENTORY.md), [docs/HANDOVER.md](file:///home/ahmedyidris/jarvis/docs/HANDOVER.md)
 - **Task Core & Safe Executor**: [jarvis/core.py](file:///home/ahmedyidris/jarvis/jarvis/core.py) (`python3 -m jarvis.core --goal "..."`, `--list-tools`, `--list-tasks`)
 - **Second Brain Memory**: `~/jarvis/data/memory/` ([index.md](file:///home/ahmedyidris/jarvis/data/memory/index.md), `wiki/`, `raw/`, `log.md`, `memory.sqlite` FTS5 search)

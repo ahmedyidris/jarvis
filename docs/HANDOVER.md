@@ -43,10 +43,11 @@ Old legacy `jarvis-x` docs claimed `91%` completeness (`UNVERIFIED` — later au
 | Phase A–B & Skills: Core Executor, Wiki+FTS5 & 17 Skills | 15% | `done` | 12% | `VERIFIED`: [jarvis/core.py](file:///home/ahmedyidris/jarvis/jarvis/core.py), [jarvis/memory.py](file:///home/ahmedyidris/jarvis/jarvis/memory.py), [jarvis/skills.py](file:///home/ahmedyidris/jarvis/jarvis/skills.py) (17 skills from `jarvis-x`). Missing 3%: `sqlite-vec` semantic search + auto skill loading in runner |
 | Phase C: Voice Layer (Kokoro, Piper, `--loop`, `--voice`, Router, Lazy `egtts`) | 10% | `partial` | 7% | `VERIFIED` tests + `AGY REPORT` live Kokoro WAV (`99,644B`, `trim=False` workaround) + `MIC OK` (`arecord`/`aplay`) + STT `tiny` smoke; `UNVERIFIED` live end-to-end `--voice` conversation turn & `egtts` (`TTS` pkg missing; models at `/mnt/shared/MyFiles/egtts-v0.1` instead of `/mnt/chromeos/...`) + wake word/VAD |
 | Autonomy Layer (`jarvis-queue`, `runner.py`, `jarvis-daemon`, `jarvis-report`) | 15% | `done` | 13% | `VERIFIED`: [jarvis/queue.py](file:///home/ahmedyidris/jarvis/jarvis/queue.py), [jarvis/runner.py](file:///home/ahmedyidris/jarvis/jarvis/runner.py), [jarvis-daemon](file:///home/ahmedyidris/jarvis/jarvis-daemon), [jarvis-report](file:///home/ahmedyidris/jarvis/jarvis-report), supervised run & `0912003` fixes. Missing 2%: clean post-`0912003` supervised re-run + JSON repair |
-| Revenue & Outreach Layer (Captions, Batching, Money Tracker, Notifications) | 10% | `not started` | 0% | `UNVERIFIED`: `auto-editor`, captions burn-in, campaign/inbox watchers, revenue SQLite ledger, Telegram notifications not yet built |
-| **TOTAL RE-WEIGHTED COMPLETION** | **100%** | — | **75%** | Computed identically by `./jarvis-status` (`VERIFIED`: 26/26 pytest pass) |
+| Money Tracker (`jarvis-money`, `data/money.db`, daily line in report/status) | 4% | `done` | 4% | `VERIFIED`: [jarvis/money.py](file:///home/ahmedyidris/jarvis/jarvis/money.py), [jarvis-money](file:///home/ahmedyidris/jarvis/jarvis-money) (`sqlite3` schema, campaign/clip/submit/status CLI + tests) |
+| Clip Batching, Captions & Campaign Outreach | 6% | `not started` | 0% | `UNVERIFIED`: `auto-editor`, captions burn-in, campaign/inbox watchers, Telegram notifications not yet built |
+| **TOTAL RE-WEIGHTED COMPLETION** | **100%** | — | **79%** | Computed identically by `./jarvis-status` (`VERIFIED`: 28/28 pytest pass) |
 
-*(Note: Core platform & safety scaffolding across Phases 0–5, 7, A–B, D–E & Autonomy is ~83% of its own slice; overall product completion toward an automated income-earning assistant is **75%** weighted.)*
+*(Note: Core platform, safety, autonomy, and money ledger scaffolding is largely complete; overall product completion toward an automated income-earning assistant is **79%** weighted.)*
 
 ---
 

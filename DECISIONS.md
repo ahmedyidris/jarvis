@@ -115,3 +115,7 @@
 29. **Project status command (`./jarvis-status`) and epistemic docs (`docs/INVENTORY.md`, `docs/HANDOVER.md`)**:
    - **Decision**: Added `jarvis/project_status.py` and `./jarvis-status` computing phase readiness, weighted completion (`75%`), `pytest --collect-only` count, git branch/commit, disk/RAM headroom, `jarvisd` PID verification, and today's queue counts. Wrote `docs/INVENTORY.md` (all `>100 MB` home directories and old projects/backups/caches sorted by `du -sb`, read-only) and `docs/HANDOVER.md` with explicit `VERIFIED` / `AGY REPORT` / `UNVERIFIED` tags.
    - **Reason**: Gives a single fast health/progress command and an honest audit baseline without inflating completion percentages or deleting any user files.
+
+30. **SQLite money ledger (`jarvis/money.py`, `./jarvis-money`) and daily line alerts**:
+   - **Decision**: Implemented `jarvis/money.py` and `./jarvis-money` using Python stdlib `sqlite3` only (`data/money.db`, auto-created schema for `campaigns` and `clips`, ignored via `*.db*` in `.gitignore`), supporting `campaign {add|list|show}`, `clip add`, `submit`, `mark-paid`, and `status`. Integrated the single-line daily summary (due today, submitted unpaid, submission windows closing within 24h via `deadline` or `attached_at + submission_window_minutes`) into both `./jarvis-report` and `./jarvis-status`, updating weighted project completion to `79%`.
+   - **Reason**: Tracks campaign caps, deadlines, submission windows, links, and unpaid earnings locally without adding dependencies or leaking payout data to git.
