@@ -36,7 +36,7 @@ CREATE TABLE IF NOT EXISTS campaigns (
 
 CREATE TABLE IF NOT EXISTS clips (
     id TEXT PRIMARY KEY,
-    campaign_id TEXT NOT NULL,
+    campaign_id TEXT,
     clip_path TEXT NOT NULL,
     status TEXT NOT NULL DEFAULT 'attached' CHECK (status IN ('attached', 'submitted', 'paid', 'rejected')),
     attached_at TEXT NOT NULL,
@@ -48,6 +48,47 @@ CREATE TABLE IF NOT EXISTS clips (
     FOREIGN KEY (campaign_id) REFERENCES campaigns(id)
 );
 """
+
+
+def _ensure_nullable_clip_campaign(conn: sqlite3.Connection) -> None:
+    """Migrate legacy clips tables where campaign_id was NOT NULL to allow standalone finished clips."""
+    cols = conn.execute("PRAGMA table_info(clips)").fetchall()
+    camp_col = next((c for c in cols if c["name"] == "campaign_id"), None)
+    if camp_col is None or int(camp_col["notnull"]) == 0:
+        return
+    conn.execute("PRAGMA foreign_keys = OFF;")
+    try:
+        conn.executescript(
+            """
+            BEGIN;
+            CREATE TABLE clips_migrated (
+                id TEXT PRIMARY KEY,
+                campaign_id TEXT,
+                clip_path TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'attached' CHECK (status IN ('attached', 'submitted', 'paid', 'rejected')),
+                attached_at TEXT NOT NULL,
+                submission_link TEXT,
+                submitted_at TEXT,
+                proof_path TEXT,
+                payout_amount REAL DEFAULT 0.0,
+                paid_at TEXT,
+                FOREIGN KEY (campaign_id) REFERENCES campaigns(id)
+            );
+            INSERT INTO clips_migrated (
+                id, campaign_id, clip_path, status, attached_at,
+                submission_link, submitted_at, proof_path, payout_amount, paid_at
+            )
+            SELECT
+                id, campaign_id, clip_path, status, attached_at,
+                submission_link, submitted_at, proof_path, payout_amount, paid_at
+            FROM clips;
+            DROP TABLE clips;
+            ALTER TABLE clips_migrated RENAME TO clips;
+            COMMIT;
+            """
+        )
+    finally:
+        conn.execute("PRAGMA foreign_keys = ON;")
 
 
 def resolve_db_path(
@@ -74,6 +115,7 @@ def _connect(
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON;")
     conn.executescript(_SCHEMA_SQL)
+    _ensure_nullable_clip_campaign(conn)
     return conn
 
 
@@ -211,7 +253,7 @@ def show_campaign(
 
 
 def add_clip(
-    campaign_id: str,
+    campaign_id: str | None,
     clip_path: str | Path,
     *,
     clip_id: str | None = None,
@@ -219,29 +261,84 @@ def add_clip(
     cfg: dict[str, Any] | None = None,
     db_path: Path | str | None = None,
 ) -> dict[str, Any]:
-    """Attach a clip file path to an existing campaign."""
+    """Attach a finished clip path to a campaign (or leave campaign_id NULL when standalone)."""
     raw_path = str(clip_path or "").strip()
     if not raw_path:
         raise ValueError("clip_path must not be empty")
     expanded_path = str(Path(os.path.expanduser(raw_path)))
 
+    clean_camp_id = str(campaign_id).strip() if campaign_id is not None else ""
+    db_camp_id: str | None = clean_camp_id or None
+
     now = _parse_dt(attached_at) or _utc_now()
     clip_uid = (clip_id or "").strip() or f"clip_{now.strftime('%Y%m%dT%H%M%SZ')}_{uuid.uuid4().hex[:6]}"
 
     with _connect(cfg, db_path=db_path) as conn:
-        camp = conn.execute("SELECT id FROM campaigns WHERE id = ?", (campaign_id,)).fetchone()
-        if camp is None:
-            raise KeyError(f"Campaign {campaign_id!r} not found")
+        if db_camp_id is not None:
+            camp = conn.execute("SELECT id FROM campaigns WHERE id = ?", (db_camp_id,)).fetchone()
+            if camp is None:
+                raise KeyError(f"Campaign {db_camp_id!r} not found")
+        else:
+            existing = conn.execute(
+                "SELECT * FROM clips WHERE clip_path = ? AND campaign_id IS NULL LIMIT 1",
+                (expanded_path,),
+            ).fetchone()
+            if existing is not None:
+                return dict(existing)
+
         conn.execute(
             """
             INSERT INTO clips (id, campaign_id, clip_path, status, attached_at)
             VALUES (?, ?, ?, 'attached', ?)
             """,
-            (clip_uid, campaign_id, expanded_path, now.isoformat()),
+            (clip_uid, db_camp_id, expanded_path, now.isoformat()),
         )
         conn.commit()
         row = conn.execute("SELECT * FROM clips WHERE id = ?", (clip_uid,)).fetchone()
     return dict(row)
+
+
+def record_finished_clip(
+    clip_path: str | Path,
+    *,
+    campaign_id: str | None = None,
+    clip_id: str | None = None,
+    attached_at: str | None = None,
+    cfg: dict[str, Any] | None = None,
+    db_path: Path | str | None = None,
+) -> dict[str, Any]:
+    """Record a finished clip in data/money.db (with campaign_id=NULL when standalone)."""
+    return add_clip(
+        campaign_id,
+        clip_path,
+        clip_id=clip_id,
+        attached_at=attached_at,
+        cfg=cfg,
+        db_path=db_path,
+    )
+
+
+def list_clips(
+    campaign_id: str | None = None,
+    *,
+    unassigned_only: bool = False,
+    cfg: dict[str, Any] | None = None,
+    db_path: Path | str | None = None,
+) -> list[dict[str, Any]]:
+    """List recorded clips, optionally filtered by campaign_id or campaign_id IS NULL."""
+    with _connect(cfg, db_path=db_path) as conn:
+        if unassigned_only:
+            rows = conn.execute(
+                "SELECT * FROM clips WHERE campaign_id IS NULL ORDER BY attached_at DESC"
+            ).fetchall()
+        elif campaign_id is not None:
+            rows = conn.execute(
+                "SELECT * FROM clips WHERE campaign_id = ? ORDER BY attached_at DESC",
+                (campaign_id,),
+            ).fetchall()
+        else:
+            rows = conn.execute("SELECT * FROM clips ORDER BY attached_at DESC").fetchall()
+    return [dict(r) for r in rows]
 
 
 def record_submission(
@@ -359,8 +456,9 @@ def get_daily_summary(
 
     submitted_unpaid: list[dict[str, Any]] = []
     for clip in clips:
-        camp = campaign_by_id.get(clip["campaign_id"], {})
-        camp_name = camp.get("name", clip["campaign_id"])
+        cid = clip.get("campaign_id")
+        camp = campaign_by_id.get(cid, {}) if cid else {}
+        camp_name = camp.get("name") or cid or "unassigned"
         if clip.get("status") == "submitted" and not clip.get("paid_at"):
             submitted_unpaid.append(
                 {

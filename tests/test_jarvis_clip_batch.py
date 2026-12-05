@@ -31,6 +31,7 @@ from jarvis.clipper import (
     select_sentence_segments,
 )
 from jarvis.config import load_config
+from jarvis.money import list_campaigns, list_clips
 
 
 def _make_batch_cfg(base_dir: Path) -> dict:
@@ -176,6 +177,14 @@ class ClipBatchTests(unittest.TestCase):
         self.assertEqual(loaded["entries"][1]["gate"], "error")
         self.assertTrue(loaded["entries"][1]["error"])
         self.assertEqual(loaded["entries"][2]["gate"], "passed")
+
+        # Finished clips recorded in money.db with campaign_id left empty (NULL).
+        db_file = data_dir / "money.db"
+        self.assertTrue(db_file.is_file())
+        self.assertEqual(list_campaigns(db_path=db_file), [])
+        recorded = list_clips(unassigned_only=True, db_path=db_file)
+        self.assertEqual(len(recorded), 2)
+        self.assertTrue(all(r["campaign_id"] is None for r in recorded))
 
     def test_clipper_cli_batch_flag_delegates_to_clip_batch(self) -> None:
         with patch("jarvis.clip_batch.run_clip_batch", return_value={"clips_seen": 0}) as mock_batch:

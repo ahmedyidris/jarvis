@@ -23,6 +23,7 @@ from jarvis.clipper import (
     transcribe_video,
 )
 from jarvis.config import ensure_runtime_dirs, get_path, load_config, setup_logger
+from jarvis.money import record_finished_clip
 from jarvis.safety import assert_not_stopped, redact_text, require_ram_headroom, sanitize_record
 
 
@@ -167,6 +168,7 @@ def run_clip_batch(
 
             rendered_paths: list[str] = []
             verification_pngs: list[str] = []
+            ledger_ids: list[str] = []
             caption_events = 0
             renderer = caption_renderer or render_window_captions
             for idx, win in enumerate(windows, start=1):
@@ -190,12 +192,22 @@ def run_clip_batch(
                         verification_pngs.append(str(cap_info["verification_png"]))
                 rendered_paths.append(str(out_path))
                 if ledger_recorder is not None:
-                    ledger_recorder(out_path, win, config, log)
+                    rec_row = ledger_recorder(out_path, win, config, log)
+                else:
+                    rec_row = record_finished_clip(
+                        out_path,
+                        campaign_id=None,
+                        cfg=config,
+                        db_path=out_data / "money.db",
+                    )
+                if isinstance(rec_row, dict) and rec_row.get("id"):
+                    ledger_ids.append(str(rec_row["id"]))
 
             entry["segments_produced"] = len(rendered_paths)
             entry["output_paths"] = rendered_paths
             entry["caption_events"] = caption_events
             entry["verification_pngs"] = verification_pngs
+            entry["ledger_clip_ids"] = ledger_ids
             outputs_total += len(rendered_paths)
 
             if rendered_paths:

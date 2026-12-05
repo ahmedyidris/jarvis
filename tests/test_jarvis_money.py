@@ -222,6 +222,47 @@ class JarvisMoneyTests(unittest.TestCase):
             self.assertIn("Shorts Test", buf[-1])
             self.assertIn("submitted unpaid", buf[-1])
 
+    def test_standalone_finished_clip_allows_null_campaign_and_migrates_legacy_db(self) -> None:
+        db_file = self.tmp / "data" / "money.db"
+        db_file.parent.mkdir(parents=True, exist_ok=True)
+        # Seed a legacy clips table where campaign_id was NOT NULL.
+        with sqlite3.connect(str(db_file)) as conn:
+            conn.executescript(
+                """
+                CREATE TABLE campaigns (
+                    id TEXT PRIMARY KEY, platform TEXT NOT NULL, name TEXT NOT NULL,
+                    rate_per_1k_views REAL NOT NULL DEFAULT 0.0, cap REAL, budget_remaining REAL,
+                    deadline TEXT, submission_window_minutes INTEGER,
+                    required_hashtags TEXT NOT NULL DEFAULT '', required_disclosure TEXT NOT NULL DEFAULT '',
+                    audience_rule TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'open',
+                    created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+                );
+                CREATE TABLE clips (
+                    id TEXT PRIMARY KEY, campaign_id TEXT NOT NULL, clip_path TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'attached', attached_at TEXT NOT NULL,
+                    submission_link TEXT, submitted_at TEXT, proof_path TEXT,
+                    payout_amount REAL DEFAULT 0.0, paid_at TEXT
+                );
+                """
+            )
+
+        finished_clip = self.tmp / "drafts" / "clip_1_abcd1234.mp4"
+        finished_clip.parent.mkdir(parents=True, exist_ok=True)
+        finished_clip.write_bytes(b"mp4")
+
+        row = money.record_finished_clip(finished_clip, campaign_id=None, cfg=self.cfg)
+        self.assertIsNone(row["campaign_id"])
+        self.assertEqual(row["clip_path"], str(finished_clip))
+        self.assertEqual(row["status"], "attached")
+        self.assertEqual(money.list_campaigns(cfg=self.cfg), [])
+
+        # Re-recording the same standalone clip path stays idempotent.
+        row_again = money.record_finished_clip(finished_clip, cfg=self.cfg)
+        self.assertEqual(row_again["id"], row["id"])
+        unassigned = money.list_clips(unassigned_only=True, cfg=self.cfg)
+        self.assertEqual(len(unassigned), 1)
+        self.assertIn("0 submitted unpaid", money.daily_money_line(self.cfg).lower())
+
 
 if __name__ == "__main__":
     unittest.main()
