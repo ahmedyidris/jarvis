@@ -28,7 +28,7 @@ try:
 except ImportError:  # pragma: no cover - Windows fallback
     fcntl = None  # type: ignore[assignment]
 
-from jarvis.config import get_path, load_config
+from jarvis.config import get_path, get_user_home, load_config
 
 SCHEMA_VERSION = "jarvis.action.v1"
 AUDIT_GENESIS_HASH = "0" * 64
@@ -84,7 +84,7 @@ def redact_text(text: str, *, preserve_home: bool = False) -> str:
             cleaned = pattern.sub("[REDACTED]", cleaned)
     if not preserve_home:
         try:
-            home_str = str(Path.home())
+            home_str = str(get_user_home())
             if home_str and home_str in cleaned:
                 cleaned = cleaned.replace(home_str, "<home>")
         except Exception:

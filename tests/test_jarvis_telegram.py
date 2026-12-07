@@ -168,3 +168,28 @@ class TelegramBotTests(unittest.TestCase):
         for blob in (err_str, logged, log_file_txt):
             self.assertNotIn(self.token, blob)
             self.assertIn("[REDACTED]", blob)
+
+    def test_status_survives_cleared_home_environment(self) -> None:
+        sent_messages: list[dict] = []
+        updates_queue = [
+            {"update_id": 30, "message": {"chat": {"id": int(self.allowed_chat)}, "text": "/status"}},
+        ]
+
+        def fake_urlopen(req, timeout=35):
+            if req.full_url.endswith("/getUpdates"):
+                return _FakeHTTPResp({"ok": True, "result": updates_queue})
+            if req.full_url.endswith("/sendMessage"):
+                sent_messages.append(json.loads(req.data.decode("utf-8")))
+                return _FakeHTTPResp({"ok": True, "result": {"message_id": len(sent_messages)}})
+            raise AssertionError(f"Unexpected URL {req.full_url}")
+
+        env = {"TELEGRAM_BOT_TOKEN": self.token, "TELEGRAM_CHAT_ID": self.allowed_chat}
+        with mock.patch.dict(os.environ, env, clear=True):
+            with mock.patch("pathlib.Path.home", side_effect=RuntimeError("Could not determine home directory.")):
+                with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
+                    out = telegram_bot.poll_once(self.cfg, offset=0)
+
+        self.assertEqual(out["handled"], 1)
+        self.assertEqual(len(sent_messages), 1)
+        self.assertIn("Proof Ladder:", sent_messages[0]["text"])
+        self.assertNotIn("Could not determine home directory.", sent_messages[0]["text"])

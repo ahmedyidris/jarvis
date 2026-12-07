@@ -23,7 +23,7 @@ import uuid
 import zipfile
 
 from jarvis.approvals import require_or_queue
-from jarvis.config import get_path, load_config
+from jarvis.config import get_path, get_user_home, load_config
 from jarvis.health import read_disk_status
 from jarvis.rag import get_rag_status
 from jarvis.safety import (
@@ -488,7 +488,7 @@ def _allowed_clean_roots(cfg: dict[str, Any]) -> list[Path]:
         get_path(cfg, "clips_root").resolve(strict=False),
         get_path(cfg, "clips_drafts").resolve(strict=False),
     ]
-    user_cache = (Path.home() / ".cache").resolve(strict=False)
+    user_cache = (get_user_home() / ".cache").resolve(strict=False)
     # Only include ~/.cache if it is not equal to any disallowed system root
     if str(user_cache) not in ("/", "/root"):
         allowed.append(user_cache)
@@ -536,7 +536,7 @@ def _validate_clean_root(raw_root: str | Path, cfg: dict[str, Any]) -> Path:
                 )
 
     # Reject broad /home or UserProfile parent itself
-    home_res = Path.home().resolve(strict=False)
+    home_res = get_user_home().resolve(strict=False)
     if resolved == home_res or resolved == home_res.parent:
         raise UnsafeRootError(
             f"Refusing broad user root path: {redact_text(str(resolved), preserve_home=True)}"

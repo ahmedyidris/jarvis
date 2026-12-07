@@ -7,6 +7,8 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+from jarvis.config import get_user_home
+
 try:
     import requests
 except ImportError:
@@ -80,15 +82,16 @@ def _key(cfg=None):
     k = (os.environ.get("GROQ_API_KEY") or "").strip()
     if k:
         return k
+    user_home = get_user_home()
     candidates = [
-        Path.home() / "jarvis" / n
+        user_home / "jarvis" / n
         for n in [".env", ".env.local", "config.yaml", "config.yml", "config.json"]
     ]
     if isinstance(cfg, dict):
         env_cfg = (cfg.get("_resolved_paths") or {}).get("env_file") or (cfg.get("paths") or {}).get("env_file")
         if env_cfg:
             candidates.append(Path(str(env_cfg)).expanduser())
-    candidates.append(Path.home() / ".config" / "jarvis" / ".env")
+    candidates.append(user_home / ".config" / "jarvis" / ".env")
     for p in candidates:
         if p.is_file():
             m = re.search(r"gsk_[A-Za-z0-9_-]{20,}", p.read_text(errors="ignore"))
@@ -131,7 +134,8 @@ def load_vocab(cfg=None, vocab_path=None, *, language: str | None = None):
         paths_cfg = cfg.get("paths") if isinstance(cfg.get("paths"), dict) else {}
         resolved_cfg = cfg.get("_resolved_paths") if isinstance(cfg.get("_resolved_paths"), dict) else {}
         jarvis_home = resolved_cfg.get("jarvis_home") or paths_cfg.get("jarvis_home")
-        base_home = Path(str(jarvis_home)).expanduser() if jarvis_home else (Path.home() / "jarvis")
+        user_home = get_user_home()
+        base_home = Path(str(jarvis_home)).expanduser() if jarvis_home else (user_home / "jarvis")
         if lang_norm == "ar":
             candidates.append(base_home / "asr_vocab_ar.txt")
         vocab_file = clips_cfg.get("asr_vocab_file") or paths_cfg.get("asr_vocab_file")
@@ -139,9 +143,10 @@ def load_vocab(cfg=None, vocab_path=None, *, language: str | None = None):
             candidates.append(Path(str(vocab_file)).expanduser())
         candidates.append(base_home / "asr_vocab.txt")
     else:
+        user_home = get_user_home()
         if lang_norm == "ar":
-            candidates.append(Path.home() / "jarvis" / "asr_vocab_ar.txt")
-        candidates.append(Path.home() / "jarvis" / "asr_vocab.txt")
+            candidates.append(user_home / "jarvis" / "asr_vocab_ar.txt")
+        candidates.append(user_home / "jarvis" / "asr_vocab.txt")
 
     for p in candidates:
         if p.is_file():

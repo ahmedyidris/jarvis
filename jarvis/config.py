@@ -14,7 +14,7 @@ DEFAULT_CONFIG_PATH = DEFAULT_HOME / "config.json"
 _LEGACY_DEV_HOME = "/home/ahmedyidris/jarvis"
 
 
-def _safe_home() -> Path:
+def get_user_home() -> Path:
     """Return Path.home() with safe fallback if home env vars are cleared on Windows."""
     try:
         return Path.home()
@@ -29,6 +29,9 @@ def _safe_home() -> Path:
         if raw:
             return Path(raw)
         return DEFAULT_HOME
+
+
+_safe_home = get_user_home
 
 
 def _expand(path_str: str, base_dir: Path) -> Path:

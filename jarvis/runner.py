@@ -30,7 +30,7 @@ from typing import Any, Callable
 from jarvis import queue as task_queue
 from jarvis.approvals import request_approval
 from jarvis.brain import GroqBrain
-from jarvis.config import ensure_runtime_dirs, get_path, load_config
+from jarvis.config import ensure_runtime_dirs, get_path, get_user_home, load_config
 from jarvis.safety import (
     KillSwitchActiveError,
     append_action,
@@ -170,8 +170,9 @@ def _is_sensitive_path(path: Path, cfg: dict[str, Any]) -> bool:
     name_lower = resolved.name.lower()
     if name_lower == ".env" or name_lower.startswith(".env.") or name_lower.endswith(".env"):
         return True
-    home_ssh = Path.home().resolve() / ".ssh"
-    home_aws = Path.home().resolve() / ".aws"
+    user_home = get_user_home().resolve()
+    home_ssh = user_home / ".ssh"
+    home_aws = user_home / ".aws"
     env_file = get_path(cfg, "env_file").resolve()
     if resolved == env_file or _is_relative_to(resolved, env_file.parent):
         return True
@@ -202,7 +203,7 @@ def _expand_user_prefix(raw_text: str) -> tuple[str, bool]:
     raw_home = (
         os.environ.get("HOME", "").strip()
         or os.environ.get("USERPROFILE", "").strip()
-        or str(Path.home())
+        or str(get_user_home())
         or USER_HOME_DEFAULT
     )
     home_norm = Path(raw_home).as_posix().rstrip("/") or raw_home.rstrip("/\\")
