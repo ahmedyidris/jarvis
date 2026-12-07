@@ -23,7 +23,7 @@ from typing import Any, Callable, Dict, Iterator, List
 import uuid
 
 from jarvis.config import ensure_runtime_dirs, get_path, load_config
-from jarvis.safety import sanitize_record
+from jarvis.safety import is_pid_alive, sanitize_record
 
 MAX_ATTEMPTS = 3
 _builtin_list = list
@@ -337,13 +337,7 @@ def update_progress(
 
 
 def _default_pid_alive(pid: int | None) -> bool:
-    if not pid or int(pid) <= 0:
-        return False
-    try:
-        os.kill(int(pid), 0)
-        return True
-    except OSError:
-        return False
+    return is_pid_alive(pid)
 
 
 def _stuck_reason(

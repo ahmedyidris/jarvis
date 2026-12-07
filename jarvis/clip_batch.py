@@ -24,7 +24,7 @@ from jarvis.clipper import (
 )
 from jarvis.config import ensure_runtime_dirs, get_path, load_config, setup_logger
 from jarvis.money import record_finished_clip
-from jarvis.safety import assert_not_stopped, redact_text, sanitize_record
+from jarvis.safety import assert_not_stopped, is_pid_alive, redact_text, sanitize_record
 
 
 def file_sha256(path: Path) -> str:
@@ -109,13 +109,7 @@ def _move_file_atomic(src_file: Path, dst_file: Path) -> None:
 
 
 def _pid_is_alive(pid: int | None) -> bool:
-    if not pid or int(pid) <= 0:
-        return False
-    try:
-        os.kill(int(pid), 0)
-        return True
-    except OSError:
-        return False
+    return is_pid_alive(pid)
 
 
 def _cleanup_stale_stage_files(drafts_dir: Path, active_pid: int) -> None:

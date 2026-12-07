@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+import ctypes
 from datetime import datetime, timedelta, timezone
 import io
 import json
@@ -11,10 +12,11 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import MagicMock, patch
 
-from jarvis import clip_batch, posts, queue as task_queue, resilience, runner as task_runner, scheduler, status
+from jarvis import clip_batch, diagnostics, posts, queue as task_queue, resilience, runner as task_runner, safety, scheduler, status
 from jarvis.clipper import VideoInfo
 from jarvis.config import load_config
 
@@ -500,6 +502,77 @@ class ResilienceTests(unittest.TestCase):
             ran_enabled = scheduler.run_due_jobs(enabled_cfg, test_logger)
         self.assertEqual(ran_enabled, 1)
         self.assertTrue(any("jarvis.posts" in " ".join(c) and "--weekly" in c for c in ran_cmds))
+
+    def test_is_pid_alive_windows_never_calls_os_kill(self) -> None:
+        # Real current process PID must always report alive on POSIX and Windows without killing pytest.
+        self.assertTrue(safety.is_pid_alive(os.getpid()))
+        self.assertFalse(safety.is_pid_alive(None))
+        self.assertFalse(safety.is_pid_alive(0))
+        self.assertFalse(safety.is_pid_alive(-42))
+        self.assertFalse(safety.is_pid_alive(True))
+        self.assertFalse(safety.is_pid_alive("not-a-pid"))
+
+        # Guarded Windows emulation: OpenProcess + GetExitCodeProcess handle all cases, never os.kill(..., 0)
+        closed_handles: list[int] = []
+        state = {"handle": 0x123, "exit_ok": 1, "exit_code": 259, "last_error": 0}
+
+        def _fake_open_process(_access: int, _inherit: bool, _pid: int) -> int:
+            return int(state["handle"])
+
+        def _fake_get_exit_code(_handle: int, exit_code_ptr) -> int:
+            if hasattr(exit_code_ptr, "_obj"):
+                exit_code_ptr._obj.value = int(state["exit_code"])
+            return int(state["exit_ok"])
+
+        def _fake_close_handle(handle: int) -> int:
+            closed_handles.append(int(handle))
+            return 1
+
+        fake_kernel32 = SimpleNamespace(
+            OpenProcess=_fake_open_process,
+            GetExitCodeProcess=_fake_get_exit_code,
+            CloseHandle=_fake_close_handle,
+            GetLastError=lambda: int(state["last_error"]),
+        )
+        fake_windll = SimpleNamespace(kernel32=fake_kernel32)
+
+        with (
+            patch.object(safety.os, "name", "nt"),
+            patch.object(ctypes, "windll", fake_windll, create=True),
+            patch.object(os, "kill", side_effect=AssertionError("os.kill(..., 0) must never run on Windows")),
+        ):
+            # 1) STILL_ACTIVE (259) -> alive, handle closed, all wrapper callers delegate cleanly
+            self.assertTrue(safety.is_pid_alive(4321))
+            self.assertEqual(closed_handles, [0x123])
+            self.assertTrue(task_queue._default_pid_alive(4321))
+            self.assertTrue(resilience.is_pid_alive(4321))
+            self.assertTrue(clip_batch._pid_is_alive(4321))
+
+            # 2) Exited process exit code (0) -> not alive, handle still closed
+            closed_handles.clear()
+            state["exit_code"] = 0
+            self.assertFalse(safety.is_pid_alive(4321))
+            self.assertEqual(closed_handles, [0x123])
+
+            # 3) OpenProcess failure with ERROR_ACCESS_DENIED (5) -> process exists
+            state["handle"] = 0
+            state["last_error"] = 5
+            self.assertTrue(safety.is_pid_alive(4321))
+
+            # 4) OpenProcess failure with ERROR_INVALID_PARAMETER (87) -> dead/nonexistent
+            state["last_error"] = 87
+            self.assertFalse(safety.is_pid_alive(4321))
+
+            # 5) Daemon runtime check skips /proc and avoids os.kill on Windows
+            pid_file = self.tmp / "data" / "jarvisd.pid"
+            pid_file.parent.mkdir(parents=True, exist_ok=True)
+            pid_file.write_text("4321\n", encoding="utf-8")
+            state["handle"] = 0x456
+            state["exit_code"] = 259
+            self.assertEqual(diagnostics._check_daemon_runtime(self.cfg), {"running": True, "pid": 4321})
+
+            # 6) PID > DWORD max is safely rejected
+            self.assertFalse(safety.is_pid_alive(0x1_0000_0000))
 
 
 if __name__ == "__main__":

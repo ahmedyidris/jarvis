@@ -21,7 +21,7 @@ from jarvis.health import read_disk_status
 from jarvis.money import format_daily_line, format_proof_ladder, get_daily_summary, get_proof_ladder
 from jarvis.providers.gemini import GeminiProvider, GeminiProviderError
 from jarvis.rag import format_rag_status_line, get_rag_status
-from jarvis.safety import is_stopped, read_meminfo, redact_text
+from jarvis.safety import is_pid_alive, is_stopped, read_meminfo, redact_text
 
 
 _PHASE_SPECS: list[dict[str, Any]] = [
@@ -300,20 +300,19 @@ def _check_jarvisd(cfg: dict[str, Any]) -> dict[str, Any]:
     if not raw.isdigit():
         return {"running": False, "pid": None, "pid_file": str(pid_path)}
     pid = int(raw)
-    proc_cmd = Path(f"/proc/{pid}/cmdline")
-    if proc_cmd.is_file():
-        try:
-            cmd = proc_cmd.read_bytes().replace(b"\x00", b" ").decode("utf-8", "replace")
-            if "jarvis.runner" in cmd:
-                return {"running": True, "pid": pid, "pid_file": str(pid_path)}
-        except OSError:
-            pass
-    elif not Path("/proc").is_dir():
-        try:
-            os.kill(pid, 0)
+    if os.name != "nt":
+        proc_cmd = Path(f"/proc/{pid}/cmdline")
+        if proc_cmd.is_file():
+            try:
+                cmd = proc_cmd.read_bytes().replace(b"\x00", b" ").decode("utf-8", "replace")
+                if "jarvis.runner" in cmd:
+                    return {"running": True, "pid": pid, "pid_file": str(pid_path)}
+            except OSError:
+                pass
+        elif not Path("/proc").is_dir() and is_pid_alive(pid):
             return {"running": True, "pid": pid, "pid_file": str(pid_path)}
-        except (OSError, SystemError):
-            pass
+    elif is_pid_alive(pid):
+        return {"running": True, "pid": pid, "pid_file": str(pid_path)}
     return {"running": False, "pid": pid, "pid_file": str(pid_path)}
 
 

@@ -11,7 +11,7 @@ from typing import Any, Callable
 
 from jarvis import queue as task_queue
 from jarvis.config import ensure_runtime_dirs, get_path, load_config
-from jarvis.safety import is_stopped, sanitize_record
+from jarvis.safety import is_pid_alive as _os_pid_alive, is_stopped, sanitize_record
 
 DEFAULT_GAP_THRESHOLD_SECONDS = 120.0
 DEFAULT_STUCK_SECONDS = 2700.0
@@ -40,20 +40,17 @@ def _parse_iso(raw: str | None) -> datetime | None:
 
 def is_pid_alive(pid: int | None) -> bool:
     """Return True if a Jarvis worker PID appears alive on this host."""
-    if not pid or pid <= 0:
+    if not _os_pid_alive(pid):
         return False
-    try:
-        os.kill(int(pid), 0)
-    except OSError:
-        return False
-    cmdline_file = Path(f"/proc/{int(pid)}/cmdline")
-    if cmdline_file.is_file():
-        try:
-            cmd = cmdline_file.read_bytes().replace(b"\x00", b" ").decode("utf-8", "replace")
-            if cmd and ("jarvis" not in cmd and "python" not in cmd and "pytest" not in cmd):
-                return False
-        except OSError:
-            pass
+    if os.name != "nt":
+        cmdline_file = Path(f"/proc/{int(pid)}/cmdline")
+        if cmdline_file.is_file():
+            try:
+                cmd = cmdline_file.read_bytes().replace(b"\x00", b" ").decode("utf-8", "replace")
+                if cmd and ("jarvis" not in cmd and "python" not in cmd and "pytest" not in cmd):
+                    return False
+            except OSError:
+                pass
     return True
 
 
