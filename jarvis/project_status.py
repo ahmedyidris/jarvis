@@ -308,6 +308,12 @@ def _check_jarvisd(cfg: dict[str, Any]) -> dict[str, Any]:
                 return {"running": True, "pid": pid, "pid_file": str(pid_path)}
         except OSError:
             pass
+    elif not Path("/proc").is_dir():
+        try:
+            os.kill(pid, 0)
+            return {"running": True, "pid": pid, "pid_file": str(pid_path)}
+        except (OSError, SystemError):
+            pass
     return {"running": False, "pid": pid, "pid_file": str(pid_path)}
 
 

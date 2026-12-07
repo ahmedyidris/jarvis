@@ -1,0 +1,63 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "jarvis-assistant"
+version = "1.0.0"
+description = "Local-first, zero-trust, cross-platform autonomous AI assistant and diagnostic engine"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [
+  { name = "Ahmed Y. Idris" },
+]
+keywords = ["ai-assistant", "diagnostics", "local-first", "zero-trust", "rag", "automation"]
+classifiers = [
+  "Development Status :: 5 - Production/Stable",
+  "Environment :: Console",
+  "Intended Audience :: Developers",
+  "Intended Audience :: System Administrators",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: System :: Monitoring",
+  "Topic :: Security",
+]
+# Strict zero-dependency stdlib runtime core
+dependencies = []
+
+[project.optional-dependencies]
+voice = [
+  "faster-whisper>=1.2.1",
+  "ctranslate2>=4.8.1",
+  "onnxruntime>=1.28.0",
+  "kokoro-onnx>=0.3.9",
+  "soundfile>=0.14.0",
+  "numpy>=2.0.0",
+  "piper-tts>=1.6.0",
+]
+dev = [
+  "pytest>=8.0",
+]
+
+[project.scripts]
+jarvis = "jarvis.cli:main"
+jarvis-diag = "jarvis.diagnostics:main"
+jarvis-propose = "jarvis.self_improve:main"
+jarvis-sec-audit = "jarvis.security_audit:main"
+jarvis-status = "jarvis.project_status:main"
+jarvis-dashboard = "jarvis.web_dashboard:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["jarvis*"]
+
+[tool.setuptools.package-data]
+jarvis = ["static/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -13,7 +13,10 @@ import json
 import os
 from pathlib import Path
 import re
-import resource
+try:
+    import resource
+except ImportError:  # pragma: no cover - Windows fallback
+    resource = None  # type: ignore[assignment]
 import sys
 from typing import Any
 
@@ -358,6 +361,8 @@ def apply_process_memory_cap(
     cap_mb = int(max_mb or config.get("health", {}).get("process_memory_cap_mb", 1536))
     if cap_mb <= 0:
         return {"applied": False, "reason": "disabled"}
+    if resource is None or not hasattr(resource, "RLIMIT_DATA"):
+        return {"applied": False, "reason": "resource_unavailable", "cap_mb": cap_mb}
 
     cap_bytes = cap_mb * 1024 * 1024
     try:
