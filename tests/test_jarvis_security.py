@@ -290,10 +290,21 @@ class SecurityHardeningTests(unittest.TestCase):
             self.assertIn(marker, sec_txt)
 
         ci_txt = ci_yml.read_text(encoding="utf-8")
-        self.assertIn('python-version: "3.11"', ci_txt)
-        self.assertIn("pull_request:", ci_txt)
-        self.assertIn("pytest", ci_txt)
-        self.assertIn("jarvis-sec-audit", ci_txt)
+        for expected in (
+            "ubuntu-latest",
+            "macos-latest",
+            "windows-latest",
+            '"3.11"',
+            '"3.12"',
+            "fail-fast: false",
+            "pull_request:",
+            "pip install --no-deps -e .",
+            "jarvis-sec-audit",
+            "python -m jarvis.security_audit --json",
+            "pytest",
+        ):
+            self.assertIn(expected, ci_txt)
+        self.assertNotIn("secrets.", ci_txt)
 
         real_audit = security_audit.run_security_audit(
             self.cfg,
