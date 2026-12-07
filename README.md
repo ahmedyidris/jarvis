@@ -1,155 +1,109 @@
-# Jarvis — Your Personal Autonomous Chromebook Assistant
+# Jarvis
 
-Jarvis is a lightweight, free-first AI assistant built for your Chromebook Linux container. Its main job is helping you stay organized and earn money safely—by remembering what you teach it, drafting safe local prep work (clip highlights, income checklists, outreach drafts), talking with you voice-first (with a fast text fallback), and locking every outward-facing action behind your manual approval.
+[![Jarvis CI](https://img.shields.io/badge/CI-GitHub%20Actions%20(Python%203.11)-blue)](.github/workflows/ci.yml)
+[![Stdlib Core](https://img.shields.io/badge/Core-Python%203.11%20Stdlib-green)](requirements.txt)
+[![Security Policy](https://img.shields.io/badge/Security-Threat%20Model%20%26%20Audit-informational)](SECURITY.md)
+
+**A local-first, zero-trust, cross-platform autonomous AI assistant and diagnostic/remote-support engine — engineered to run reliably under strict hardware constraints (~3.3 GB available RAM, 0-swap ChromeOS Crostini Linux) with full offline resilience.**
+
+Jarvis decouples untrusted reasoning (cloud LLMs or local fallback) from OS execution via a fail-closed approval gate, SHA-256 hash-chained audit logs, process/memory headroom guards, and zero-dependency stdlib control planes.
 
 ---
 
-## Quick Start: The 5 Essential Commands
+## Why Jarvis? (Engineering Highlights)
 
-Open your terminal inside `~/jarvis`:
+| Metric / Property | Verified Repository Reality |
+| :--- | :--- |
+| **Automated Verification** | **117+ offline `pytest` tests** (+8 subtests) passing without network access or live API keys |
+| **Architecture Decisions** | **41+ Architecture Decision Records (ADRs)** tracked in [DECISIONS.md](DECISIONS.md) |
+| **Control & Web Core** | **100% Python stdlib** for daemon, queue, RAG index, circuit breaker, Telegram bot, web dashboard/PWA, diagnostics, self-improvement sandbox, and security audit |
+| **Memory Discipline** | Strict `MemAvailable` preflight checks (`900 MB` floor for heavy CPU work, `1536 MB` `RLIMIT_DATA` cap) for 0-swap stability |
+| **Continuous Integration** | Offline stdlib test suite, shell syntax checks, and secret-pattern gating in [.github/workflows/ci.yml](.github/workflows/ci.yml) |
 
-### 1. Start Jarvis background services (clip watcher + scheduler)
-```bash
-cd ~/jarvis && ./start.sh
+---
+
+## Architecture Overview
+
+```text
++-----------------------------------------------------------------------------+
+|                        Operator & Remote Control Surfaces                   |
+|   CLI Wrappers       Stdlib PWA Dashboard         Telegram Bot (Outbound)   |
+|  (./jarvis-*)     (127.0.0.1:8765, jdb_* Auth)   (HTTPS Long-Poll Allowlist)|
++--------+-----------------------+-----------------------------+--------------+
+         |                       |                             |
+         v                       v                             v
++-----------------------------------------------------------------------------+
+|                    Sovereign Execution & Safety Core (Stdlib)               |
+|  - Atomic Task Queue (jarvis/queue.py) & Single-Instance Daemon (jarvisd)   |
+|  - Fail-Closed Approval Gate (jarvis/approvals.py + jarvis/executors.py)    |
+|  - Emergency Kill Switch (~/jarvis/STOP) & MemAvailable Headroom Guard      |
+|  - SHA-256 Hash-Chained Audit Log (logs/actions.jsonl) & ./jarvis-sec-audit |
++--------+-----------------------+-----------------------------+--------------+
+         |                       |                             |
+         v                       v                             v
++--------------------+  +--------------------+  +-----------------------------+
+| Brain & Hybrid RAG |  | Diagnostics & Fix  |  | Bilingual Voice & Media     |
+| - Gemini -> Groq   |  | - Read-Only Scan   |  | - Auto/Arabic/EN ASR        |
+|   -> Offline CB    |  |   (./jarvis-diag)  |  | - Kokoro -> egtts -> Piper  |
+| - SQLite + Ollama  |  | - Dry-Run Cleaner  |  |   -> Text Safe Fallback     |
+|   RRF / FTS5 Index |  | - Sandbox Propose  |  | - Deterministic Clipper     |
++--------------------+  +--------------------+  +-----------------------------+
 ```
 
-### 2. Talk to Jarvis (voice first, text fallback)
-- **Hands-free microphone conversation loop (speak, pause/Enter, hear reply, say `stop` to quit):**
-  ```bash
-  cd ~/jarvis && ./talk.sh --voice
-  ```
-  *(Records from ChromeOS mic via `arecord` until silence or `[Enter]`, transcribes locally with `faster-whisper`, answers through Groq + Second Brain memory, and speaks aloud via **Kokoro -> egtts (Arabic) -> Piper -> plain text**. Say `stop` anytime to quit.)*
-- **Text conversation loop (type, hear reply via Kokoro TTS, type `stop` to quit):**
-  ```bash
-  cd ~/jarvis && ./talk.sh --loop
-  ```
-  *(Reads each line you type, answers through Groq + Second Brain memory, speaks aloud, and repeats until you type `stop`.)*
-- **Push-to-talk (single spoken turn):**
-  ```bash
-  cd ~/jarvis && ./talk.sh
-  ```
-  *(Press Enter to start/stop speaking a single question.)*
-- **Quick single question via text:**
-  ```bash
-  cd ~/jarvis && ./talk.sh --text "What are my top 3 ways to earn today?"
-  ```
-- **Check voice, Kokoro/egtts/Piper models & mic hardware:**
-  ```bash
-  cd ~/jarvis && ./talk.sh --probe
-  ```
+- **Daemon & Atomic Task Queue**: [jarvis-daemon](jarvis-daemon), [jarvis/queue.py](jarvis/queue.py), and [jarvis/runner.py](jarvis/runner.py) provide single-instance background execution (`data/jarvisd.pid`), sleep/wake checkpoint recovery, deterministic folder listings, and import smoke-tested self-reload.
+- **Fail-Closed Approval Gate**: [jarvis/approvals.py](jarvis/approvals.py) and [jarvis/executors.py](jarvis/executors.py) enforce that nothing ever auto-approves, auto-spends, or auto-deletes. High-risk categories (`spend_money`, `send_message`, `use_login`) fail closed with explicit no-executor refusals, while safe `post_public` staging executes at most once idempotently.
+- **Per-Provider Circuit Breaker**: [jarvis/brain.py](jarvis/brain.py) tracks per-provider failures, 429 cooldown windows, and daily free-tier call caps in `data/provider_health.json` across `gemini -> groq -> local` offline fallback.
+- **Hybrid SQLite + Ollama RAG**: [jarvis/rag.py](jarvis/rag.py) and [jarvis/memory.py](jarvis/memory.py) index wiki Markdown pages, [DECISIONS.md](DECISIONS.md), `facts.jsonl`, and `actions.jsonl` into `data/rag.sqlite` using local Ollama embeddings (`nomic-embed-text`) fused with FTS5 BM25 via Reciprocal Rank Fusion (`k=60`), degrading cleanly to FTS5 when Ollama is offline.
+- **Token-Auth Stdlib PWA Dashboard & Telegram Control**: [jarvis/web_dashboard.py](jarvis/web_dashboard.py) serves a mobile-installable PWA (`127.0.0.1:8765` by default) with constant-time Bearer/`X-Jarvis-Token` validation and zero shell endpoints; [jarvis/telegram_bot.py](jarvis/telegram_bot.py) uses outbound HTTPS long-polling with strict `TELEGRAM_CHAT_ID` allowlisting.
+- **Bilingual Voice Layer**: [jarvis/voice.py](jarvis/voice.py), [jarvis/asr_groq.py](jarvis/asr_groq.py), and [jarvis/voice_router.py](jarvis/voice_router.py) support configurable/auto-detected English & Arabic speech with graceful fallback (`Kokoro -> egtts -> Piper -> text_only`) when audio hardware or models are absent.
+- **Read-Only Diagnostics & Safe Dry-Run Cleaner**: [jarvis/diagnostics.py](jarvis/diagnostics.py) (`./jarvis-diag`, `GET /api/diagnostics`) collects cross-platform Linux/macOS/Windows OS, CPU, RAM/swap, mount, process, sensor, and Jarvis telemetry, plus strictly dry-run byte accounting (`deleted=0`) with symlink protection and system-root refusal.
+- **Isolated Self-Improvement Sandbox**: [jarvis/self_improve.py](jarvis/self_improve.py) (`./jarvis-propose`) inspects scrubbed failure logs to draft reviewable proposals under `data/proposals/<id>/`, forbids patches touching `jarvis/approvals.py` or `.env`, and verifies candidate diffs only inside disposable temp directories.
+- **Tamper-Evident Audit Log & Self-Audit**: [jarvis/safety.py](jarvis/safety.py) chains new entries in `logs/actions.jsonl` via `prev_hash` and `entry_hash` (SHA-256), verified by [jarvis/security_audit.py](jarvis/security_audit.py) (`./jarvis-sec-audit`) and surfaced as `Security: ok|warn` in `./jarvis-status`.
 
-### 3. Check system health, RAM, approvals & recent actions
+---
+
+## Quickstart
+
+Run commands from the repository root (`~/jarvis`):
+
 ```bash
-cd ~/jarvis && ./status.sh
+# 1. Start / check / stop the autonomous daemon
+./jarvis-daemon start
+./jarvis-daemon status
+./jarvis-daemon stop
+
+# 2. Launch / inspect the local token-authenticated PWA dashboard (127.0.0.1:8765)
+./jarvis-dashboard start
+./jarvis-dashboard status
+./jarvis-dashboard stop
+
+# 3. Inspect system hardware, mounts, memory, and cleanable bytes (dry-run only)
+./jarvis-diag scan
+./jarvis-diag scan --json
+./jarvis-diag clean --dry-run
+
+# 4. Run security posture & SHA-256 audit-chain verification
+./jarvis-sec-audit
+./jarvis-sec-audit --json
+
+# 5. Draft & sandbox-verify bounded self-improvement proposals (never mutates live files)
+./jarvis-propose list
+./jarvis-propose run --no-llm
+./jarvis-propose verify <proposal_id>
+
+# 6. Print overall system, RAG, voice, proposal, security & proof-ladder health
+./jarvis-status --no-tests
+
+# 7. Run the full offline test suite
+/home/ahmedyidris/venv-ai/bin/python3 -m pytest -v
 ```
 
-### 4. Autonomous Background Daemon & Morning Report
-- **Queue a task for Jarvis to run on its own (`./jarvis-queue add / list / done`):**
-  ```bash
-  cd ~/jarvis && ./jarvis-queue add "Summarize today's clip drafts"
-  cd ~/jarvis && ./jarvis-queue list
-  cd ~/jarvis && ./jarvis-queue done <task_id>
-  ```
-- **Start / check / stop the single autonomous daemon (`jarvisd` -> `data/jarvisd.pid`, logs to `logs/daemon.log` & `logs/runner/YYYY-MM-DD.log`):**
-  ```bash
-  cd ~/jarvis && ./jarvis-daemon start
-  cd ~/jarvis && ./jarvis-daemon status
-  cd ~/jarvis && ./jarvis-daemon stop
-  ```
-  *(Prints the morning report once on startup. The runner may read files, write inside `~/jarvis`, and run read-only shell commands, with hard caps of 20 steps, 3 attempts, and 45 minutes per task. Anything that would post, send, spend, log in, install software, write outside `~/jarvis`, or touch `approvals/` is refused and written to `approvals/pending/`.)*
-- **Read the morning report anytime:**
-  ```bash
-  cd ~/jarvis && ./jarvis-report
-  ```
-- **Track campaigns, clips, submissions & unpaid earnings (`./jarvis-money`, stored in `data/money.db`):**
-  ```bash
-  cd ~/jarvis && ./jarvis-money campaign add --platform whop --name "Clipping Campaign" --rate 1.5 --deadline 2026-12-06 --status open
-  cd ~/jarvis && ./jarvis-money campaign list
-  cd ~/jarvis && ./jarvis-money campaign show <campaign_id>
-  cd ~/jarvis && ./jarvis-money clip add <campaign_id> ~/jarvis-clips/drafts/clip-highlight.mp4
-  cd ~/jarvis && ./jarvis-money submit <clip_id> --link "https://..." --proof /path/to/proof.png
-  cd ~/jarvis && ./jarvis-money status
-  ```
-- **Check overall project phase completion, tests, git, disk/RAM, `jarvisd`, and today's tasks:**
-  ```bash
-  cd ~/jarvis && ./jarvis-status
-  ```
-
-### 5. Stop Jarvis (normal stop vs. emergency kill switch)
-- **Stop background services normally:**
-  ```bash
-  cd ~/jarvis && ./stop.sh
-  ```
-- **Emergency Kill Switch (halts EVERYTHING immediately — core planner, voice, watcher, scheduler, daily autonomy):**
-  ```bash
-  touch ~/jarvis/STOP
-  ```
-  To let Jarvis run again later:
-  ```bash
-  rm ~/jarvis/STOP
-  ```
+*(Optional cloud keys live exclusively outside the repo in `~/.config/jarvis/.env` at mode `0600` — e.g. `GEMINI_API_KEY=...`, `GROQ_API_KEY=your_groq_api_key_here`, `JARVIS_DASHBOARD_TOKEN=...`. Pause everything anytime with `touch ~/jarvis/STOP`.)*
 
 ---
 
-## One-Time Setup: Add Your Free Groq API Key (Optional)
+## Key Documentation
 
-Jarvis runs safely offline out of the box using local rules and Second Brain search. To unlock cloud reasoning (`openai/gpt-oss-120b` / `llama-3.3-70b-versatile`):
-
-1. Edit the private key file (never put keys inside `~/jarvis`):
-   ```bash
-   nano ~/.config/jarvis/.env
-   ```
-2. Replace the commented template line with your real Groq key:
-   ```env
-   GROQ_API_KEY=gsk_your_real_key_here
-   ```
-3. Save (`Ctrl+O`, `Enter`, `Ctrl+X`) and keep permissions locked down:
-   ```bash
-   chmod 700 ~/.config/jarvis
-   chmod 600 ~/.config/jarvis/.env
-   ```
-
----
-
-## How Jarvis Works & Where Everything Lives
-
-- **Core Settings**: [config.json](file:///home/ahmedyidris/jarvis/config.json) (models, voice, memory, safety RAM limits, schedule, clip size, paper watchlist) and [config/voice-manifest.json](file:///home/ahmedyidris/jarvis/config/voice-manifest.json)
-- **Skills Catalog & On-Demand Loader**: [jarvis/skills.py](file:///home/ahmedyidris/jarvis/jarvis/skills.py) + `~/jarvis/skills/` (`python3 -m jarvis.skills --list` lists all skills by name & description; `python3 -m jarvis.skills --load <skill-name>` prints a skill's `SKILL.md`)
-- **Voice Routing & Arabic Optional Engine**: [jarvis/voice_router.py](file:///home/ahmedyidris/jarvis/jarvis/voice_router.py) (routes by language, accent, and gender with safe default fallback) and [jarvis/engines/egtts.py](file:///home/ahmedyidris/jarvis/jarvis/engines/egtts.py) (optional lazy-loaded Arabic TTS)
-- **Autonomous Queue, Runner, Money & Reports**: [jarvis-queue](file:///home/ahmedyidris/jarvis/jarvis-queue) / [jarvis/queue.py](file:///home/ahmedyidris/jarvis/jarvis/queue.py) (`data/queue.json`), [jarvis/runner.py](file:///home/ahmedyidris/jarvis/jarvis/runner.py) (`logs/actions.jsonl` + `logs/runner/YYYY-MM-DD.log`), [jarvis-daemon](file:///home/ahmedyidris/jarvis/jarvis-daemon) (`data/jarvisd.pid`), [jarvis-money](file:///home/ahmedyidris/jarvis/jarvis-money) / [jarvis/money.py](file:///home/ahmedyidris/jarvis/jarvis/money.py) (`data/money.db`), [jarvis/report.py](file:///home/ahmedyidris/jarvis/jarvis/report.py) / [jarvis-report](file:///home/ahmedyidris/jarvis/jarvis-report), [jarvis-status](file:///home/ahmedyidris/jarvis/jarvis-status) / [jarvis/project_status.py](file:///home/ahmedyidris/jarvis/jarvis/project_status.py)
-- **Inventory & Handover Docs**: [docs/INVENTORY.md](file:///home/ahmedyidris/jarvis/docs/INVENTORY.md), [docs/HANDOVER.md](file:///home/ahmedyidris/jarvis/docs/HANDOVER.md)
-- **Task Core & Safe Executor**: [jarvis/core.py](file:///home/ahmedyidris/jarvis/jarvis/core.py) (`python3 -m jarvis.core --goal "..."`, `--list-tools`, `--list-tasks`)
-- **Second Brain Memory**: `~/jarvis/data/memory/` ([index.md](file:///home/ahmedyidris/jarvis/data/memory/index.md), `wiki/`, `raw/`, `log.md`, `memory.sqlite` FTS5 search)
-- **Daily Income Autonomy**: [jarvis/autonomy.py](file:///home/ahmedyidris/jarvis/jarvis/autonomy.py) (`python3 -m jarvis.autonomy --run` proposes today's Top 3 income actions and saves local drafts in `~/jarvis/data/drafts/`)
-- **Clips Pipeline**: Drop MP4s in `~/jarvis-clips/inbox/` -> vertical highlights appear in `~/jarvis-clips/drafts/*-highlight.mp4`
-- **Paper Trading (Fake $10,000 Only)**: [jarvis/paper_trader.py](file:///home/ahmedyidris/jarvis/jarvis/paper_trader.py) (zero real brokers, zero real orders)
-- **Logs & Daily Digests**: `~/jarvis/logs/` (`actions.jsonl`, `digest-YYYYMMDD.txt`, `watcher.log`, `scheduler.log`, `autonomy.log`)
-
----
-
-## Manual Approval Safety Gate (Never Auto-Approves)
-
-Jarvis **never** posts publicly, sends messages/emails, spends money, or logs into websites by itself. Instead, it writes a JSON request file inside `~/jarvis/approvals/pending/`.
-
-- **Approve an action** (move it yourself):
-  ```bash
-  mv ~/jarvis/approvals/pending/<file>.json ~/jarvis/approvals/approved/
-  ```
-- **Reject an action** (delete it):
-  ```bash
-  rm ~/jarvis/approvals/pending/<file>.json
-  ```
-
----
-
-## Microphone & Voice Notes on Chromebook (Crostini)
-
-1. In ChromeOS **Settings -> Developers -> Linux development environment**, make sure **"Allow Linux to access your microphone"** is turned **ON**.
-2. Always use `./talk.sh` (or `/home/ahmedyidris/venv-ai/bin/python3`) so Jarvis finds `kokoro-onnx`, `soundfile`, `faster-whisper`, and the `piper` neural TTS binary (avoiding Debian's unrelated `/usr/bin/piper`), with fallback chain **Kokoro -> `egtts` (Arabic only, if models are installed) -> Piper -> plain text**.
-3. If optional `egtts` Arabic models, Kokoro, or Piper are unavailable (or in a headless terminal without speakers), `./talk.sh --loop` and `./talk.sh --voice` never crash and fall back cleanly to plain text answers. Type or say `stop` anytime to quit.
-
----
-
-## Memory Protection on 14 GB RAM
-
-Jarvis caps its own process heap (`1536 MB`) and checks available RAM before launching heavy CPU work (`faster-whisper` transcription and `ffmpeg` video cuts). If free/available RAM drops below `900 MB`, Jarvis automatically pauses heavy jobs instead of crashing your Chromebook.
+- **[SECURITY.md](SECURITY.md)** — Threat model, trust boundaries (`STOP`, fail-closed approvals, isolated sandbox, diagnostics containment, token auth), secret-handling policy, and vulnerability disclosure.
+- **[DECISIONS.md](DECISIONS.md)** — Full chronological log of Architecture Decision Records (ADRs) across Stages 1–9.
+- **[docs/ROADMAP.md](docs/ROADMAP.md)** — 3-phase trajectory from local sovereign core to cross-platform remote-support agent and multi-tenant SaaS control plane.
