@@ -108,11 +108,15 @@ def load_voice_manifest(
     *,
     cfg: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Load voice-manifest.json cleanly, returning empty structure if absent."""
+    """Load voice-manifest.json cleanly, returning empty structure if absent or malformed."""
     path = resolve_manifest_path(manifest_path, cfg=cfg)
     if not path.is_file():
         return {"engines": {}, "voices": {}}
-    return json.loads(path.read_text(encoding="utf-8"))
+    try:
+        loaded = json.loads(path.read_text(encoding="utf-8"))
+        return loaded if isinstance(loaded, dict) else {"engines": {}, "voices": {}}
+    except (OSError, json.JSONDecodeError):
+        return {"engines": {}, "voices": {}}
 
 
 def _default_route(language: str | None = None, *, cfg: dict[str, Any] | None = None) -> dict[str, Any]:

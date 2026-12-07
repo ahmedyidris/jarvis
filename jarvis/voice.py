@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 from array import array
 from datetime import datetime, timezone
+import importlib.util
 import inspect
 import io
 import json
@@ -26,6 +27,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import wave
 from typing import Any, Callable
 
@@ -56,11 +58,62 @@ _ACTION_HINTS = (
     "generate digest",
     "remember ",
     "draft ",
+    "weather",
+    "temperature",
+    "forecast",
+    "الطقس",
+    "الحرارة",
+    "url watcher",
+    "file intel",
+    "backup clutter",
 )
+
+
+def is_voice_layer_enabled(cfg: dict[str, Any] | None = None) -> bool:
+    """Return True only when config voice.enabled is explicitly turned on (False by default)."""
+    if not isinstance(cfg, dict):
+        return False
+    voice_cfg = cfg.get("voice")
+    if not isinstance(voice_cfg, dict):
+        return False
+    return bool(voice_cfg.get("enabled", False))
+
+
+def extract_wake_command(text: str, wake_word: str | None) -> tuple[bool, str]:
+    """Match an optional wake-word prefix; returns (matched, remaining_command)."""
+    clean_text = (text or "").strip()
+    wake_clean = re.sub(r"[^\w\s]", "", (wake_word or "").lower()).strip()
+    if not wake_clean:
+        return True, clean_text
+    norm_text = re.sub(r"[^\w\s]", "", clean_text.lower()).strip()
+    if norm_text == wake_clean:
+        return True, ""
+    if norm_text.startswith(wake_clean + " "):
+        wake_tokens = wake_clean.split()
+        raw_tokens = clean_text.split()
+        if len(raw_tokens) >= len(wake_tokens):
+            rem = " ".join(raw_tokens[len(wake_tokens):]).lstrip(" ,.:;-!?")
+            return True, rem.strip()
+        return True, norm_text[len(wake_clean):].strip()
+    return False, ""
 
 
 def contains_arabic(text: str) -> bool:
     return bool(_ARABIC_RE.search(text or ""))
+
+
+def _is_arabic_lang(language: str | None) -> bool:
+    clean = (language or "").strip().lower().replace("_", "-")
+    return clean in ("ar", "ara", "arabic") or clean.startswith("ar-")
+
+
+def _package_available(mod_name: str) -> bool:
+    if mod_name in sys.modules:
+        return sys.modules[mod_name] is not None
+    try:
+        return importlib.util.find_spec(mod_name) is not None
+    except (ValueError, ImportError):
+        return False
 
 
 def resolve_piper_binary() -> str | None:
@@ -93,16 +146,19 @@ def resolve_piper_voice(
     if not voices_dir.is_dir():
         return None
 
-    is_ar = language == "ar" or (language is None and contains_arabic(text))
-    chosen = voice_override or (
-        voice_cfg.get("piper_arabic_voice", "ar_JO-kareem-medium")
-        if is_ar
-        else voice_cfg.get("piper_voice", "en_US-amy-medium")
-    )
-    onnx = voices_dir / f"{chosen}.onnx"
-    cfg_json = voices_dir / f"{chosen}.onnx.json"
-    if onnx.is_file() and cfg_json.is_file():
-        return onnx, cfg_json
+    is_ar = _is_arabic_lang(language) or (language is None and contains_arabic(text))
+    ar_default = str(voice_cfg.get("piper_arabic_voice", "ar_JO-kareem-medium"))
+    en_default = str(voice_cfg.get("piper_voice", "en_US-amy-medium"))
+
+    preferred_names: list[str] = []
+    if voice_override:
+        preferred_names.append(voice_override)
+    preferred_names.append(ar_default if is_ar else en_default)
+    for name in preferred_names:
+        onnx = voices_dir / f"{name}.onnx"
+        cfg_json = voices_dir / f"{name}.onnx.json"
+        if onnx.is_file() and cfg_json.is_file():
+            return onnx, cfg_json
 
     # Fallback to any available .onnx voice pack if configured name isn't downloaded
     for candidate in sorted(voices_dir.glob("*.onnx")):
@@ -145,22 +201,14 @@ def probe_voice_capabilities(cfg: dict[str, Any] | None = None) -> dict[str, Any
     egtts_ok, egtts_reason = egtts_engine.is_available(config)
     recorder = next((b for b in ("arecord", "pw-record", "parec") if shutil.which(b)), None)
     player = next((b for b in ("aplay", "pw-play", "paplay", "ffplay") if shutil.which(b)), None)
-    try:
-        import faster_whisper  # noqa: F401
-
-        stt_available = True
-    except ImportError:
-        stt_available = False
-
-    try:
-        import kokoro_onnx  # noqa: F401
-        import soundfile  # noqa: F401
-
-        kokoro_pkg = True
-    except ImportError:
-        kokoro_pkg = False
+    stt_available = _package_available("faster_whisper")
+    kokoro_pkg = _package_available("kokoro_onnx") and _package_available("soundfile")
 
     return {
+        "voice_layer_enabled": is_voice_layer_enabled(config),
+        "stt_provider": str(voice_cfg.get("stt_provider", "groq")),
+        "stt_language": str(voice_cfg.get("stt_language", "auto")),
+        "groq_stt_model": str(voice_cfg.get("groq_stt_model", "whisper-large-v3")),
         "stt_package_installed": stt_available,
         "stt_model": voice_cfg.get("stt_model", "tiny"),
         "preferred_tts": voice_cfg.get("tts_engine", "kokoro"),
@@ -173,6 +221,54 @@ def probe_voice_capabilities(cfg: dict[str, Any] | None = None) -> dict[str, Any
         "recorder_binary": recorder,
         "player_binary": player,
         "snd_devices_present": Path("/dev/snd").is_dir(),
+        "mic_required": False,
+    }
+
+
+def _transcribe_groq_voice(
+    audio_source: Path | bytes,
+    config: dict[str, Any],
+    *,
+    language: str | None = None,
+) -> dict[str, Any]:
+    """Run Groq whisper-large-v3 STT for voice turns, reusing jarvis.asr_groq key lookup."""
+    from jarvis.asr_groq import normalize_language, resolve_asr_language, transcribe_groq
+
+    voice_cfg = config.get("voice", {})
+    groq_model = str(voice_cfg.get("groq_stt_model", "whisper-large-v3"))
+    resolved_lang = normalize_language(language) if language is not None else resolve_asr_language(config, scope="voice")
+    meta: dict[str, Any] = {}
+    if isinstance(audio_source, (bytes, bytearray)):
+        with tempfile.TemporaryDirectory(prefix="jarvis_voice_stt_") as tmp_dir:
+            wav_path = Path(tmp_dir) / "input.wav"
+            wav_path.write_bytes(bytes(audio_source))
+            segs, used_model = transcribe_groq(
+                wav_path,
+                cfg=config,
+                language=resolved_lang,
+                model=groq_model,
+                meta_out=meta,
+                scope="voice",
+            )
+    else:
+        segs, used_model = transcribe_groq(
+            Path(audio_source),
+            cfg=config,
+            language=resolved_lang,
+            model=groq_model,
+            meta_out=meta,
+            scope="voice",
+        )
+    text = str(meta.get("text") or " ".join(str(s.get("text", "")).strip() for s in segs)).strip()
+    if not text:
+        raise RuntimeError("Groq STT returned empty transcript")
+    out_lang = normalize_language(meta.get("language")) or resolved_lang or ("ar" if contains_arabic(text) else "en")
+    return {
+        "ok": True,
+        "text": text,
+        "model": used_model,
+        "language": out_lang,
+        "provider": "groq",
     }
 
 
@@ -183,11 +279,26 @@ def transcribe_audio(
     language: str | None = None,
     ram_override: dict[str, int] | None = None,
 ) -> dict[str, Any]:
-    """Transcribe speech locally with faster-whisper ('tiny' default, 'base' fallback)."""
+    """Transcribe speech cleanly via Groq STT (if enabled) or local faster-whisper."""
     config = cfg or load_config()
     assert_not_stopped(config, "voice transcription")
     require_ram_headroom(config, job_name="voice_stt", meminfo_override=ram_override)
     logger = setup_logger("jarvis.voice", get_path(config, "logs_dir") / "voice.log")
+
+    if not isinstance(audio_source, (bytes, bytearray)):
+        audio_path = Path(audio_source)
+        if not audio_path.is_file():
+            return {"ok": False, "text": "", "model": None, "language": None, "error": f"Audio file not found: {audio_path}"}
+
+    from jarvis.asr_groq import normalize_language, resolve_asr_language
+
+    effective_lang = normalize_language(language) if language is not None else resolve_asr_language(config, scope="voice")
+    voice_cfg = config.get("voice", {})
+    if is_voice_layer_enabled(config) and str(voice_cfg.get("stt_provider", "groq")).lower() == "groq":
+        try:
+            return _transcribe_groq_voice(audio_source, config, language=effective_lang)
+        except Exception as exc:
+            logger.warning("Groq voice STT failed (%s); falling back to local faster-whisper", redact_text(str(exc)))
 
     try:
         from faster_whisper import WhisperModel
@@ -234,7 +345,7 @@ def transcribe_audio(
         beam_size=1,
         vad_filter=True,
         vad_parameters={"min_silence_duration_ms": 500},
-        language=language,
+        language=effective_lang,
         condition_on_previous_text=False,
         temperature=[0.0, 0.2, 0.4, 0.6, 0.8, 1.0],
         no_speech_threshold=0.6,
@@ -358,14 +469,41 @@ def synthesize_speech(
         return {"ok": False, "engine": "none", "wav_path": None, "reason": "empty text"}
 
     voice_cfg = config.get("voice", {})
-    is_ar = language == "ar" or (language is None and contains_arabic(clean_text))
+    is_ar = _is_arabic_lang(language) or contains_arabic(clean_text)
+    kokoro_voice_override = voice_override if voice_override and "_" in voice_override and not voice_override.startswith("en_") else None
+    kokoro_lang_override: str | None = None
+    piper_voice_override = voice_override
+
+    if is_voice_layer_enabled(config):
+        if is_ar:
+            from jarvis.arabic_text import prepare as prepare_arabic_tts
+
+            clean_text = prepare_arabic_tts(clean_text) or clean_text
+        if voice_override is None and (voice_cfg.get("accent") or voice_cfg.get("gender") or (language and "-" in str(language))):
+            from jarvis.voice_router import resolve_voice
+
+            routed = resolve_voice(
+                language or ("ar" if is_ar else "en"),
+                voice_cfg.get("accent") or None,
+                voice_cfg.get("gender") or None,
+                cfg=config,
+            )
+            if routed.get("matched"):
+                if routed.get("engine") == "piper" and ("_" in str(routed.get("voice", "")) or "-" in str(routed.get("voice", ""))):
+                    if "_" in str(routed.get("voice", "")) or str(routed.get("voice", "")).startswith("ar-AE"):
+                        piper_voice_override = str(routed["voice"])
+                if not is_ar and routed.get("accent") in ("uk", "gb", "british"):
+                    kokoro_voice_override = "bm_george"
+                    kokoro_lang_override = "en-gb"
+
     kokoro_reason = ""
     if (not is_ar) and voice_cfg.get("tts_engine", "kokoro") != "piper":
         kokoro_res = synthesize_with_kokoro(
             clean_text,
             out_wav_path,
             config,
-            voice_override=voice_override if voice_override and "_" in voice_override and not voice_override.startswith("en_") else None,
+            voice_override=kokoro_voice_override,
+            lang_override=kokoro_lang_override,
         )
         if kokoro_res.get("ok"):
             return kokoro_res
@@ -384,7 +522,7 @@ def synthesize_speech(
         clean_text,
         out_wav_path,
         config,
-        voice_override=voice_override,
+        voice_override=piper_voice_override,
         language=language,
         subprocess_run=subprocess_run,
     )
@@ -642,7 +780,7 @@ def answer_query(
         core_summary = f"Completed task ({core_out['status']}) using {len(core_out['results'])} step(s)."
 
     client = brain or GroqBrain(config)
-    is_ar = language == "ar" or (language is None and contains_arabic(clean_query))
+    is_ar = _is_arabic_lang(language) or contains_arabic(clean_query)
     lang_rule = (
         "Reply in natural Egyptian Arabic, crisp spoken sentences without markdown."
         if is_ar
@@ -752,6 +890,13 @@ def run_voice_loop(
             write_line(f"YOU: {prompt}")
             if _is_stop_command(prompt, stop_words):
                 break
+            if is_voice_layer_enabled(config):
+                wake_word = str(config.get("voice", {}).get("wake_word", "")).strip()
+                if wake_word:
+                    woke, cmd_text = extract_wake_command(prompt, wake_word)
+                    if not woke or not cmd_text:
+                        continue
+                    prompt = cmd_text
             res = answer_query(
                 prompt,
                 config,
@@ -791,9 +936,57 @@ def run_voice_loop(
     return turns
 
 
+def run_selftest(cfg: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Validate voice configuration and free STT/TTS readiness without requiring a microphone."""
+    try:
+        config = cfg if cfg is not None else load_config()
+    except Exception as exc:
+        return {"ok": False, "mic_required": False, "error": f"config load failed: {redact_text(str(exc))}"}
+
+    if not isinstance(config, dict):
+        return {"ok": False, "mic_required": False, "error": "config must be a JSON object"}
+    voice_cfg = config.get("voice")
+    if not isinstance(voice_cfg, dict):
+        return {"ok": False, "mic_required": False, "error": "missing 'voice' section in config"}
+    if not isinstance(config.get("paths"), dict):
+        return {"ok": False, "mic_required": False, "error": "missing 'paths' section in config"}
+
+    tts_engine = str(voice_cfg.get("tts_engine", "kokoro")).strip().lower()
+    if tts_engine not in ("kokoro", "piper", "egtts"):
+        return {"ok": False, "mic_required": False, "error": f"unsupported tts_engine: {tts_engine}"}
+
+    try:
+        caps = probe_voice_capabilities(config)
+        from jarvis.arabic_text import prepare as arabic_prepare
+        from jarvis.asr_groq import load_vocab
+        from jarvis.voice_router import load_voice_manifest
+
+        if arabic_prepare("جارفيس") != "Jarvis":
+            return {"ok": False, "mic_required": False, "error": "arabic_text.prepare sanity check failed"}
+        manifest = load_voice_manifest(cfg=config)
+        if not isinstance(manifest, dict):
+            return {"ok": False, "mic_required": False, "error": "voice manifest did not return a dict"}
+        vocab = load_vocab(config)
+        if not isinstance(vocab, str) or not vocab.strip():
+            return {"ok": False, "mic_required": False, "error": "asr_groq.load_vocab returned empty prompt"}
+    except Exception as exc:
+        return {"ok": False, "mic_required": False, "error": redact_text(str(exc))}
+
+    return {
+        "ok": True,
+        "mic_required": False,
+        "voice_enabled": is_voice_layer_enabled(config),
+        "stt_provider": str(voice_cfg.get("stt_provider", "groq")),
+        "groq_stt_model": str(voice_cfg.get("groq_stt_model", "whisper-large-v3")),
+        "tts_engine": tts_engine,
+        "capabilities": caps,
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Jarvis Voice-First & Text Assistant CLI")
     parser.add_argument("--probe", action="store_true", help="Inspect STT, Kokoro/Piper TTS, mic, and playback support")
+    parser.add_argument("--selftest", action="store_true", help="Load config and validate voice layer without requiring a microphone")
     parser.add_argument("--text", type=str, help="Ask Jarvis once via text (optionally speaks reply aloud)")
     parser.add_argument("--loop", action="store_true", help="Read lines in a loop, answer via Groq, speak reply until 'stop'")
     parser.add_argument("--voice", action="store_true", help="Continuous microphone loop (arecord -> STT -> brain -> TTS until 'stop')")
@@ -801,10 +994,21 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--audio", type=Path, help="Transcribe a WAV file and answer via voice/text")
     parser.add_argument("--ptt", action="store_true", help="Push-to-talk microphone mode (falls back cleanly to text)")
     parser.add_argument("--seconds", type=int, default=0, help="Fixed recording length in seconds for --ptt (0=Enter to stop)")
-    parser.add_argument("--lang", type=str, choices=("en", "ar"), default=None, help="Hint STT/TTS language")
+    parser.add_argument("--lang", type=str, choices=("en", "ar", "auto"), default=None, help="Hint STT/TTS language")
     parser.add_argument("--no-speak", action="store_true", help="Skip TTS synthesis")
     parser.add_argument("--no-play", action="store_true", help="Skip speaker playback after synthesizing WAV")
     args = parser.parse_args(argv)
+
+    if args.selftest:
+        res = run_selftest()
+        if res.get("ok"):
+            print(
+                f"OK (voice_enabled={res['voice_enabled']}, mic_required=False, "
+                f"stt={res['stt_provider']}:{res['groq_stt_model']}, tts={res['tts_engine']})"
+            )
+            return 0
+        print(f"FAILED: {res.get('error', 'unknown selftest error')}")
+        return 1
 
     cfg = load_config()
     if args.probe:

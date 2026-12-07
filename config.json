@@ -190,6 +190,7 @@
     "sample_rate": 16000,
     "enabled": false,
     "stt_provider": "groq",
+    "stt_language": "auto",
     "groq_stt_model": "whisper-large-v3",
     "wake_word": "",
     "accent": "",
