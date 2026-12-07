@@ -193,7 +193,7 @@ def _touches_approvals(raw_text: str, resolved_path: Path | None, cfg: dict[str,
     return bool(re.search(r"\bapprovals?\b", lowered))
 
 
-USER_HOME_DEFAULT = "/home/ahmedyidris"
+USER_HOME_DEFAULT = os.path.expanduser("~")
 
 
 def _expand_user_prefix(raw_text: str) -> tuple[str, bool]:
