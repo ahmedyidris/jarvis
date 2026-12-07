@@ -30,6 +30,9 @@ _builtin_list = list
 _builtin_next = next
 _THREAD_LOCKS_GUARD = threading.Lock()
 _THREAD_LOCKS: Dict[Path, threading.RLock] = {}
+_THREAD_LOCK_STATE = threading.local()
+_LOCK_RETRY_ATTEMPTS = 200
+_LOCK_RETRY_SLEEP_SECONDS = 0.05
 
 
 def _utc_now() -> str:
@@ -72,39 +75,70 @@ def _get_thread_lock(lock_path: Path) -> threading.RLock:
         return lock
 
 
+def _unlock_queue_handle(lock_file: Any) -> None:
+    """Release POSIX flock or Windows msvcrt byte lock without raising on close."""
+    if fcntl is not None:
+        try:
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+        except OSError:
+            pass
+    elif msvcrt is not None:
+        try:
+            lock_file.seek(0)
+            msvcrt.locking(lock_file.fileno(), msvcrt.LK_UNLCK, 1)
+        except OSError:
+            pass
+
+
 @contextmanager
 def _queue_lock(path: Path) -> Iterator[None]:
+    """Acquire an in-process RLock and cross-process OS lock, releasing handles cleanly."""
     path.parent.mkdir(parents=True, exist_ok=True)
     lock_path = path.with_suffix(".queue.lock")
-    with _get_thread_lock(lock_path):
-        with open(lock_path, "a+b") as lock_file:
-            if fcntl is not None:
-                fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
-            elif msvcrt is not None:
-                if lock_file.tell() == 0:
-                    lock_file.write(b"\0")
-                    lock_file.flush()
-                for _ in range(100):
-                    try:
-                        lock_file.seek(0)
-                        msvcrt.locking(lock_file.fileno(), msvcrt.LK_LOCK, 1)
-                        break
-                    except OSError:
-                        time.sleep(0.05)
-                else:
-                    lock_file.seek(0)
-                    msvcrt.locking(lock_file.fileno(), msvcrt.LK_LOCK, 1)
-            try:
+    lock_key = lock_path.resolve(strict=False)
+    with _get_thread_lock(lock_key):
+        held_counts = getattr(_THREAD_LOCK_STATE, "counts", None)
+        if held_counts is None:
+            held_counts = {}
+            _THREAD_LOCK_STATE.counts = held_counts
+        depth = held_counts.get(lock_key, 0)
+        held_counts[lock_key] = depth + 1
+        try:
+            if depth > 0:
                 yield
-            finally:
-                if fcntl is not None:
-                    fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
-                elif msvcrt is not None:
-                    try:
-                        lock_file.seek(0)
-                        msvcrt.locking(lock_file.fileno(), msvcrt.LK_UNLCK, 1)
-                    except OSError:
-                        pass
+                return
+            with open(lock_path, "a+b") as lock_file:
+                locked = False
+                try:
+                    if fcntl is not None:
+                        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+                        locked = True
+                    elif msvcrt is not None:
+                        lock_file.seek(0, os.SEEK_END)
+                        if lock_file.tell() == 0:
+                            lock_file.write(b"\0")
+                            lock_file.flush()
+                        nb_mode = getattr(msvcrt, "LK_NBLCK", getattr(msvcrt, "LK_LOCK", 2))
+                        for _ in range(_LOCK_RETRY_ATTEMPTS):
+                            try:
+                                lock_file.seek(0)
+                                msvcrt.locking(lock_file.fileno(), nb_mode, 1)
+                                locked = True
+                                break
+                            except OSError:
+                                time.sleep(_LOCK_RETRY_SLEEP_SECONDS)
+                        if not locked:
+                            raise TimeoutError(f"Timed out waiting for queue lock: {lock_path}")
+                    yield
+                finally:
+                    if locked:
+                        _unlock_queue_handle(lock_file)
+        finally:
+            remaining = held_counts.get(lock_key, 1) - 1
+            if remaining <= 0:
+                held_counts.pop(lock_key, None)
+            else:
+                held_counts[lock_key] = remaining
 
 
 def _normalize_task(item: Dict[str, Any]) -> Dict[str, Any]:
@@ -123,7 +157,8 @@ def _normalize_task(item: Dict[str, Any]) -> Dict[str, Any]:
 def _read_unlocked(path: Path) -> List[Dict[str, Any]]:
     if not path.is_file():
         return []
-    raw_text = path.read_text(encoding="utf-8").strip()
+    with open(path, "r", encoding="utf-8") as fh:
+        raw_text = fh.read().strip()
     if not raw_text:
         return []
     data = json.loads(raw_text)
@@ -141,12 +176,29 @@ def _atomic_write_unlocked(path: Path, tasks: List[Dict[str, Any]]) -> None:
     payload = json.dumps(tasks, indent=2, ensure_ascii=False)
     fd, tmp_name = tempfile.mkstemp(prefix=".queue_", suffix=".tmp", dir=str(path.parent))
     tmp_path = Path(tmp_name)
+    fd_open = True
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(payload)
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.replace(tmp_path, path)
+        try:
+            fh = os.fdopen(fd, "w", encoding="utf-8")
+            fd_open = False
+            with fh:
+                fh.write(payload)
+                fh.flush()
+                os.fsync(fh.fileno())
+        finally:
+            if fd_open:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+        for attempt in range(5):
+            try:
+                os.replace(tmp_path, path)
+                break
+            except PermissionError:
+                if attempt >= 4:
+                    raise
+                time.sleep(0.02)
     except Exception:
         tmp_path.unlink(missing_ok=True)
         raise
