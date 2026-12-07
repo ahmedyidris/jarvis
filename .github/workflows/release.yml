@@ -1,0 +1,72 @@
+name: Jarvis Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+jobs:
+  build-and-verify-package:
+    name: Build & Verify sdist/wheel (Zero-Secret)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install PEP 517 build and metadata check tools
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install build twine pytest
+
+      - name: Build sdist and wheel
+        run: python -m build --outdir dist
+
+      - name: Verify package metadata and contents
+        run: |
+          python -m twine check --strict dist/*
+          python - <<'PY'
+          import pathlib
+          import zipfile
+          import tarfile
+
+          dist = pathlib.Path("dist")
+          wheels = list(dist.glob("*.whl"))
+          sdists = list(dist.glob("*.tar.gz"))
+          assert len(wheels) == 1, f"Expected 1 wheel, found {wheels}"
+          assert len(sdists) == 1, f"Expected 1 sdist, found {sdists}"
+          with zipfile.ZipFile(wheels[0]) as zf:
+              names = zf.namelist()
+              assert any(n.endswith("METADATA") for n in names), "Missing wheel METADATA"
+              assert not any(".env" in n for n in names), "Secret .env leaked into wheel"
+          with tarfile.open(sdists[0], "r:gz") as tf:
+              tnames = tf.getnames()
+              assert any(n.endswith("PKG-INFO") for n in tnames), "Missing sdist PKG-INFO"
+              assert not any(n.endswith("/.env") or n == ".env" for n in tnames), "Secret .env leaked into sdist"
+          print(f"Verified sdist={sdists[0].name} and wheel={wheels[0].name}")
+          PY
+
+      - name: Verify clean zero-dependency wheel installation and console_scripts
+        run: |
+          python -m pip install --no-deps --force-reinstall dist/*.whl
+          jarvis version
+          jarvis --help
+          jarvis-diag --help
+          jarvis-diag bundle --help
+          jarvis-sec-audit --help
+
+      - name: Run packaging offline tests
+        run: python -m pytest -v tests/test_jarvis_packaging.py
+
+      - name: Upload verified build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: jarvis-assistant-dist
+          path: dist/*
+          if-no-files-found: error

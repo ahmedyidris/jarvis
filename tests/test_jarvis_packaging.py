@@ -12,7 +12,7 @@ import unittest
 from unittest import mock
 
 import jarvis
-from jarvis import cli as jarvis_cli, config as jarvis_config, safety
+from jarvis import cli as jarvis_cli, config as jarvis_config, safety, security_audit
 
 
 def _parse_semver(ver: str) -> tuple[int, ...]:
@@ -106,6 +106,25 @@ class PackagingTests(unittest.TestCase):
             self.assertEqual(loaded["_resolved_paths"]["jarvis_home"], tmp_dir.resolve())
         finally:
             shutil.rmtree(tmp_dir, ignore_errors=True)
+
+    def test_release_workflow_present_builds_sdist_wheel_without_secrets(self) -> None:
+        repo_root = Path(__file__).resolve().parents[1]
+        rel_yml = repo_root / ".github" / "workflows" / "release.yml"
+        self.assertTrue(rel_yml.is_file(), f"Missing {rel_yml}")
+
+        rel_txt = rel_yml.read_text(encoding="utf-8")
+        self.assertIn("tags:", rel_txt)
+        self.assertIn("v*", rel_txt)
+        self.assertIn("python -m build", rel_txt)
+        self.assertIn("twine check", rel_txt)
+        self.assertNotIn("secrets.", rel_txt)
+
+        for line_no, line in enumerate(rel_txt.splitlines(), 1):
+            for rule_name, pat in security_audit._TRACKED_SECRET_RULES:
+                self.assertIsNone(
+                    pat.search(line),
+                    f"Unexpected secret pattern {rule_name} in release.yml:{line_no}",
+                )
 
 
 if __name__ == "__main__":
