@@ -107,3 +107,4 @@ Run commands from the repository root (`~/jarvis`):
 - **[SECURITY.md](SECURITY.md)** — Threat model, trust boundaries (`STOP`, fail-closed approvals, isolated sandbox, diagnostics containment, token auth), secret-handling policy, and vulnerability disclosure.
 - **[DECISIONS.md](DECISIONS.md)** — Full chronological log of Architecture Decision Records (ADRs) across Stages 1–9.
 - **[docs/ROADMAP.md](docs/ROADMAP.md)** — 3-phase trajectory from local sovereign core to cross-platform remote-support agent and multi-tenant SaaS control plane.
+- **[docs/PHASE3_SPEC.md](docs/PHASE3_SPEC.md)** — Phase III Multi-Tenant SaaS Control Plane specification (PostgreSQL RLS schema, outbound-only enrollment, dual-control approvals, and REST API contract).

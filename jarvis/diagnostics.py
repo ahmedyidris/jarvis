@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import ctypes
 from datetime import datetime, timezone
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -20,6 +21,7 @@ import tempfile
 import time
 from typing import Any
 import uuid
+import zipfile
 
 from jarvis.approvals import require_or_queue
 from jarvis.config import get_path, load_config
@@ -969,6 +971,135 @@ def queue_clean_approval(
     )
 
 
+BUNDLE_SCHEMA_VERSION = "jarvis.diag_bundle.v1"
+
+
+def _validate_bundle_output_path(
+    output_path: str | Path | None,
+    cfg: dict[str, Any],
+    utc_stamp: str,
+) -> Path:
+    """Resolve and validate a safe destination path for a diagnostic ZIP bundle."""
+    if output_path is None:
+        candidate = get_path(cfg, "data_dir") / "bundles" / f"jarvis_diag_{utc_stamp}.zip"
+    else:
+        raw = str(output_path).strip()
+        if not raw:
+            raise ValueError("Bundle output path cannot be empty.")
+        candidate = Path(os.path.expanduser(raw))
+
+    if candidate.is_symlink():
+        raise ValueError(
+            f"Refusing symlink bundle output path: {redact_text(str(candidate), preserve_home=True)}"
+        )
+
+    resolved = candidate.resolve(strict=False)
+    if resolved.exists() and resolved.is_dir():
+        raise ValueError(
+            f"Refusing directory as bundle output path: {redact_text(str(resolved), preserve_home=True)}"
+        )
+
+    name_lower = resolved.name.lower()
+    if (
+        name_lower == ".env"
+        or name_lower.endswith(".env")
+        or ".env." in name_lower
+        or ".git" in resolved.parts
+        or _is_within(resolved, get_path(cfg, "approvals_pending_dir"))
+        or _is_within(resolved, get_path(cfg, "approvals_approved_dir"))
+    ):
+        raise ValueError(
+            f"Refusing protected destination for bundle: {redact_text(str(resolved), preserve_home=True)}"
+        )
+    return resolved
+
+
+def export_diagnostic_bundle(
+    output_path: str | Path | None = None,
+    include_clean_dry_run: bool = True,
+    *,
+    cfg: dict[str, Any] | None = None,
+    repo_root: Path | None = None,
+) -> dict[str, Any]:
+    """Export a self-contained, secret-redacted diagnostic ZIP archive with SHA-256 manifest."""
+    config = cfg or load_config()
+    assert_not_stopped(config, context="diagnostic bundle export")
+
+    from jarvis import __version__ as jarvis_version
+    from jarvis.model_router import select_model
+    from jarvis.security_audit import run_security_audit
+
+    now_utc = datetime.now(timezone.utc)
+    generated_at = now_utc.isoformat(timespec="seconds")
+    utc_stamp = now_utc.strftime("%Y%m%dT%H%M%SZ")
+    out_path = _validate_bundle_output_path(output_path, config, utc_stamp)
+
+    sections: list[tuple[str, Any]] = [
+        ("system_scan.json", scan_system(config)),
+    ]
+    if include_clean_dry_run:
+        sections.append(("cleanable_dry_run.json", scan_cleanable_targets(config)))
+    sections.append(("security_audit.json", run_security_audit(config, repo_root=repo_root)))
+    sections.append(("router_state.json", select_model(config=config, probe_ollama=False)))
+
+    encoded_files: list[tuple[str, bytes]] = []
+    manifest_files: dict[str, dict[str, Any]] = {}
+    for filename, payload in sections:
+        clean_payload = sanitize_record(payload, preserve_home=True)
+        raw_bytes = (json.dumps(clean_payload, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+        encoded_files.append((filename, raw_bytes))
+        manifest_files[filename] = {
+            "sha256": hashlib.sha256(raw_bytes).hexdigest(),
+            "bytes": len(raw_bytes),
+        }
+
+    manifest_payload = sanitize_record(
+        {
+            "schema_version": BUNDLE_SCHEMA_VERSION,
+            "generated_at": generated_at,
+            "jarvis_version": jarvis_version,
+            "redacted": True,
+            "include_clean_dry_run": bool(include_clean_dry_run),
+            "checksum_algorithm": "sha256",
+            "files": manifest_files,
+        },
+        preserve_home=True,
+    )
+    manifest_bytes = (json.dumps(manifest_payload, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+    manifest_sha256 = hashlib.sha256(manifest_bytes).hexdigest()
+
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_zip = out_path.parent / f".{out_path.name}.{uuid.uuid4().hex[:8]}.tmp"
+    try:
+        with zipfile.ZipFile(tmp_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            for filename, raw_bytes in encoded_files:
+                zf.writestr(filename, raw_bytes)
+            zf.writestr("manifest.json", manifest_bytes)
+        os.replace(tmp_zip, out_path)
+    finally:
+        if tmp_zip.exists():
+            try:
+                tmp_zip.unlink()
+            except OSError:
+                pass
+
+    return sanitize_record(
+        {
+            "ok": True,
+            "bundle_path": str(out_path),
+            "schema_version": BUNDLE_SCHEMA_VERSION,
+            "generated_at": generated_at,
+            "jarvis_version": jarvis_version,
+            "include_clean_dry_run": bool(include_clean_dry_run),
+            "file_count": len(encoded_files) + 1,
+            "bytes": int(out_path.stat().st_size),
+            "manifest_sha256": manifest_sha256,
+            "files": manifest_files,
+        },
+        preserve_home=True,
+    )
+
+
 def format_scan_summary(report: dict[str, Any]) -> str:
     """Format a concise human-readable system diagnostic summary."""
     os_i = report.get("os", {})
@@ -1048,6 +1179,32 @@ def format_clean_summary(clean_report: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def format_bundle_summary(bundle_report: dict[str, Any]) -> str:
+    """Format a concise summary for an exported diagnostic bundle archive."""
+    return "\n".join(
+        [
+            "=== JARVIS DIAGNOSTIC BUNDLE ===",
+            f"Path: {bundle_report.get('bundle_path')} ({bundle_report.get('bytes', 0)} bytes)",
+            (
+                f"Schema: {bundle_report.get('schema_version')} | "
+                f"Jarvis: {bundle_report.get('jarvis_version')} | "
+                f"Files: {bundle_report.get('file_count', 0)}"
+            ),
+        ]
+    )
+
+
+def _emit_cli_error(status: str, label: str, exc: Exception, *, want_json: bool) -> None:
+    """Print a redacted CLI error in JSON or plain-text format."""
+    err_payload = {"ok": False, "status": status, "error": redact_text(str(exc), preserve_home=True)}
+    print(json.dumps(err_payload, indent=2) if want_json else f"{label}: {err_payload['error']}")
+
+
+def bundle_main(argv: list[str] | None = None) -> int:
+    """Direct entrypoint for `jarvis bundle` forwarding to `jarvis-diag bundle`."""
+    return main(["bundle", *(argv or [])])
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="jarvis-diag",
@@ -1084,6 +1241,11 @@ def main(argv: list[str] | None = None) -> int:
     p_clean.add_argument("--days", dest="sub_days", type=int, default=None, help="Age threshold in days for stale logs")
     p_clean.add_argument("--root", dest="sub_root", action="append", default=None, help="Allowed user/Jarvis root to scan")
 
+    p_bundle = sub.add_parser("bundle", help="Export a redacted diagnostic ZIP bundle for remote support")
+    p_bundle.add_argument("--out", default=None, help="Output ZIP file path (default: data/bundles/jarvis_diag_<timestamp>.zip)")
+    p_bundle.add_argument("--json", dest="sub_json", action="store_true", help="Output bundle metadata as JSON")
+    p_bundle.add_argument("--no-clean", action="store_true", help="Omit dry-run cleanable target scan from bundle")
+
     args = parser.parse_args(argv)
     cfg = load_config()
     want_json = bool(args.json or getattr(args, "sub_json", False))
@@ -1095,12 +1257,10 @@ def main(argv: list[str] | None = None) -> int:
         try:
             qres = queue_clean_approval(cfg, roots=roots, max_age_days=days)
         except KillSwitchActiveError as exc:
-            err_payload = {"ok": False, "status": "stopped", "error": redact_text(str(exc), preserve_home=True)}
-            print(json.dumps(err_payload, indent=2) if want_json else f"ABORTED (STOP): {err_payload['error']}")
+            _emit_cli_error("stopped", "ABORTED (STOP)", exc, want_json=want_json)
             return 2
         except UnsafeRootError as exc:
-            err_payload = {"ok": False, "status": "unsafe_root", "error": redact_text(str(exc), preserve_home=True)}
-            print(json.dumps(err_payload, indent=2) if want_json else f"REFUSED: {err_payload['error']}")
+            _emit_cli_error("unsafe_root", "REFUSED", exc, want_json=want_json)
             return 1
 
         if want_json:
@@ -1133,24 +1293,36 @@ def main(argv: list[str] | None = None) -> int:
                 max_age_days=days,
             )
         except KillSwitchActiveError as exc:
-            err_payload = {"ok": False, "status": "stopped", "error": redact_text(str(exc), preserve_home=True)}
-            if want_json:
-                print(json.dumps(err_payload, indent=2))
-            else:
-                print(f"ABORTED (STOP): {err_payload['error']}")
+            _emit_cli_error("stopped", "ABORTED (STOP)", exc, want_json=want_json)
             return 2
         except UnsafeRootError as exc:
-            err_payload = {"ok": False, "status": "unsafe_root", "error": redact_text(str(exc), preserve_home=True)}
-            if want_json:
-                print(json.dumps(err_payload, indent=2))
-            else:
-                print(f"REFUSED: {err_payload['error']}")
+            _emit_cli_error("unsafe_root", "REFUSED", exc, want_json=want_json)
             return 1
 
         if want_json:
             print(json.dumps(report, indent=2, ensure_ascii=False))
         else:
             print(format_clean_summary(report))
+        return 0
+
+    if cmd == "bundle":
+        try:
+            bundle_res = export_diagnostic_bundle(
+                output_path=getattr(args, "out", None),
+                include_clean_dry_run=not bool(getattr(args, "no_clean", False)),
+                cfg=cfg,
+            )
+        except KillSwitchActiveError as exc:
+            _emit_cli_error("stopped", "ABORTED (STOP)", exc, want_json=want_json)
+            return 2
+        except (UnsafeRootError, ValueError, OSError) as exc:
+            _emit_cli_error("error", "FAILED", exc, want_json=want_json)
+            return 1
+
+        if want_json:
+            print(json.dumps(bundle_res, indent=2, ensure_ascii=False))
+        else:
+            print(format_bundle_summary(bundle_res))
         return 0
 
     parser.print_help()

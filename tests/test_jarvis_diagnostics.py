@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -15,8 +16,9 @@ import unittest
 from unittest import mock
 import urllib.error
 import urllib.request
+import zipfile
 
-from jarvis import approvals, diagnostics, web_dashboard
+from jarvis import approvals, cli as jarvis_cli, diagnostics, web_dashboard
 from jarvis.config import load_config, setup_logger
 from jarvis.safety import KillSwitchActiveError, verify_audit_chain
 
@@ -493,6 +495,153 @@ class DiagnosticsEngineTests(unittest.TestCase):
                 # Even valid sibling file MUST remain untouched when any path in payload fails validation
                 self.assertTrue(valid_tmp.is_file())
                 self.assertTrue(non_clean_db.is_file())
+
+    def test_export_diagnostic_bundle_manifest_redaction_stop_and_cli(self) -> None:
+        junk_tmp = self.tmp / "scratch" / "bundle_keep.tmp"
+        junk_tmp.parent.mkdir(parents=True, exist_ok=True)
+        junk_tmp.write_bytes(b"diag-temp-bytes")
+
+        private_doc = self.tmp / "data" / "private_notes.txt"
+        private_doc.write_text("Top private diary note\n", encoding="utf-8")
+
+        env_file = self.tmp / "config" / ".env"
+        env_file.parent.mkdir(parents=True, exist_ok=True)
+        env_secret = "gsk_envfilesecret_99887766"
+        env_file.write_text(f"GROQ_API_KEY={env_secret}\n", encoding="utf-8")
+        if os.name != "nt":
+            os.chmod(env_file, 0o600)
+
+        # 1) Default output path under data/bundles/jarvis_diag_<timestamp>.zip + SHA-256 manifest
+        with mock.patch("jarvis.model_router.select_model", return_value={"ok": True, "provider": "offline_fallback", "model": None}) as m_select:
+            default_res = diagnostics.export_diagnostic_bundle(cfg=self.cfg, repo_root=self.tmp)
+        m_select.assert_called_once_with(config=self.cfg, probe_ollama=False)
+        self.assertTrue(default_res["ok"])
+        default_zip = Path(default_res["bundle_path"])
+        self.assertTrue(default_zip.is_file())
+        self.assertEqual(default_zip.parent, (self.tmp / "data" / "bundles").resolve(strict=False))
+        self.assertRegex(default_zip.name, r"^jarvis_diag_\d{8}T\d{6}Z\.zip$")
+        self.assertTrue(junk_tmp.is_file(), "Dry-run bundle scan must never delete files")
+
+        with zipfile.ZipFile(default_zip, "r") as zf:
+            names = set(zf.namelist())
+            self.assertEqual(
+                names,
+                {
+                    "system_scan.json",
+                    "cleanable_dry_run.json",
+                    "security_audit.json",
+                    "router_state.json",
+                    "manifest.json",
+                },
+            )
+            self.assertNotIn(".env", names)
+            self.assertNotIn("private_notes.txt", names)
+
+            manifest = json.loads(zf.read("manifest.json").decode("utf-8"))
+            self.assertEqual(manifest["schema_version"], diagnostics.BUNDLE_SCHEMA_VERSION)
+            self.assertTrue(manifest["generated_at"].endswith("+00:00"))
+            self.assertTrue(manifest["jarvis_version"])
+            self.assertTrue(manifest["redacted"])
+            for member_name, meta in manifest["files"].items():
+                member_bytes = zf.read(member_name)
+                self.assertEqual(len(member_bytes), meta["bytes"])
+                self.assertEqual(hashlib.sha256(member_bytes).hexdigest(), meta["sha256"])
+
+            clean_data = json.loads(zf.read("cleanable_dry_run.json").decode("utf-8"))
+            self.assertTrue(clean_data["dry_run"])
+            self.assertEqual(clean_data["deleted"], 0)
+            for member_name in names:
+                raw_txt = zf.read(member_name).decode("utf-8")
+                self.assertNotIn(env_secret, raw_txt)
+                self.assertNotIn("Top private diary note", raw_txt)
+
+        # 2) Secret redaction across nested payloads + include_clean_dry_run=False
+        fake_groq = "gsk_bundle_secret_1234567890"
+        fake_gem = "AIzaSyFakeBundleSecret123456"
+        fake_bearer = "Bearer bundle_jwt_secret_123456"
+        fake_tg = "https://api.telegram.org/bot123456789:FakeTelegramSecretXYZ/sendMessage"
+        injected_scan = {
+            "ok": True,
+            "node_note": f"{fake_groq} / {fake_bearer}",
+            "nested": {"api_key": fake_gem, "webhook": fake_tg},
+        }
+        redacted_zip = self.tmp / "out" / "redacted_no_clean.zip"
+        with (
+            mock.patch.object(diagnostics, "scan_system", return_value=injected_scan),
+            mock.patch(
+                "jarvis.model_router.select_model",
+                return_value={"ok": True, "provider": "gemini", "model": "gemini-2.5-flash", "token": "tok_secret_value"},
+            ),
+        ):
+            no_clean_res = diagnostics.export_diagnostic_bundle(
+                output_path=redacted_zip,
+                include_clean_dry_run=False,
+                cfg=self.cfg,
+                repo_root=self.tmp,
+            )
+        self.assertTrue(no_clean_res["ok"])
+        with zipfile.ZipFile(redacted_zip, "r") as zf:
+            names = set(zf.namelist())
+            self.assertNotIn("cleanable_dry_run.json", names)
+            self.assertEqual(names, {"system_scan.json", "security_audit.json", "router_state.json", "manifest.json"})
+            sys_json = json.loads(zf.read("system_scan.json").decode("utf-8"))
+            self.assertEqual(sys_json["nested"]["api_key"], "[REDACTED]")
+            router_json = json.loads(zf.read("router_state.json").decode("utf-8"))
+            self.assertEqual(router_json["token"], "[REDACTED]")
+            for member_name in names:
+                content = zf.read(member_name).decode("utf-8")
+                json.loads(content)
+                for forbidden in (fake_groq, fake_gem, "bundle_jwt_secret_123456", "FakeTelegramSecretXYZ", "tok_secret_value"):
+                    self.assertNotIn(forbidden, content)
+
+        # 3) STOP abort & protected path refusal
+        (self.tmp / "STOP").write_text("stop\n", encoding="utf-8")
+        stop_zip = self.tmp / "should_not_exist.zip"
+        with self.assertRaises(KillSwitchActiveError):
+            diagnostics.export_diagnostic_bundle(output_path=stop_zip, cfg=self.cfg)
+        self.assertFalse(stop_zip.exists())
+        (self.tmp / "STOP").unlink()
+
+        with self.assertRaises(ValueError):
+            diagnostics.export_diagnostic_bundle(output_path=env_file, cfg=self.cfg)
+
+        # 4) CLI execution: ./jarvis-diag bundle --out <path> --json + jarvis.cli bundle + STOP exit 2
+        repo_root = Path(__file__).resolve().parents[1]
+        cli_cfg = _temp_cfg(self.tmp)
+        isolated = copy.deepcopy(cli_cfg)
+        isolated.pop("_resolved_paths", None)
+        isolated.pop("_config_path", None)
+        cfg_file = self.tmp / "config.json"
+        cfg_file.write_text(json.dumps(isolated, indent=2), encoding="utf-8")
+
+        cli_zip = self.tmp / "cli_out" / "support_bundle.zip"
+        sub_env = dict(os.environ)
+        sub_env["JARVIS_CONFIG"] = str(cfg_file)
+        sub_env["PYTHONPATH"] = str(repo_root)
+        cmd = [str(repo_root / "jarvis-diag"), "bundle", "--out", str(cli_zip), "--json"]
+        if os.name == "nt":
+            cmd = [sys.executable, "-m", "jarvis.diagnostics", "bundle", "--out", str(cli_zip), "--json"]
+        proc = subprocess.run(cmd, env=sub_env, capture_output=True, text=True, check=False, timeout=20)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        cli_payload = json.loads(proc.stdout)
+        self.assertTrue(cli_payload["ok"])
+        self.assertTrue(cli_zip.is_file())
+        with zipfile.ZipFile(cli_zip, "r") as zf:
+            self.assertIn("manifest.json", zf.namelist())
+
+        unified_zip = self.tmp / "cli_out" / "unified_bundle.zip"
+        with mock.patch.dict(os.environ, {"JARVIS_CONFIG": str(cfg_file)}, clear=False):
+            buf_cli = []
+            with mock.patch("builtins.print", side_effect=lambda *a, **kw: buf_cli.append(" ".join(str(x) for x in a))):
+                rc_uni = jarvis_cli.main(["bundle", "--out", str(unified_zip), "--json"])
+            self.assertEqual(rc_uni, 0)
+            self.assertTrue(json.loads(buf_cli[-1])["ok"])
+            self.assertTrue(unified_zip.is_file())
+
+        (self.tmp / "STOP").write_text("stop\n", encoding="utf-8")
+        proc_stop = subprocess.run(cmd, env=sub_env, capture_output=True, text=True, check=False, timeout=20)
+        self.assertEqual(proc_stop.returncode, 2)
+        self.assertEqual(json.loads(proc_stop.stdout)["status"], "stopped")
 
 
 if __name__ == "__main__":

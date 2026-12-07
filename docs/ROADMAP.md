@@ -31,6 +31,8 @@ All Phase I capabilities are implemented, committed on `autonomy-1206`, and back
 
 ## Phase III — Multi-Tenant SaaS Control Plane & Enterprise Platform (Future)
 
+Architecture specification: [`docs/PHASE3_SPEC.md`](PHASE3_SPEC.md) (PostgreSQL Row-Level Security schema, outbound-only Ed25519 enrollment & 15-min JWT/mTLS, dual-control approvals, and Agent/Console REST API contract).
+
 1. **Multi-Tenant Control Plane**
    - Expose fleet-wide status, encrypted heartbeats, and hash-verified audit log aggregation across distributed Jarvis agents behind mutually authenticated mTLS / Tailscale-style private overlays.
 2. **Enterprise RBAC & Dual-Control Approvals**
