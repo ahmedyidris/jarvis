@@ -14,6 +14,7 @@ import unittest
 from unittest import mock
 import urllib.error
 
+from jarvis import project_status
 from jarvis.brain import resolve_provider_health_path
 from jarvis.core import JarvisCore
 from jarvis.config import load_config, setup_logger
@@ -320,6 +321,51 @@ class HybridRagTests(unittest.TestCase):
         note_txt2 = note_path.read_text(encoding="utf-8")
         self.assertIn("follow_up_clip", note_txt2)
         self.assertEqual(note_txt2.count("# Memory Consolidation 2026-12-07"), 1)
+
+    def test_status_surfaces_rag_stats_mode_and_updated_phase6_label(self) -> None:
+        # Unindexed state must read cleanly without opening network connections
+        with mock.patch("urllib.request.urlopen", side_effect=AssertionError("status must never touch network")):
+            st_empty = project_status.collect_project_status(
+                self.cfg,
+                skip_tests=True,
+                test_count_override=0,
+                meminfo_override={"total_mb": 14400, "free_mb": 3000, "available_mb": 4000},
+            )
+        txt_empty = project_status.format_project_status(st_empty)
+        self.assertIn("RAG memory: 0 chunks | mode=fts5-fallback (not indexed)", txt_empty)
+        self.assertIn("Phase 6: Approval Gate & Executors (post_public active, high-risk fail-closed)", txt_empty)
+        self.assertNotIn("Post-Approval Executors Pending", txt_empty)
+
+        # After hybrid indexing + consolidation, status surfaces hybrid mode, chunk counts, and consolidation timestamp
+        MemoryStore(self.cfg).remember(
+            title="Status Visibility Note",
+            content="Track RAG chunk counts and retrieval mode in status.",
+            tags=["status", "rag"],
+            category="Concepts",
+        )
+        idx = RagIndex(self.cfg)
+        idx.index(embed=True, embed_fn=lambda _t: [0.6, 0.8])
+        consolidate_memory(
+            self.cfg,
+            use_llm=False,
+            now_dt=datetime(2026, 12, 7, 23, 50, 0, tzinfo=timezone.utc),
+            embed=False,
+        )
+
+        with mock.patch("urllib.request.urlopen", side_effect=AssertionError("status must never touch network")):
+            st_ready = project_status.collect_project_status(
+                self.cfg,
+                skip_tests=True,
+                test_count_override=0,
+                meminfo_override={"total_mb": 14400, "free_mb": 3000, "available_mb": 4000},
+            )
+        self.assertEqual(st_ready["rag"]["mode"], "hybrid")
+        self.assertGreater(st_ready["rag"]["chunks_total"], 0)
+        self.assertGreater(st_ready["rag"]["embedded_chunks"], 0)
+        txt_ready = project_status.format_project_status(st_ready)
+        self.assertIn("RAG memory:", txt_ready)
+        self.assertIn("mode=hybrid", txt_ready)
+        self.assertIn("consolidated=2026-12-07T23:50:00+00:00", txt_ready)
 
 
 if __name__ == "__main__":

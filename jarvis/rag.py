@@ -1000,11 +1000,11 @@ def format_rag_status_line(rag_status: dict[str, Any] | None) -> str:
     st = rag_status or {}
     chunks = int(st.get("chunks_total", 0))
     embedded = int(st.get("embedded_chunks", 0))
-    mode = str(st.get("mode") or "fts5_only")
+    mode_label = "hybrid" if str(st.get("mode") or "") == "hybrid" else "fts5-fallback"
     cons = str(st.get("last_consolidation_at") or "never")
     if not st.get("exists"):
-        return f"RAG memory: 0 chunks | mode={mode} (not indexed) | consolidated={cons}"
-    return f"RAG memory: {chunks} chunks ({embedded} embedded) | mode={mode} | consolidated={cons}"
+        return f"RAG memory: 0 chunks | mode={mode_label} (not indexed) | consolidated={cons}"
+    return f"RAG memory: {chunks} chunks ({embedded} embedded) | mode={mode_label} | consolidated={cons}"
 
 
 def _canonical_record_hash(kind: str, obj: Any) -> str:

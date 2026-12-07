@@ -20,6 +20,7 @@ from jarvis.config import ensure_runtime_dirs, get_path, load_config
 from jarvis.health import read_disk_status
 from jarvis.money import format_daily_line, format_proof_ladder, get_daily_summary, get_proof_ladder
 from jarvis.providers.gemini import GeminiProvider, GeminiProviderError
+from jarvis.rag import format_rag_status_line, get_rag_status
 from jarvis.safety import is_stopped, read_meminfo, redact_text
 
 
@@ -70,11 +71,15 @@ _PHASE_SPECS: list[dict[str, Any]] = [
         ),
     },
     {
-        "phase": "Phase 6: Approval Gate (Post-Approval Executors Pending)",
-        "files": ("jarvis/approvals.py",),
+        "phase": "Phase 6: Approval Gate & Executors (post_public active, high-risk fail-closed)",
+        "files": ("jarvis/approvals.py", "jarvis/executors.py"),
         "weight": 10,
-        "max_verified_earned": 5,
-        "tests": ("test_phase6_approval_gate_never_auto_approves",),
+        "max_verified_earned": 7,
+        "tests": (
+            "test_phase6_approval_gate_never_auto_approves",
+            "test_known_action_runs_executor_exactly_once_and_reapprove_is_idempotent",
+            "test_unimplemented_and_unknown_types_return_no_executor_without_faking_success",
+        ),
     },
     {
         "phase": "Phase 7: Paper-Only Trader",
@@ -374,6 +379,7 @@ def collect_project_status(
     money_summary = get_daily_summary(config)
     proof_ladder = get_proof_ladder(config)
     provider_health = get_provider_health_summary(config)
+    rag_status = get_rag_status(config)
 
     return {
         "generated_at": datetime.now(timezone.utc).isoformat(),
@@ -381,6 +387,7 @@ def collect_project_status(
         "weighted_completion_pct": earned_pct,
         "proof_ladder": proof_ladder,
         "provider_health": provider_health,
+        "rag": rag_status,
         "phases": phases,
         "test_count": test_count,
         "git": git_info,
@@ -434,6 +441,7 @@ def format_project_status(status: dict[str, Any]) -> str:
         ),
         str(status.get("money_line") or format_daily_line(status.get("money") or {})),
         format_provider_health_line(status.get("provider_health") or {}),
+        format_rag_status_line(status.get("rag") or {}),
         "Phase Checklist:",
     ]
     for p in status.get("phases", []):
