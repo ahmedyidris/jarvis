@@ -9,6 +9,10 @@ import subprocess
 import tempfile
 import unittest
 
+import pytest
+
+pytest.importorskip("numpy", reason="optional numpy package required for music_video tests")
+
 from jarvis import campaign, clipper, music_video, posts as posts_mod
 from jarvis.config import load_config
 

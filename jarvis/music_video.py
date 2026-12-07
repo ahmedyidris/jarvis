@@ -10,7 +10,10 @@ import sys
 import tempfile
 from typing import Any
 
-import numpy as np
+try:
+    import numpy as np  # type: ignore[import-not-found]
+except ImportError:  # pragma: no cover - optional dependency
+    np = None  # type: ignore[assignment]
 
 from . import campaign
 from .captions import _decode_png_rgb, extract_verification_frame
@@ -32,6 +35,13 @@ class MusicVideoVerificationError(RuntimeError):
         self.details = dict(details or {})
 
 
+def _require_numpy() -> Any:
+    """Return numpy or raise a clear error when optional video/audio dependencies are missing."""
+    if np is None:
+        raise RuntimeError("Optional dependency 'numpy' is required for music_video analysis.")
+    return np
+
+
 def select_mp3_chorus_sections(
     mp3_path: str | Path,
     *,
@@ -41,6 +51,7 @@ def select_mp3_chorus_sections(
     min_gap_seconds: float = 2.0,
 ) -> list[dict[str, float]]:
     """Use the MP3 audio track only to pick `count` strongest chorus/energy windows [start, end]."""
+    _require_numpy()
     audio_file = Path(mp3_path).expanduser().resolve()
     if not audio_file.is_file():
         raise FileNotFoundError(f"MP3 file not found: {audio_file}")
@@ -142,6 +153,7 @@ def select_mp3_chorus_sections(
 
 
 def _png_rows_to_array(png_path: Path) -> np.ndarray:
+    _require_numpy()
     w, h, rows = _decode_png_rgb(png_path)
     arr = np.frombuffer(b"".join(rows), dtype=np.uint8).reshape(h, w, 3)
     return arr.astype(np.float32)
@@ -162,6 +174,7 @@ def verify_clip_frames_and_corners(
     burned_bright_text_max: float = 0.0015,
 ) -> dict[str, Any]:
     """Run frame verification (dimensions, audio presence/absence, sharpness/blur, non-blank) and reject watermarks/logos."""
+    _require_numpy()
     target = Path(clip_path).expanduser().resolve()
     if not target.is_file() or target.stat().st_size == 0:
         raise MusicVideoVerificationError(f"Frame check failed: missing or empty clip {target}")

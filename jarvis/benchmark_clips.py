@@ -8,7 +8,10 @@ from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
-import resource
+try:
+    import resource
+except ImportError:  # pragma: no cover - Windows fallback
+    resource = None  # type: ignore[assignment]
 import shutil
 import subprocess
 import sys
@@ -84,7 +87,10 @@ def _run_child_batch(work_dir: Path, src_mp4: Path, ram_override: dict[str, int]
         clip_batch.transcribe_video = orig_transcribe
 
     batch_wall_s = round(time.monotonic() - t_batch_0, 3)
-    peak_rss_mb = round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024.0, 1)
+    if resource is not None:
+        peak_rss_mb = round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024.0, 1)
+    else:
+        peak_rss_mb = 0.0
     entry = (manifest.get("entries") or [{}])[0]
     t_sec = float(recorded.get("transcribe_seconds") or 0.0)
     rtf = round(t_sec / max(0.1, vinfo.duration), 4)
