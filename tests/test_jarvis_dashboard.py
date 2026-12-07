@@ -80,7 +80,8 @@ class WebDashboardApiTests(unittest.TestCase):
         token = web_dashboard.ensure_dashboard_token(self.cfg, logger=logger)
         self.assertTrue(token.startswith("jdb_"))
         self.assertTrue(env_path.is_file())
-        self.assertEqual(env_path.stat().st_mode & 0o777, 0o600)
+        if os.name != "nt":
+            self.assertEqual(env_path.stat().st_mode & 0o777, 0o600)
         # Re-calling returns the same persisted token idempotently
         self.assertEqual(web_dashboard.ensure_dashboard_token(self.cfg, logger=logger), token)
         # Secret token must never appear in logs
@@ -291,6 +292,7 @@ class WebDashboardApiTests(unittest.TestCase):
             server.shutdown()
             server.server_close()
 
+    @unittest.skipIf(os.name == "nt", "POSIX bash wrapper test for jarvis-dashboard")
     def test_jarvis_dashboard_cli_lifecycle_and_status_visibility(self) -> None:
         repo_root = Path(__file__).resolve().parents[1]
         dash_sh = repo_root / "jarvis-dashboard"

@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -117,13 +118,14 @@ class SelfImproveTests(unittest.TestCase):
         self.assertFalse(dup_res["created"])
         self.assertEqual(dup_res["reason"], "duplicate_signal")
 
+    @unittest.skipIf(shutil.which("patch") is None, "patch binary required for diff application test")
     def test_sandbox_verification_applies_patch_in_isolated_temp_copy_and_preserves_live_repo(self) -> None:
         # Build a miniature repo inside self.tmp (never touching real ~/jarvis/jarvis/)
         (self.tmp / "jarvis").mkdir(parents=True, exist_ok=True)
         (self.tmp / "tests").mkdir(parents=True, exist_ok=True)
-        (self.tmp / "jarvis" / "__init__.py").write_text("", encoding="utf-8")
+        (self.tmp / "jarvis" / "__init__.py").write_text("", encoding="utf-8", newline="\n")
         target_mod = self.tmp / "jarvis" / "sample_helper.py"
-        target_mod.write_text("def value():\n    return 1\n", encoding="utf-8")
+        target_mod.write_text("def value():\n    return 1\n", encoding="utf-8", newline="\n")
         test_file = self.tmp / "tests" / "test_sample_helper.py"
         test_file.write_text(
             "import unittest\nfrom jarvis.sample_helper import value\n\n"
@@ -220,10 +222,12 @@ class SelfImproveTests(unittest.TestCase):
 
         env = dict(os.environ)
         env["JARVIS_CONFIG"] = str(cfg_file)
+        env["PYTHONPATH"] = str(repo_root)
         cli = str(repo_root / "jarvis-propose")
+        cli_cmd = [sys.executable, "-m", "jarvis.self_improve"] if os.name == "nt" else [cli]
 
         run_proc = subprocess.run(
-            [cli, "run", "--no-llm"],
+            [*cli_cmd, "run", "--no-llm"],
             capture_output=True,
             text=True,
             env=env,
@@ -239,7 +243,7 @@ class SelfImproveTests(unittest.TestCase):
         self.assertTrue(prop_id, f"Missing proposal id in {run_data!r}")
 
         list_proc = subprocess.run(
-            [cli, "list"],
+            [*cli_cmd, "list"],
             capture_output=True,
             text=True,
             env=env,
@@ -249,7 +253,7 @@ class SelfImproveTests(unittest.TestCase):
         self.assertIn(prop_id, list_proc.stdout)
 
         show_proc = subprocess.run(
-            [cli, "show", prop_id],
+            [*cli_cmd, "show", prop_id],
             capture_output=True,
             text=True,
             env=env,
@@ -273,7 +277,7 @@ class SelfImproveTests(unittest.TestCase):
         # STOP kill switch forces exit code 2 and status == "stopped"
         (self.tmp / "STOP").write_text("stop\n", encoding="utf-8")
         stop_proc = subprocess.run(
-            [cli, "run", "--no-llm"],
+            [*cli_cmd, "run", "--no-llm"],
             capture_output=True,
             text=True,
             env=env,

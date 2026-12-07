@@ -4,6 +4,7 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -34,7 +35,9 @@ class JarvisGateContractTests(unittest.TestCase):
 
     def test_gate_smoke_prints_pass_fail_with_latency_without_network(self) -> None:
         gate_sh = Path(__file__).resolve().parents[1] / "jarvis-gate"
-        self.assertEqual(subprocess.run(["bash", "-n", str(gate_sh)], capture_output=True, text=True).returncode, 0)
+        self.assertTrue(gate_sh.is_file())
+        if os.name != "nt":
+            self.assertEqual(subprocess.run(["bash", "-n", str(gate_sh)], capture_output=True, text=True).returncode, 0)
 
         class _Resp:
             def __init__(self, body: bytes) -> None:

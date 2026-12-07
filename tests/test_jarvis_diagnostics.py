@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -162,19 +163,25 @@ class DiagnosticsEngineTests(unittest.TestCase):
             self.assertTrue(fpath.is_file(), f"Missing after dry-run: {fpath}")
 
     def test_cleanable_path_containment_refuses_system_and_disallowed_roots(self) -> None:
-        symlink_escape = self.tmp / "escape_link"
-        symlink_escape.symlink_to("/etc")
-
-        for bad_root in (
+        bad_roots = [
             "/",
             "/etc",
             "/usr",
             "/bin",
             f"{self.tmp}/../../etc",
             str(Path.home()),
-            str(symlink_escape),
             str(self.tmp / "approvals"),
-        ):
+        ]
+        if os.name == "nt":
+            bad_roots.append(os.environ.get("SystemRoot", r"C:\Windows"))
+        symlink_escape = self.tmp / "escape_link"
+        try:
+            symlink_escape.symlink_to("/etc")
+            bad_roots.append(str(symlink_escape))
+        except OSError:
+            pass
+
+        for bad_root in bad_roots:
             with self.subTest(bad_root=bad_root):
                 with self.assertRaises(diagnostics.UnsafeRootError):
                     diagnostics.scan_cleanable_targets(self.cfg, roots=[bad_root])
@@ -191,9 +198,11 @@ class DiagnosticsEngineTests(unittest.TestCase):
         repo_root = Path(__file__).resolve().parents[1]
         cli = repo_root / "jarvis-diag"
         self.assertTrue(cli.is_file())
-        self.assertTrue(os.access(cli, os.X_OK))
-        syn = subprocess.run(["bash", "-n", str(cli)], capture_output=True, text=True, check=False)
-        self.assertEqual(syn.returncode, 0, syn.stderr)
+        if os.name != "nt":
+            self.assertTrue(os.access(cli, os.X_OK))
+            syn = subprocess.run(["bash", "-n", str(cli)], capture_output=True, text=True, check=False)
+            self.assertEqual(syn.returncode, 0, syn.stderr)
+        cli_cmd = [sys.executable, "-m", "jarvis.diagnostics"] if os.name == "nt" else [str(cli)]
 
         raw_cfg = json.loads((repo_root / "config.json").read_text(encoding="utf-8"))
         isolated = copy.deepcopy(raw_cfg)
@@ -223,14 +232,14 @@ class DiagnosticsEngineTests(unittest.TestCase):
         env["PYTHONPATH"] = str(repo_root)
 
         # Human scan
-        p_scan = subprocess.run([str(cli), "scan"], capture_output=True, text=True, env=env, timeout=20)
+        p_scan = subprocess.run([*cli_cmd, "scan"], capture_output=True, text=True, env=env, timeout=20)
         self.assertEqual(p_scan.returncode, 0, p_scan.stderr)
         self.assertIn("JARVIS DIAGNOSTICS", p_scan.stdout)
         self.assertIn("OS:", p_scan.stdout)
         self.assertIn("RAM:", p_scan.stdout)
 
         # JSON scan
-        p_scan_json = subprocess.run([str(cli), "scan", "--json"], capture_output=True, text=True, env=env, timeout=20)
+        p_scan_json = subprocess.run([*cli_cmd, "scan", "--json"], capture_output=True, text=True, env=env, timeout=20)
         self.assertEqual(p_scan_json.returncode, 0, p_scan_json.stderr)
         scan_data = json.loads(p_scan_json.stdout)
         self.assertTrue(scan_data["ok"])
@@ -239,13 +248,13 @@ class DiagnosticsEngineTests(unittest.TestCase):
         self.assertIn("jarvis", scan_data)
 
         # Dry-run clean (human + json) never deletes candidate file
-        p_clean_txt = subprocess.run([str(cli), "clean", "--dry-run"], capture_output=True, text=True, env=env, timeout=20)
+        p_clean_txt = subprocess.run([*cli_cmd, "clean", "--dry-run"], capture_output=True, text=True, env=env, timeout=20)
         self.assertEqual(p_clean_txt.returncode, 0, p_clean_txt.stderr)
         self.assertIn("NO FILES DELETED", p_clean_txt.stdout)
         self.assertIn("64 bytes", p_clean_txt.stdout)
 
         p_clean_json = subprocess.run(
-            [str(cli), "clean", "--dry-run", "--json"],
+            [*cli_cmd, "clean", "--dry-run", "--json"],
             capture_output=True,
             text=True,
             env=env,
@@ -259,8 +268,9 @@ class DiagnosticsEngineTests(unittest.TestCase):
         self.assertTrue(tmp_target.is_file())
 
         # Unsafe system root refused with exit code 1
+        disallowed_root = os.environ.get("SystemRoot", r"C:\Windows") if os.name == "nt" else "/etc"
         p_bad_root = subprocess.run(
-            [str(cli), "clean", "--dry-run", "--root", "/etc", "--json"],
+            [*cli_cmd, "clean", "--dry-run", "--root", disallowed_root, "--json"],
             capture_output=True,
             text=True,
             env=env,
@@ -272,7 +282,7 @@ class DiagnosticsEngineTests(unittest.TestCase):
         # STOP kill switch aborts clean with exit code 2
         (self.tmp / "STOP").write_text("stop\n", encoding="utf-8")
         p_stop = subprocess.run(
-            [str(cli), "clean", "--dry-run", "--json"],
+            [*cli_cmd, "clean", "--dry-run", "--json"],
             capture_output=True,
             text=True,
             env=env,
@@ -388,9 +398,11 @@ class DiagnosticsEngineTests(unittest.TestCase):
         env["JARVIS_CONFIG"] = str(cfg_file)
         env["PYTHONPATH"] = str(repo_root)
 
+        cli_cmd = [sys.executable, "-m", "jarvis.diagnostics"] if os.name == "nt" else [str(cli)]
+
         # 1) ./jarvis-diag --queue-clean scans in dry-run mode and queues approval without deleting files
         p_q = subprocess.run(
-            [str(cli), "--queue-clean", "--json"],
+            [*cli_cmd, "--queue-clean", "--json"],
             capture_output=True,
             text=True,
             env=env,
@@ -448,18 +460,24 @@ class DiagnosticsEngineTests(unittest.TestCase):
         (self.tmp / "STOP").unlink()
 
         # 2) Tampered / disallowed / symlink / non-cleanable payloads are refused upfront WITHOUT deleting siblings
-        sym_tmp = self.tmp / "scratch" / "sym.tmp"
-        sym_tmp.symlink_to("/etc/passwd")
         non_clean_db = self.tmp / "data" / "precious.db"
         non_clean_db.write_bytes(b"db")
-
-        for bad_path in (
+        bad_paths = [
             "/etc/passwd",
             f"{self.tmp}/../../etc/hosts",
-            str(sym_tmp),
             str(non_clean_db),
             str(self.tmp / "approvals" / "pending" / "item.tmp"),
-        ):
+        ]
+        if os.name == "nt":
+            bad_paths.append(os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "drivers", "etc", "hosts"))
+        sym_tmp = self.tmp / "scratch" / "sym.tmp"
+        try:
+            sym_tmp.symlink_to("/etc/passwd")
+            bad_paths.append(str(sym_tmp))
+        except OSError:
+            pass
+
+        for bad_path in bad_paths:
             with self.subTest(bad_path=bad_path):
                 tampered_req = approvals.request_approval(
                     "clean_safe_targets",

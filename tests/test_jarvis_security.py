@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -168,28 +169,29 @@ class SecurityHardeningTests(unittest.TestCase):
         self.assertIn("Security: ok", txt_ok)
         self.assertNotIn(secret_tok, txt_ok)
 
-        # Unsafe .env permissions (0644) -> fail + Security: warn in status
-        os.chmod(env_path, 0o644)
-        bad_perm = security_audit.run_security_audit(self.cfg, repo_root=clean_repo)
-        self.assertFalse(bad_perm["ok"])
-        self.assertEqual(bad_perm["status"], "fail")
-        perm_chk = {c["name"]: c for c in bad_perm["checks"]}["env_permissions"]
-        self.assertEqual(perm_chk["status"], "fail")
-        self.assertNotIn(secret_tok, json.dumps(bad_perm))
+        # Unsafe .env permissions (0644) -> fail + Security: warn in status (POSIX hosts)
+        if os.name != "nt":
+            os.chmod(env_path, 0o644)
+            bad_perm = security_audit.run_security_audit(self.cfg, repo_root=clean_repo)
+            self.assertFalse(bad_perm["ok"])
+            self.assertEqual(bad_perm["status"], "fail")
+            perm_chk = {c["name"]: c for c in bad_perm["checks"]}["env_permissions"]
+            self.assertEqual(perm_chk["status"], "fail")
+            self.assertNotIn(secret_tok, json.dumps(bad_perm))
 
-        with mock.patch.object(urllib.request, "urlopen", side_effect=AssertionError("no network")):
-            st_warn = project_status.collect_project_status(
-                self.cfg,
-                code_root=clean_repo,
-                skip_tests=True,
-                test_count_override=0,
-                meminfo_override={"total_mb": 14400, "free_mb": 3000, "available_mb": 4000},
-            )
-            txt_warn = project_status.format_project_status(st_warn)
-        self.assertIn("Security: warn", txt_warn)
+            with mock.patch.object(urllib.request, "urlopen", side_effect=AssertionError("no network")):
+                st_warn = project_status.collect_project_status(
+                    self.cfg,
+                    code_root=clean_repo,
+                    skip_tests=True,
+                    test_count_override=0,
+                    meminfo_override={"total_mb": 14400, "free_mb": 3000, "available_mb": 4000},
+                )
+                txt_warn = project_status.format_project_status(st_warn)
+            self.assertIn("Security: warn", txt_warn)
 
-        # Restore 0600, check leaked secret in tracked config/doc triggers fail without printing the leak
-        os.chmod(env_path, 0o600)
+            # Restore 0600 before continuing
+            os.chmod(env_path, 0o600)
         (clean_repo / "README.md").write_text("Leaked key: AIzaRealLeakedKeyValue999999\n", encoding="utf-8")
         leak_audit = security_audit.run_security_audit(self.cfg, repo_root=clean_repo)
         self.assertFalse(leak_audit["ok"])
@@ -210,9 +212,11 @@ class SecurityHardeningTests(unittest.TestCase):
         repo_root = Path(__file__).resolve().parents[1]
         cli = repo_root / "jarvis-sec-audit"
         self.assertTrue(cli.is_file())
-        self.assertTrue(os.access(cli, os.X_OK))
-        syn = subprocess.run(["bash", "-n", str(cli)], capture_output=True, text=True, check=False)
-        self.assertEqual(syn.returncode, 0, syn.stderr)
+        if os.name != "nt":
+            self.assertTrue(os.access(cli, os.X_OK))
+            syn = subprocess.run(["bash", "-n", str(cli)], capture_output=True, text=True, check=False)
+            self.assertEqual(syn.returncode, 0, syn.stderr)
+        cli_cmd = [sys.executable, "-m", "jarvis.security_audit"] if os.name == "nt" else [str(cli)]
 
         raw_cfg = json.loads((repo_root / "config.json").read_text(encoding="utf-8"))
         isolated = copy.deepcopy(raw_cfg)
@@ -236,32 +240,42 @@ class SecurityHardeningTests(unittest.TestCase):
         secret_tok = "gsk_cli_secret_should_never_show_5555"
         env_path = self.tmp / "config" / ".env"
         env_path.write_text(f"GROQ_API_KEY={secret_tok}\n", encoding="utf-8")
-        os.chmod(env_path, 0o600)
+        if os.name != "nt":
+            os.chmod(env_path, 0o600)
         append_action(action="cli_check", risk_level="safe_local", status="ok", cfg=self.cfg)
 
         env = dict(os.environ)
         env["JARVIS_CONFIG"] = str(cfg_file)
         env["PYTHONPATH"] = str(repo_root)
 
-        p_pass = subprocess.run([str(cli)], capture_output=True, text=True, env=env, timeout=20)
+        p_pass = subprocess.run(cli_cmd, capture_output=True, text=True, env=env, timeout=20)
         self.assertEqual(p_pass.returncode, 0, p_pass.stdout + p_pass.stderr)
         self.assertIn("JARVIS SECURITY AUDIT", p_pass.stdout)
         self.assertIn("Overall: PASS", p_pass.stdout)
         self.assertNotIn(secret_tok, p_pass.stdout)
 
-        p_json = subprocess.run([str(cli), "--json"], capture_output=True, text=True, env=env, timeout=20)
+        p_json = subprocess.run([*cli_cmd, "--json"], capture_output=True, text=True, env=env, timeout=20)
         self.assertEqual(p_json.returncode, 0, p_json.stderr)
         parsed = json.loads(p_json.stdout)
         self.assertTrue(parsed["ok"])
         self.assertEqual(parsed["status"], "pass")
         self.assertNotIn(secret_tok, p_json.stdout)
 
-        # Tamper .env permissions -> CLI exits 1 with FAIL summary without leaking token
-        os.chmod(env_path, 0o644)
-        p_fail = subprocess.run([str(cli)], capture_output=True, text=True, env=env, timeout=20)
+        # Trigger failure cleanly across all OSes (POSIX chmod or audit-log tamper on Windows)
+        if os.name != "nt":
+            os.chmod(env_path, 0o644)
+            expected_fail_tag = "[FAIL] env_permissions"
+        else:
+            actions_path = self.tmp / "logs" / "actions.jsonl"
+            row = json.loads(actions_path.read_text(encoding="utf-8").splitlines()[0])
+            row["status"] = "tampered"
+            actions_path.write_text(json.dumps(row) + "\n", encoding="utf-8")
+            expected_fail_tag = "[FAIL] audit_log_chain"
+
+        p_fail = subprocess.run(cli_cmd, capture_output=True, text=True, env=env, timeout=20)
         self.assertEqual(p_fail.returncode, 1)
         self.assertIn("Overall: FAIL", p_fail.stdout)
-        self.assertIn("[FAIL] env_permissions", p_fail.stdout)
+        self.assertIn(expected_fail_tag, p_fail.stdout)
         self.assertNotIn(secret_tok, p_fail.stdout)
 
     def test_security_md_and_github_ci_workflow_present_and_clean(self) -> None:
@@ -276,10 +290,21 @@ class SecurityHardeningTests(unittest.TestCase):
             self.assertIn(marker, sec_txt)
 
         ci_txt = ci_yml.read_text(encoding="utf-8")
-        self.assertIn('python-version: "3.11"', ci_txt)
-        self.assertIn("pull_request:", ci_txt)
-        self.assertIn("pytest", ci_txt)
-        self.assertIn("jarvis-sec-audit", ci_txt)
+        for expected in (
+            "ubuntu-latest",
+            "macos-latest",
+            "windows-latest",
+            '"3.11"',
+            '"3.12"',
+            "fail-fast: false",
+            "pull_request:",
+            "pip install --no-deps -e .",
+            "jarvis-sec-audit",
+            "python -m jarvis.security_audit --json",
+            "pytest",
+        ):
+            self.assertIn(expected, ci_txt)
+        self.assertNotIn("secrets.", ci_txt)
 
         real_audit = security_audit.run_security_audit(
             self.cfg,

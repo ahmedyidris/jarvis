@@ -20,6 +20,7 @@ import os
 from pathlib import Path
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import time
@@ -196,13 +197,19 @@ USER_HOME_DEFAULT = "/home/ahmedyidris"
 
 
 def _expand_user_prefix(raw_text: str) -> tuple[str, bool]:
-    """Expand a leading ~ or ~/ to /home/ahmedyidris (or $HOME), returning (expanded, was_tilde)."""
+    """Expand a leading ~ or ~/ to home dir (POSIX-slash normalized for shlex compatibility)."""
     text = str(raw_text or "")
-    home_dir = os.environ.get("HOME", "").strip() or str(Path.home()) or USER_HOME_DEFAULT
+    raw_home = (
+        os.environ.get("HOME", "").strip()
+        or os.environ.get("USERPROFILE", "").strip()
+        or str(Path.home())
+        or USER_HOME_DEFAULT
+    )
+    home_norm = Path(raw_home).as_posix().rstrip("/") or raw_home.rstrip("/\\")
     if text == "~":
-        return home_dir, True
-    if text.startswith("~/"):
-        return f"{home_dir.rstrip('/')}/{text[2:]}", True
+        return home_norm, True
+    if text.startswith("~/") or text.startswith("~\\"):
+        return f"{home_norm}/{text[2:]}", True
     return text, False
 
 
@@ -230,10 +237,11 @@ def _looks_like_path_arg(token: str) -> bool:
         return False
     return (
         token == "~"
-        or token.startswith("~/")
-        or token.startswith("/")
+        or token.startswith(("~/", "~\\", "/"))
         or token in {".", ".."}
         or "/" in token
+        or "\\" in token
+        or (len(token) >= 3 and token[1] == ":" and token[2] in ("/", "\\"))
         or ".." in Path(token).parts
     )
 
@@ -1063,15 +1071,48 @@ def execute_runner_step(
 
         jarvis_home = get_path(cfg, "jarvis_home").resolve()
         jarvis_home.mkdir(parents=True, exist_ok=True)
-        proc = subprocess_run(
-            argv,
-            shell=False,
-            cwd=str(jarvis_home),
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=30,
-        )
+        bin_base = Path(argv[0]).name.lower()
+        if (
+            os.name == "nt"
+            and subprocess_run is subprocess.run
+            and shutil.which(argv[0]) is None
+            and bin_base in ("echo", "ls")
+        ):
+            if bin_base == "echo":
+                proc = subprocess.CompletedProcess(argv, 0, " ".join(argv[1:]) + "\n", "")
+            else:
+                targets = [a for a in argv[1:] if not a.startswith("-")] or ["."]
+                out_chunks: list[str] = []
+                err_chunks: list[str] = []
+                rc = 0
+                for raw_t in targets:
+                    tpath = Path(raw_t)
+                    if not tpath.is_absolute():
+                        tpath = jarvis_home / tpath
+                    if not tpath.exists():
+                        rc = 2
+                        err_chunks.append(f"ls: cannot access '{raw_t}': No such file or directory")
+                    elif tpath.is_dir():
+                        names = sorted(p.name for p in tpath.iterdir())
+                        out_chunks.append("\n".join(names))
+                    else:
+                        out_chunks.append(tpath.name)
+                proc = subprocess.CompletedProcess(
+                    argv,
+                    rc,
+                    "\n".join(c for c in out_chunks if c) + ("\n" if out_chunks else ""),
+                    "\n".join(err_chunks) + ("\n" if err_chunks else ""),
+                )
+        else:
+            proc = subprocess_run(
+                argv,
+                shell=False,
+                cwd=str(jarvis_home),
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=30,
+            )
         stderr_txt = redact_text((proc.stderr or "")[:500])
         stdout_txt = redact_text((proc.stdout or "")[:2000])
         out: dict[str, Any] = {
