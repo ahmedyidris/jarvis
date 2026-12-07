@@ -311,6 +311,12 @@ def _check_jarvisd(cfg: dict[str, Any]) -> dict[str, Any]:
     return {"running": False, "pid": pid, "pid_file": str(pid_path)}
 
 
+def _check_dashboard_status(cfg: dict[str, Any]) -> dict[str, Any]:
+    from jarvis.web_dashboard import get_dashboard_status
+
+    return get_dashboard_status(cfg)
+
+
 def collect_project_status(
     cfg: dict[str, Any] | None = None,
     *,
@@ -380,6 +386,7 @@ def collect_project_status(
     proof_ladder = get_proof_ladder(config)
     provider_health = get_provider_health_summary(config)
     rag_status = get_rag_status(config)
+    dashboard = _check_dashboard_status(config)
 
     return {
         "generated_at": datetime.now(timezone.utc).isoformat(),
@@ -388,6 +395,7 @@ def collect_project_status(
         "proof_ladder": proof_ladder,
         "provider_health": provider_health,
         "rag": rag_status,
+        "dashboard": dashboard,
         "phases": phases,
         "test_count": test_count,
         "git": git_info,
@@ -425,6 +433,12 @@ def format_project_status(status: dict[str, Any]) -> str:
     else:
         header = "=== JARVIS FILE CHECKLIST ONLY (tests not run) ==="
 
+    dashboard = status.get("dashboard") or {}
+    if dashboard.get("running"):
+        dashboard_line = f"Dashboard: running (PID {dashboard.get('pid')}) at {dashboard.get('url', '')}"
+    else:
+        dashboard_line = f"Dashboard: stopped ({dashboard.get('url', '')})"
+
     ladder_block = format_proof_ladder(status.get("proof_ladder") or {})
     lines = [
         ladder_block,
@@ -432,6 +446,7 @@ def format_project_status(status: dict[str, Any]) -> str:
         header,
         f"Branch: {git.get('branch', 'unknown')} | Last commit: {git.get('last_commit', 'unknown')}",
         f"Tests: {tests_line} | jarvisd: {daemon_state} | STOP file: {'ACTIVE' if status.get('kill_switch_stopped') else 'clear'}",
+        dashboard_line,
         f"Disk free: {disk.get('free_gb', '?')} GB ({disk.get('percent_used', '?')}% used on {disk.get('path', '')})",
         f"RAM free: {ram.get('free_mb', '?')} MB free / {ram.get('available_mb', '?')} MB available (of {ram.get('total_mb', '?')} MB)",
         (

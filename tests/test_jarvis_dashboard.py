@@ -6,13 +6,16 @@ import json
 import os
 from pathlib import Path
 import shutil
+import socket
+import subprocess
 import tempfile
 import threading
 import unittest
+from unittest import mock
 import urllib.error
 import urllib.request
 
-from jarvis import approvals, web_dashboard
+from jarvis import approvals, project_status, web_dashboard
 from jarvis.brain import TEMPLATE_ENV_CONTENT
 from jarvis.config import load_config, setup_logger
 from jarvis.memory import MemoryStore
@@ -251,6 +254,118 @@ class WebDashboardApiTests(unittest.TestCase):
         finally:
             server.shutdown()
             server.server_close()
+
+    def test_pwa_routes_index_manifest_sw_and_icon(self) -> None:
+        server = web_dashboard.create_dashboard_server(
+            self.cfg,
+            host="0.0.0.0",
+            port=0,
+            token="jdb_pwa_token_1234",
+            logger=setup_logger("test.dash.pwa", self.tmp / "logs" / "dash_pwa.log"),
+        )
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+        thread.start()
+        base = f"http://127.0.0.1:{server.server_port}"
+        try:
+            for route, expect_ct, markers in (
+                ("/", "text/html", ["Jarvis Control", "/manifest.webmanifest", "/sw.js", "/api/approve", "/api/stop", "/api/memory"]),
+                ("/sw.js", "application/javascript", ["/api/", "caches.match", "caches.open"]),
+                ("/icon.svg", "image/svg+xml", ["<svg", "viewBox"]),
+            ):
+                with urllib.request.urlopen(base + route, timeout=5) as resp:
+                    self.assertEqual(resp.status, 200)
+                    self.assertIn(expect_ct, resp.headers.get("Content-Type", ""))
+                    body = resp.read().decode("utf-8")
+                for marker in markers:
+                    self.assertIn(marker, body, (route, marker))
+
+            with urllib.request.urlopen(base + "/manifest.webmanifest", timeout=5) as resp:
+                self.assertEqual(resp.status, 200)
+                self.assertIn("application/manifest+json", resp.headers.get("Content-Type", ""))
+                manifest = json.loads(resp.read().decode("utf-8"))
+            self.assertEqual(manifest["name"], "Jarvis")
+            self.assertEqual(manifest["display"], "standalone")
+            self.assertTrue(manifest["theme_color"])
+            self.assertTrue(any(ic.get("src") == "/icon.svg" for ic in manifest["icons"]))
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_jarvis_dashboard_cli_lifecycle_and_status_visibility(self) -> None:
+        repo_root = Path(__file__).resolve().parents[1]
+        dash_sh = repo_root / "jarvis-dashboard"
+        self.assertTrue(dash_sh.is_file())
+        syn = subprocess.run(["bash", "-n", str(dash_sh)], capture_output=True, text=True, check=False)
+        self.assertEqual(syn.returncode, 0, syn.stderr)
+
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe_sock:
+            probe_sock.bind(("127.0.0.1", 0))
+            free_port = probe_sock.getsockname()[1]
+
+        isolated = copy.deepcopy(self.cfg)
+        isolated.pop("_resolved_paths", None)
+        isolated.pop("_config_path", None)
+        isolated["paths"]["env_file"] = str(self.tmp / "config" / ".env")
+        isolated["dashboard"]["host"] = "127.0.0.1"
+        isolated["dashboard"]["port"] = free_port
+        cfg_file = self.tmp / "config.json"
+        cfg_file.write_text(json.dumps(isolated, indent=2), encoding="utf-8")
+
+        self.cfg["dashboard"]["host"] = "127.0.0.1"
+        self.cfg["dashboard"]["port"] = free_port
+
+        env = {
+            "JARVIS_HOME_DIR": str(self.tmp),
+            "JARVIS_CONFIG": str(cfg_file),
+            "PYTHONPATH": str(repo_root),
+            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        }
+
+        try:
+            # 1) Start dashboard CLI cleanly
+            p_start = subprocess.run([str(dash_sh), "start"], env=env, capture_output=True, text=True, check=False)
+            self.assertEqual(p_start.returncode, 0, p_start.stdout + p_start.stderr)
+            self.assertIn("Started Dashboard:", p_start.stdout)
+            self.assertTrue((self.tmp / "config" / ".env").is_file())
+            self.assertTrue((self.tmp / "data" / "dashboard.pid").is_file())
+
+            # Token must NEVER be printed to stdout or logged
+            env_txt = (self.tmp / "config" / ".env").read_text(encoding="utf-8")
+            tok_line = next(ln for ln in env_txt.splitlines() if ln.startswith("JARVIS_DASHBOARD_TOKEN="))
+            tok_val = tok_line.split("=", 1)[1].strip()
+            self.assertNotIn(tok_val, p_start.stdout)
+
+            # 2) Idempotent second start
+            p_again = subprocess.run([str(dash_sh), "start"], env=env, capture_output=True, text=True, check=False)
+            self.assertEqual(p_again.returncode, 0)
+            self.assertIn("already running", p_again.stdout)
+
+            # 3) ./jarvis-dashboard status + ./jarvis-status surface running URL cleanly
+            p_stat = subprocess.run([str(dash_sh), "status"], env=env, capture_output=True, text=True, check=False)
+            self.assertEqual(p_stat.returncode, 0)
+            self.assertIn(f"http://127.0.0.1:{free_port}/", p_stat.stdout)
+
+            with mock.patch("urllib.request.urlopen", side_effect=AssertionError("status must not hit network")):
+                st = project_status.collect_project_status(
+                    self.cfg,
+                    skip_tests=True,
+                    test_count_override=0,
+                    meminfo_override={"total_mb": 14400, "free_mb": 3000, "available_mb": 4000},
+                )
+            self.assertTrue(st["dashboard"]["running"])
+            st_txt = project_status.format_project_status(st)
+            self.assertIn(f"Dashboard: running (PID {st['dashboard']['pid']}) at http://127.0.0.1:{free_port}/", st_txt)
+
+            # 4) Verify live GET / responds over loopback
+            with urllib.request.urlopen(f"http://127.0.0.1:{free_port}/", timeout=5) as resp:
+                self.assertEqual(resp.status, 200)
+                self.assertIn("Jarvis Control", resp.read().decode("utf-8"))
+        finally:
+            p_stop = subprocess.run([str(dash_sh), "stop"], env=env, capture_output=True, text=True, check=False)
+            self.assertEqual(p_stop.returncode, 0, p_stop.stdout + p_stop.stderr)
+            self.assertFalse((self.tmp / "data" / "dashboard.pid").exists())
+            p_after = subprocess.run([str(dash_sh), "status"], env=env, capture_output=True, text=True, check=False)
+            self.assertIn("stopped", p_after.stdout.lower())
 
 
 if __name__ == "__main__":

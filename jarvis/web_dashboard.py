@@ -17,6 +17,8 @@ import logging
 import os
 from pathlib import Path
 import secrets
+import signal
+import threading
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
@@ -38,6 +40,14 @@ DEFAULT_DASHBOARD_HOST = "127.0.0.1"
 DEFAULT_DASHBOARD_PORT = 8765
 MAX_REQUEST_BODY_BYTES = 65_536
 LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
+STATIC_DIR = Path(__file__).resolve().parent / "static"
+STATIC_ROUTES: dict[str, tuple[str, str, dict[str, str]]] = {
+    "/": ("index.html", "text/html; charset=utf-8", {"Cache-Control": "no-cache"}),
+    "/index.html": ("index.html", "text/html; charset=utf-8", {"Cache-Control": "no-cache"}),
+    "/manifest.webmanifest": ("manifest.webmanifest", "application/manifest+json; charset=utf-8", {"Cache-Control": "public, max-age=300"}),
+    "/sw.js": ("sw.js", "application/javascript; charset=utf-8", {"Cache-Control": "no-cache", "Service-Worker-Allowed": "/"}),
+    "/icon.svg": ("icon.svg", "image/svg+xml; charset=utf-8", {"Cache-Control": "public, max-age=3600"}),
+}
 
 
 def _dashboard_cfg(cfg: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -141,6 +151,15 @@ def get_dashboard_status(cfg: dict[str, Any] | None = None) -> dict[str, Any]:
         "url": f"http://{display_host}:{port}/",
         "token_configured": bool(load_dashboard_token(config)),
     }
+
+
+def format_dashboard_status_line(dashboard_status: dict[str, Any] | None) -> str:
+    """Format compact single-line dashboard status for ./jarvis-status."""
+    st = dashboard_status or {}
+    url = str(st.get("url") or f"http://{DEFAULT_DASHBOARD_HOST}:{DEFAULT_DASHBOARD_PORT}/")
+    if st.get("running"):
+        return f"Dashboard: running (PID {st.get('pid')}) at {url}"
+    return f"Dashboard: stopped ({url})"
 
 
 def _collect_tasks_payload(cfg: dict[str, Any]) -> dict[str, Any]:
@@ -248,6 +267,16 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(raw)
 
+    def _send_static(self, code: int, content_type: str, raw: bytes, extra_headers: dict[str, str] | None = None) -> None:
+        self.send_response(code)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(raw)))
+        self.send_header("X-Content-Type-Options", "nosniff")
+        for hk, hv in (extra_headers or {}).items():
+            self.send_header(hk, hv)
+        self.end_headers()
+        self.wfile.write(raw)
+
     def _is_authorized(self) -> bool:
         expected = self.server.dashboard_token
         if not expected or expected.lower() in PLACEHOLDER_VALUES:
@@ -288,6 +317,15 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         parsed = urlparse(self.path)
         path = parsed.path
+
+        if path in STATIC_ROUTES:
+            fname, ctype, extra_h = STATIC_ROUTES[path]
+            fpath = STATIC_DIR / fname
+            if not fpath.is_file():
+                self._send_json(404, {"ok": False, "error": "static_asset_missing"})
+                return
+            self._send_static(200, ctype, fpath.read_bytes(), extra_headers=extra_h)
+            return
 
         if path.startswith("/api/") and (not self.server.is_loopback and self.server.require_get_auth_non_loopback):
             if not self._require_auth():
@@ -469,11 +507,21 @@ def serve_dashboard(
         encoding="utf-8",
     )
     server.logger.info("Jarvis web dashboard listening on http://%s:%d/", server.bind_host, server.server_port)
+
+    prev_term = None
+    if threading.current_thread() is threading.main_thread():
+        def _stop_on_signal(*_args: Any) -> None:
+            threading.Thread(target=server.shutdown, daemon=True).start()
+        prev_term = signal.signal(signal.SIGTERM, _stop_on_signal)
+
     try:
         server.serve_forever(poll_interval=0.5)
     except KeyboardInterrupt:
         pass
     finally:
+        if prev_term is not None:
+            signal.signal(signal.SIGTERM, prev_term)
+        state_path.unlink(missing_ok=True)
         server.shutdown()
         server.server_close()
     return 0
@@ -484,9 +532,19 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--host", default=None, help="Bind host (default from config.json: 127.0.0.1)")
     parser.add_argument("--port", type=int, default=None, help="Bind port (default from config.json: 8765)")
     parser.add_argument("--status", action="store_true", help="Print dashboard runtime status JSON")
+    parser.add_argument("--status-line", action="store_true", help="Print single-line dashboard status")
+    parser.add_argument("--init-token", action="store_true", help="Ensure JARVIS_DASHBOARD_TOKEN exists without printing it")
     args = parser.parse_args(argv)
 
     cfg = load_config()
+    if args.init_token:
+        log = setup_logger("jarvis.dashboard", get_path(cfg, "logs_dir") / "dashboard.log")
+        ensure_dashboard_token(cfg, logger=log)
+        print(json.dumps({"ok": True, "env_file": redact_text(str(get_path(cfg, "env_file")), preserve_home=True)}))
+        return 0
+    if args.status_line:
+        print(format_dashboard_status_line(get_dashboard_status(cfg)))
+        return 0
     if args.status:
         print(json.dumps(get_dashboard_status(cfg), indent=2))
         return 0

@@ -1,0 +1,323 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0f172a">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Jarvis">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" type="image/svg+xml" href="/icon.svg">
+  <link rel="apple-touch-icon" href="/icon.svg">
+  <title>Jarvis Control</title>
+  <style>
+    :root {
+      --bg: #0b1220;
+      --card: #131c31;
+      --border: #253352;
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --ok: #22c55e;
+      --warn: #f59e0b;
+      --danger: #ef4444;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      padding: 12px 12px 48px;
+      line-height: 1.4;
+    }
+    .wrap { max-width: 820px; margin: 0 auto; display: grid; gap: 12px; }
+    header {
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 10px; flex-wrap: wrap;
+      padding: 12px; background: var(--card); border: 1px solid var(--border); border-radius: 12px;
+    }
+    h1 { font-size: 1.15rem; margin: 0; }
+    h2 { font-size: 0.95rem; margin: 0 0 8px; color: var(--accent); }
+    .card {
+      background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 12px;
+    }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 8px; }
+    .stat { background: #0d1526; border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; }
+    .stat .k { font-size: 0.72rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+    .stat .v { font-size: 0.92rem; font-weight: 600; margin-top: 2px; word-break: break-word; }
+    .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+    input[type="text"], input[type="password"] {
+      flex: 1 1 200px; min-width: 0;
+      background: #0d1526; color: var(--text); border: 1px solid var(--border);
+      border-radius: 8px; padding: 9px 10px; font-size: 0.92rem;
+    }
+    button {
+      border: 0; border-radius: 8px; padding: 9px 13px; font-weight: 600; font-size: 0.88rem;
+      cursor: pointer; background: var(--accent); color: #06121f;
+    }
+    button.danger { background: var(--danger); color: #fff; }
+    button.ok { background: var(--ok); color: #051b0d; }
+    button.ghost { background: #1e293b; color: var(--text); border: 1px solid var(--border); }
+    .pill {
+      display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 0.76rem; font-weight: 700;
+    }
+    .pill.ok { background: rgba(34, 197, 94, 0.2); color: #86efac; }
+    .pill.danger { background: rgba(239, 68, 68, 0.2); color: #fca5a5; }
+    .list { display: grid; gap: 8px; margin-top: 8px; }
+    .item {
+      background: #0d1526; border: 1px solid var(--border); border-radius: 8px; padding: 9px 10px;
+      display: grid; gap: 6px;
+    }
+    .meta { font-size: 0.78rem; color: var(--muted); }
+    .msg { font-size: 0.84rem; color: var(--warn); min-height: 1.1em; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div class="row">
+        <h1>Jarvis Control</h1>
+        <span id="stopBadge" class="pill ok">CLEAR</span>
+      </div>
+      <div class="row">
+        <button id="stopToggleBtn" class="danger" type="button">STOP</button>
+        <button id="refreshBtn" class="ghost" type="button">Refresh</button>
+      </div>
+    </header>
+
+    <section class="card">
+      <h2>Control Token</h2>
+      <div class="row">
+        <input id="tokenInput" type="password" placeholder="JARVIS_DASHBOARD_TOKEN (saved locally)">
+        <button id="saveTokenBtn" class="ghost" type="button">Save Token</button>
+      </div>
+      <div id="actionMsg" class="msg"></div>
+    </section>
+
+    <section class="card">
+      <h2>Runtime Status</h2>
+      <div id="statusGrid" class="grid"></div>
+    </section>
+
+    <section class="card">
+      <h2>Enqueue Task</h2>
+      <form id="taskForm" class="row">
+        <input id="taskInput" type="text" maxlength="1000" placeholder="Enter safe task goal..." required>
+        <button type="submit">Enqueue</button>
+      </form>
+      <div id="taskList" class="list"></div>
+    </section>
+
+    <section class="card">
+      <h2>Pending Approvals</h2>
+      <div id="approvalList" class="list"></div>
+    </section>
+
+    <section class="card">
+      <h2>RAG Memory Search</h2>
+      <form id="memoryForm" class="row">
+        <input id="memoryInput" type="text" placeholder="Search wiki, DECISIONS, facts, actions...">
+        <button type="submit">Search</button>
+      </form>
+      <div id="memoryMeta" class="meta" style="margin-top:6px;"></div>
+      <div id="memoryList" class="list"></div>
+    </section>
+  </div>
+
+  <script>
+    const TOKEN_KEY = "jarvis_dashboard_token";
+    const $ = (id) => document.getElementById(id);
+    let currentStopped = false;
+
+    function getToken() { return localStorage.getItem(TOKEN_KEY) || ""; }
+    function setMsg(txt) { $("actionMsg").textContent = txt || ""; }
+
+    function makeStat(label, value) {
+      const box = document.createElement("div");
+      box.className = "stat";
+      const k = document.createElement("div");
+      k.className = "k";
+      k.textContent = label;
+      const v = document.createElement("div");
+      v.className = "v";
+      v.textContent = value;
+      box.appendChild(k);
+      box.appendChild(v);
+      return box;
+    }
+
+    async function apiFetch(url, opts = {}) {
+      const headers = Object.assign({}, opts.headers || {});
+      const tok = getToken();
+      if (tok) headers["Authorization"] = "Bearer " + tok;
+      if (opts.body && !headers["Content-Type"]) headers["Content-Type"] = "application/json";
+      const res = await fetch(url, Object.assign({}, opts, { headers }));
+      const data = await res.json().catch(() => ({ ok: false, error: "Invalid server JSON" }));
+      return { status: res.status, data };
+    }
+
+    async function loadStatus() {
+      const { status, data } = await apiFetch("/api/status");
+      if (status === 401) {
+        setMsg("Enter your JARVIS_DASHBOARD_TOKEN to load non-loopback status.");
+        return;
+      }
+      if (!data.ok) return;
+      currentStopped = Boolean(data.kill_switch_stopped);
+      const badge = $("stopBadge");
+      const btn = $("stopToggleBtn");
+      badge.textContent = currentStopped ? "STOPPED" : "CLEAR";
+      badge.className = "pill " + (currentStopped ? "danger" : "ok");
+      btn.textContent = currentStopped ? "RESUME" : "STOP";
+      btn.className = currentStopped ? "ok" : "danger";
+
+      const grid = $("statusGrid");
+      grid.replaceChildren(
+        makeStat("Daemon (jarvisd)", data.jarvisd?.running ? "PID " + data.jarvisd.pid : "stopped"),
+        makeStat("RAM Available", (data.ram?.available_mb ?? "?") + " / " + (data.ram?.total_mb ?? "?") + " MB"),
+        makeStat("Disk Free", (data.disk?.free_gb ?? "?") + " GB (" + (data.disk?.percent_used ?? "?") + "% used)"),
+        makeStat("RAG Index", (data.rag?.chunks_total ?? 0) + " chunks (" + (data.rag?.mode === "hybrid" ? "hybrid" : "fts5-fallback") + ")"),
+        makeStat("Gemini / Groq", (data.provider_health?.gemini?.calls_today ?? 0) + " / " + (data.provider_health?.groq?.calls_today ?? 0) + " calls"),
+        makeStat("Tasks Today", "q=" + (data.tasks_today?.queued ?? 0) + " ok=" + (data.tasks_today?.completed ?? 0) + " err=" + (data.tasks_today?.failed ?? 0))
+      );
+    }
+
+    async function loadTasksAndApprovals() {
+      const { status, data } = await apiFetch("/api/tasks");
+      if (status !== 200 || !data.ok) return;
+
+      const tList = $("taskList");
+      tList.replaceChildren();
+      const tasks = [...(data.queued || []), ...(data.recent || []).slice(0, 6)];
+      if (!tasks.length) {
+        const empty = document.createElement("div");
+        empty.className = "meta";
+        empty.textContent = "No queued or recent tasks.";
+        tList.appendChild(empty);
+      } else {
+        for (const t of tasks) {
+          const item = document.createElement("div");
+          item.className = "item";
+          const title = document.createElement("div");
+          title.textContent = "[" + (t.status || "queued") + "] " + (t.text || t.goal || "");
+          const meta = document.createElement("div");
+          meta.className = "meta";
+          meta.textContent = t.id || "";
+          item.appendChild(title);
+          item.appendChild(meta);
+          tList.appendChild(item);
+        }
+      }
+
+      const aList = $("approvalList");
+      aList.replaceChildren();
+      const pending = data.waiting_approvals || [];
+      if (!pending.length) {
+        const empty = document.createElement("div");
+        empty.className = "meta";
+        empty.textContent = "No pending approvals.";
+        aList.appendChild(empty);
+      } else {
+        for (const req of pending) {
+          const item = document.createElement("div");
+          item.className = "item";
+          const top = document.createElement("div");
+          top.textContent = req.action_type + " — " + req.description;
+          const meta = document.createElement("div");
+          meta.className = "meta";
+          meta.textContent = req.id + " (" + req.source + ")";
+          const actions = document.createElement("div");
+          actions.className = "row";
+          const okBtn = document.createElement("button");
+          okBtn.className = "ok";
+          okBtn.type = "button";
+          okBtn.textContent = "Approve";
+          okBtn.onclick = () => actApproval("/api/approve", req.id);
+          const noBtn = document.createElement("button");
+          noBtn.className = "danger";
+          noBtn.type = "button";
+          noBtn.textContent = "Reject";
+          noBtn.onclick = () => actApproval("/api/reject", req.id);
+          actions.appendChild(okBtn);
+          actions.appendChild(noBtn);
+          item.appendChild(top);
+          item.appendChild(meta);
+          item.appendChild(actions);
+          aList.appendChild(item);
+        }
+      }
+    }
+
+    async function actApproval(endpoint, id) {
+      const { data } = await apiFetch(endpoint, { method: "POST", body: JSON.stringify({ id }) });
+      setMsg(data.message || data.error || "Done");
+      await refreshAll();
+    }
+
+    async function searchMemory(q) {
+      const { status, data } = await apiFetch("/api/memory?q=" + encodeURIComponent(q || ""));
+      if (status !== 200 || !data.ok) {
+        setMsg(data.message || data.error || "Memory search failed");
+        return;
+      }
+      $("memoryMeta").textContent = "mode=" + (data.mode || "fts5") + " | chunks=" + (data.stats?.chunks_total ?? 0);
+      const list = $("memoryList");
+      list.replaceChildren();
+      for (const hit of data.hits || []) {
+        const item = document.createElement("div");
+        item.className = "item";
+        const head = document.createElement("div");
+        head.textContent = (hit.heading_path || hit.title || hit.chunk_id);
+        const body = document.createElement("div");
+        body.className = "meta";
+        body.textContent = (hit.snippet || hit.content || "").slice(0, 240);
+        item.appendChild(head);
+        item.appendChild(body);
+        list.appendChild(item);
+      }
+    }
+
+    async function refreshAll() {
+      await Promise.all([loadStatus(), loadTasksAndApprovals()]);
+    }
+
+    $("tokenInput").value = getToken();
+    $("saveTokenBtn").onclick = () => {
+      localStorage.setItem(TOKEN_KEY, $("tokenInput").value.trim());
+      setMsg("Token saved locally.");
+      refreshAll();
+    };
+    $("refreshBtn").onclick = () => refreshAll();
+    $("stopToggleBtn").onclick = async () => {
+      const endpoint = currentStopped ? "/api/resume" : "/api/stop";
+      const { data } = await apiFetch(endpoint, { method: "POST", body: "{}" });
+      setMsg(data.ok ? (data.stopped ? "STOP activated." : "Resumed.") : (data.message || data.error));
+      await refreshAll();
+    };
+    $("taskForm").onsubmit = async (e) => {
+      e.preventDefault();
+      const text = $("taskInput").value.trim();
+      if (!text) return;
+      const { data } = await apiFetch("/api/tasks", { method: "POST", body: JSON.stringify({ text }) });
+      if (data.ok) {
+        $("taskInput").value = "";
+        setMsg("Queued " + data.task.id);
+      } else {
+        setMsg(data.message || data.error);
+      }
+      await refreshAll();
+    };
+    $("memoryForm").onsubmit = (e) => {
+      e.preventDefault();
+      searchMemory($("memoryInput").value.trim());
+    };
+
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker.register("/sw.js").catch(() => {});
+    }
+    refreshAll();
+  </script>
+</body>
+</html>

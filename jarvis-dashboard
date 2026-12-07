@@ -1,0 +1,132 @@
+#!/usr/bin/env bash
+# Single-instance launcher for Jarvis local web dashboard (jarvis.web_dashboard).
+# Usage: ./jarvis-dashboard {start|stop|status}
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_DIR="$SCRIPT_DIR"
+JARVIS_DIR="${JARVIS_HOME_DIR:-$SCRIPT_DIR}"
+cd "$REPO_DIR"
+
+if [ -x "/home/ahmedyidris/venv-ai/bin/python3" ]; then
+  PYTHON_BIN="/home/ahmedyidris/venv-ai/bin/python3"
+else
+  PYTHON_BIN="$(command -v python3)"
+fi
+
+PID_FILE="$JARVIS_DIR/data/dashboard.pid"
+STATE_FILE="$JARVIS_DIR/data/dashboard_state.json"
+LOG_FILE="$JARVIS_DIR/logs/dashboard.log"
+
+is_running_pid() {
+  local pid="$1"
+  [ -n "$pid" ] || return 1
+  kill -0 "$pid" 2>/dev/null || return 1
+  if [ -r "/proc/$pid/cmdline" ]; then
+    tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null | grep -q "jarvis\.web_dashboard" || return 1
+  fi
+  return 0
+}
+
+read_pidfile() {
+  [ -f "$PID_FILE" ] || return 1
+  local pid
+  pid="$(tr -d '[:space:]' <"$PID_FILE" 2>/dev/null || true)"
+  [ -n "$pid" ] || return 1
+  printf '%s' "$pid"
+}
+
+cmd_start() {
+  mkdir -p "$JARVIS_DIR/data" "$JARVIS_DIR/logs"
+
+  local existing_pid=""
+  existing_pid="$(read_pidfile || true)"
+  if [ -n "$existing_pid" ] && is_running_pid "$existing_pid"; then
+    local line
+    line="$("$PYTHON_BIN" -m jarvis.web_dashboard --status-line 2>/dev/null || echo "PID $existing_pid")"
+    echo "jarvis-dashboard is already running ($line)."
+    return 0
+  fi
+  rm -f "$PID_FILE" "$STATE_FILE"
+
+  "$PYTHON_BIN" -m jarvis.web_dashboard --init-token >/dev/null
+
+  nohup "$PYTHON_BIN" -m jarvis.web_dashboard </dev/null >>"$LOG_FILE" 2>&1 &
+  local new_pid=$!
+  printf '%s\n' "$new_pid" >"$PID_FILE"
+  sleep 0.25
+
+  if ! kill -0 "$new_pid" 2>/dev/null; then
+    rm -f "$PID_FILE" "$STATE_FILE"
+    echo "jarvis-dashboard failed to stay running; check $LOG_FILE."
+    return 1
+  fi
+
+  local line
+  line="$("$PYTHON_BIN" -m jarvis.web_dashboard --status-line 2>/dev/null || echo "PID $new_pid")"
+  echo "Started $line, logging to $LOG_FILE."
+  return 0
+}
+
+cmd_stop() {
+  local pid=""
+  pid="$(read_pidfile || true)"
+  if [ -z "$pid" ]; then
+    rm -f "$STATE_FILE"
+    echo "jarvis-dashboard is already stopped."
+    return 0
+  fi
+
+  if ! is_running_pid "$pid"; then
+    rm -f "$PID_FILE" "$STATE_FILE"
+    echo "Removed stale pidfile; jarvis-dashboard is stopped."
+    return 0
+  fi
+
+  kill -TERM "$pid" 2>/dev/null || true
+  local attempt=0
+  while [ "$attempt" -lt 20 ]; do
+    if ! kill -0 "$pid" 2>/dev/null; then
+      break
+    fi
+    sleep 0.1
+    attempt=$((attempt + 1))
+  done
+
+  if kill -0 "$pid" 2>/dev/null; then
+    kill -KILL "$pid" 2>/dev/null || true
+    sleep 0.1
+  fi
+
+  rm -f "$PID_FILE" "$STATE_FILE"
+  echo "Stopped jarvis-dashboard (PID $pid)."
+  return 0
+}
+
+cmd_status() {
+  local pid=""
+  pid="$(read_pidfile || true)"
+  if [ -n "$pid" ] && is_running_pid "$pid"; then
+    "$PYTHON_BIN" -m jarvis.web_dashboard --status-line
+    return 0
+  fi
+  [ -f "$PID_FILE" ] && rm -f "$PID_FILE" "$STATE_FILE"
+  echo "Dashboard: stopped"
+  return 0
+}
+
+case "${1:-}" in
+  start)
+    cmd_start
+    ;;
+  stop)
+    cmd_stop
+    ;;
+  status)
+    cmd_status
+    ;;
+  *)
+    echo "Usage: $0 {start|stop|status}"
+    exit 1
+    ;;
+esac
