@@ -26,6 +26,7 @@ from jarvis import approvals, queue as task_queue
 from jarvis.brain import PLACEHOLDER_VALUES, _parse_env_var, ensure_env_template, load_api_key
 from jarvis.config import ensure_runtime_dirs, get_path, load_config, setup_logger
 from jarvis.diagnostics import scan_cleanable_targets, scan_system
+from jarvis.model_router import select_model
 from jarvis.project_status import collect_project_status
 from jarvis.rag import RagIndex, get_rag_status
 from jarvis.safety import (
@@ -396,6 +397,19 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                         "error": redact_text(str(exc), preserve_home=True),
                     }
             self._send_json(200, report)
+            return
+
+        if path == "/api/router":
+            qs = parse_qs(parsed.query)
+            task_type = str((qs.get("task") or ["chat"])[0] or "chat").strip()
+            probe_raw = str((qs.get("probe") or ["true"])[0] or "true").strip().lower()
+            probe_ollama = probe_raw not in ("0", "false", "no")
+            decision = select_model(
+                task_type=task_type,
+                config=self.server.cfg,
+                probe_ollama=probe_ollama,
+            )
+            self._send_json(200, decision)
             return
 
         self._send_json(404, {"ok": False, "error": "not_found"})

@@ -229,5 +229,19 @@
   "self_improve": {
     "enabled": false,
     "max_proposals_per_day": 2
+  },
+  "model_router": {
+    "enabled": true,
+    "prefer_local": true,
+    "min_local_ram_mb": 1800,
+    "medium_local_ram_mb": 4096,
+    "ollama_tags_url": "http://127.0.0.1:11434/api/tags",
+    "ollama_timeout_seconds": 1.5,
+    "task_preferences": {
+      "code": ["qwen2.5-coder", "codellama", "deepseek-coder", "starcoder", "codegemma"],
+      "embed": ["nomic-embed-text", "mxbai-embed-large", "all-minilm", "bge-m3"],
+      "summarize": ["llama3.2", "llama3.1", "qwen2.5", "phi3", "gemma2", "mistral"],
+      "chat": ["llama3.2", "qwen2.5", "gemma2", "phi3", "mistral", "llama3.1"]
+    }
   }
 }

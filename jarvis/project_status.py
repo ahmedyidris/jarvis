@@ -359,6 +359,29 @@ def _format_security_line(security_report: dict[str, Any] | None) -> str:
     return format_security_status_line(security_report)
 
 
+def _check_router_status(
+    cfg: dict[str, Any],
+    *,
+    available_ram_mb: int | None = None,
+    breaker_state: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    from jarvis.model_router import select_model
+
+    return select_model(
+        task_type="chat",
+        available_ram_mb=available_ram_mb,
+        breaker_state=breaker_state,
+        config=cfg,
+        probe_ollama=False,
+    )
+
+
+def _format_router_line(decision: dict[str, Any] | None) -> str:
+    from jarvis.model_router import format_router_status_line
+
+    return format_router_status_line(decision)
+
+
 def collect_project_status(
     cfg: dict[str, Any] | None = None,
     *,
@@ -432,6 +455,11 @@ def collect_project_status(
     voice_status = _check_voice_status(config)
     proposals_status = _check_proposals_status(config)
     security_status = _check_security_status(config, repo_root=repo_root)
+    router_status = _check_router_status(
+        config,
+        available_ram_mb=ram.get("available_mb"),
+        breaker_state=provider_health,
+    )
 
     return {
         "generated_at": datetime.now(timezone.utc).isoformat(),
@@ -444,6 +472,7 @@ def collect_project_status(
         "voice": voice_status,
         "proposals": proposals_status,
         "security": security_status,
+        "router": router_status,
         "phases": phases,
         "test_count": test_count,
         "git": git_info,
@@ -508,6 +537,7 @@ def format_project_status(status: dict[str, Any]) -> str:
         _format_voice_line(status.get("voice") or {}),
         _format_proposals_line(status.get("proposals") or {}),
         _format_security_line(status.get("security") or {}),
+        _format_router_line(status.get("router") or {}),
         "Phase Checklist:",
     ]
     for p in status.get("phases", []):
