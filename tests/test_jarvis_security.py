@@ -391,6 +391,84 @@ class SecurityHardeningTests(unittest.TestCase):
         self.assertNotIn("secrets.", spec_txt)
         self._assert_no_raw_secret_patterns("docs/PHASE3_SPEC.md", spec_txt)
 
+    def test_portable_workspace_path_resolution_without_hardcoded_home(self) -> None:
+        repo_root = Path(__file__).resolve().parents[1]
+        raw_repo_cfg = json.loads((repo_root / "config.json").read_text(encoding="utf-8"))
+        for k in ("jarvis_home", "clips_root", "clips_inbox", "clips_drafts", "clips_done"):
+            self.assertNotIn("/home/ahmedyidris", raw_repo_cfg["paths"][k], f"Hardcoded dev path in config.json:{k}")
+        self.assertEqual(raw_repo_cfg["paths"]["jarvis_home"], ".")
+
+        # 1) JARVIS_ROOT + relative "." resolves STOP and actions.jsonl portably regardless of cwd
+        other_cwd = self.tmp / "unrelated_cwd"
+        other_cwd.mkdir(parents=True, exist_ok=True)
+        ws = self.tmp / "ci_workspace"
+        (ws / "logs").mkdir(parents=True, exist_ok=True)
+        ws_cfg = copy.deepcopy(raw_repo_cfg)
+        ws_cfg["paths"]["env_file"] = str(ws / "missing.env")
+        (ws / "config.json").write_text(json.dumps(ws_cfg, indent=2), encoding="utf-8")
+        append_action(
+            action="portable_init",
+            risk_level="read_only",
+            status="ok",
+            cfg={"paths": {"jarvis_home": str(ws), "logs_dir": "logs", "stop_file": "STOP"}},
+        )
+
+        with (
+            mock.patch.dict(os.environ, {"JARVIS_CONFIG": "", "JARVIS_HOME": "", "JARVIS_ROOT": str(ws)}, clear=False),
+            mock.patch("pathlib.Path.cwd", return_value=other_cwd),
+        ):
+            loaded = load_config()
+            self.assertEqual(loaded["_resolved_paths"]["jarvis_home"], ws.resolve())
+            self.assertEqual(loaded["_resolved_paths"]["stop_file"], ws.resolve() / "STOP")
+            self.assertEqual(
+                loaded["_resolved_paths"]["logs_dir"] / "actions.jsonl",
+                ws.resolve() / "logs" / "actions.jsonl",
+            )
+            report = security_audit.run_security_audit()
+
+        self.assertTrue(report["ok"], report)
+        self.assertEqual(report["status"], "pass", report)
+        by_name = {c["name"]: c for c in report["checks"]}
+        self.assertEqual(by_name["stop_kill_switch"]["status"], "pass")
+        self.assertEqual(
+            Path(by_name["stop_kill_switch"]["path"]).resolve(strict=False),
+            (ws / "STOP").resolve(strict=False),
+        )
+        self.assertEqual(by_name["audit_log_chain"]["status"], "pass")
+        self.assertEqual(by_name["audit_log_chain"]["chain"]["status"], "verified")
+        self.assertEqual(
+            Path(by_name["audit_log_chain"]["chain"]["path"]).resolve(strict=False),
+            (ws / "logs" / "actions.jsonl").resolve(strict=False),
+        )
+
+        # 2) Legacy config with hardcoded /home/ahmedyidris/jarvis falls back cleanly when absent on host
+        legacy_ws = self.tmp / "legacy_fallback_ws"
+        (legacy_ws / "logs").mkdir(parents=True, exist_ok=True)
+        legacy_cfg = copy.deepcopy(raw_repo_cfg)
+        legacy_cfg["paths"]["jarvis_home"] = "/home/ahmedyidris/jarvis"
+        legacy_cfg["paths"]["env_file"] = str(legacy_ws / "absent.env")
+        legacy_cfg_path = legacy_ws / "config.json"
+        legacy_cfg_path.write_text(json.dumps(legacy_cfg, indent=2), encoding="utf-8")
+
+        orig_exists = Path.exists
+
+        def _fake_exists(p: Path) -> bool:
+            if p.as_posix().rstrip("/") == "/home/ahmedyidris/jarvis":
+                return False
+            return orig_exists(p)
+
+        with (
+            mock.patch.object(Path, "exists", _fake_exists),
+            mock.patch.dict(os.environ, {"JARVIS_CONFIG": str(legacy_cfg_path), "JARVIS_HOME": "", "JARVIS_ROOT": ""}, clear=False),
+        ):
+            legacy_loaded = load_config()
+            self.assertEqual(legacy_loaded["_resolved_paths"]["jarvis_home"], legacy_ws.resolve())
+            self.assertEqual(legacy_loaded["_resolved_paths"]["stop_file"], legacy_ws.resolve() / "STOP")
+            legacy_report = security_audit.run_security_audit(legacy_loaded, repo_root=legacy_ws)
+
+        self.assertTrue(legacy_report["ok"], legacy_report)
+        self.assertEqual(legacy_report["status"], "pass", legacy_report)
+
 
 if __name__ == "__main__":
     unittest.main()
