@@ -11,6 +11,7 @@ from jarvis import __version__
 ENTRYPOINTS: dict[str, str] = {
     "diag": "jarvis.diagnostics:main",
     "propose": "jarvis.self_improve:main",
+    "route": "jarvis.model_router:main",
     "sec-audit": "jarvis.security_audit:main",
     "status": "jarvis.project_status:main",
     "dashboard": "jarvis.web_dashboard:main",
@@ -38,7 +39,7 @@ def main(argv: list[str] | None = None) -> int:
         "command",
         nargs="?",
         choices=[*sorted(ENTRYPOINTS.keys()), "version"],
-        help="Subcommand to run (diag, propose, sec-audit, status, dashboard, version)",
+        help="Subcommand to run (diag, propose, route, sec-audit, status, dashboard, version)",
     )
     parser.add_argument(
         "args",

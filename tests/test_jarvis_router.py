@@ -4,15 +4,20 @@ from __future__ import annotations
 import copy
 import io
 import json
+import os
 from pathlib import Path
 import shutil
+import subprocess
+import sys
 import tempfile
+import threading
 import unittest
 from unittest import mock
 import urllib.error
+import urllib.request
 
-from jarvis import model_router
-from jarvis.config import load_config
+from jarvis import model_router, project_status, web_dashboard
+from jarvis.config import load_config, setup_logger
 
 
 def _temp_cfg(base_dir: Path) -> dict:
@@ -177,6 +182,111 @@ class ModelRouterTests(unittest.TestCase):
             config=self.cfg,
         )
         self.assertNotIn("gsk_secret_token_should_redact_999", json.dumps(r_redacted))
+
+    def test_jarvis_route_cli_dashboard_api_and_status_visibility(self) -> None:
+        repo_root = Path(__file__).resolve().parents[1]
+        raw_cfg = json.loads((repo_root / "config.json").read_text(encoding="utf-8"))
+        isolated = copy.deepcopy(raw_cfg)
+        isolated["paths"] = {
+            "jarvis_home": str(self.tmp),
+            "clips_root": str(self.tmp / "clips_root"),
+            "clips_inbox": str(self.tmp / "inbox"),
+            "clips_drafts": str(self.tmp / "drafts"),
+            "clips_done": str(self.tmp / "done"),
+            "logs_dir": "logs",
+            "data_dir": "data",
+            "approvals_pending_dir": "approvals/pending",
+            "approvals_approved_dir": "approvals/approved",
+            "memory_dir": "data/memory",
+            "stop_file": "STOP",
+            "env_file": str(self.tmp / "config" / ".env"),
+        }
+        cfg_file = self.tmp / "config.json"
+        cfg_file.write_text(json.dumps(isolated, indent=2), encoding="utf-8")
+
+        env = dict(os.environ)
+        env["JARVIS_CONFIG"] = str(cfg_file)
+        env["PYTHONPATH"] = str(repo_root)
+
+        # 1) `jarvis route --task code --ram-mb 1200 --no-probe --json` via jarvis.cli
+        p_cli = subprocess.run(
+            [sys.executable, "-m", "jarvis.cli", "route", "--task", "code", "--ram-mb", "1200", "--no-probe", "--json"],
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=20,
+        )
+        self.assertEqual(p_cli.returncode, 0, p_cli.stderr)
+        cli_out = json.loads(p_cli.stdout)
+        self.assertEqual(cli_out["task_type"], "code")
+        self.assertEqual(cli_out["provider"], "gemini")
+        self.assertEqual(cli_out["tier"], "cloud_primary")
+
+        # 2) `./jarvis-status` surfaces Router: line with zero network calls or model spawns
+        with mock.patch.object(urllib.request, "urlopen", side_effect=AssertionError("no network")):
+            st = project_status.collect_project_status(
+                self.cfg,
+                skip_tests=True,
+                test_count_override=0,
+                meminfo_override={"total_mb": 14400, "free_mb": 3000, "available_mb": 3200},
+            )
+            txt = project_status.format_project_status(st)
+        self.assertIn("router", st)
+        self.assertIn("Router:", txt)
+        self.assertIn("avail_ram=3200MB", txt)
+
+        # 3) GET /api/router respects loopback success and non-loopback token auth
+        def _fetch(url: str, headers: dict[str, str] | None = None) -> tuple[int, dict]:
+            req = urllib.request.Request(url, method="GET", headers=headers or {})
+            try:
+                with urllib.request.urlopen(req, timeout=5) as resp:
+                    return resp.status, json.loads(resp.read().decode("utf-8"))
+            except urllib.error.HTTPError as exc:
+                return exc.code, json.loads(exc.read().decode("utf-8", errors="replace"))
+
+        token = "jdb_router_api_secret_1234"
+        srv_local = web_dashboard.create_dashboard_server(
+            self.cfg,
+            host="127.0.0.1",
+            port=0,
+            token=token,
+            logger=setup_logger("test.dash.router.local", self.tmp / "logs" / "dash_router_local.log"),
+        )
+        th_local = threading.Thread(target=srv_local.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+        th_local.start()
+        try:
+            code, data = _fetch(f"http://127.0.0.1:{srv_local.server_port}/api/router?task=code&probe=0")
+            self.assertEqual(code, 200)
+            self.assertTrue(data["ok"])
+            self.assertEqual(data["task_type"], "code")
+            self.assertIn("provider", data)
+            self.assertIn("tier", data)
+        finally:
+            srv_local.shutdown()
+            srv_local.server_close()
+
+        srv_remote = web_dashboard.create_dashboard_server(
+            self.cfg,
+            host="0.0.0.0",
+            port=0,
+            token=token,
+            logger=setup_logger("test.dash.router.remote", self.tmp / "logs" / "dash_router_remote.log"),
+        )
+        th_remote = threading.Thread(target=srv_remote.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+        th_remote.start()
+        try:
+            base_r = f"http://127.0.0.1:{srv_remote.server_port}"
+            code_u, _ = _fetch(base_r + "/api/router?task=chat&probe=0")
+            self.assertEqual(code_u, 401)
+            code_a, ok_r = _fetch(
+                base_r + "/api/router?task=chat&probe=0",
+                headers={"Authorization": f"Bearer {token}"},
+            )
+            self.assertEqual(code_a, 200)
+            self.assertTrue(ok_r["ok"])
+        finally:
+            srv_remote.shutdown()
+            srv_remote.server_close()
 
 
 if __name__ == "__main__":
