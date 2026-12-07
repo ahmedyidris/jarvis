@@ -288,6 +288,32 @@ class SecurityHardeningTests(unittest.TestCase):
         tracked_chk = {c["name"]: c for c in real_audit["checks"]}["tracked_config_docs_secrets"]
         self.assertEqual(tracked_chk["status"], "pass", tracked_chk)
 
+    def test_flagship_readme_and_roadmap_exist_clean_and_cross_linked(self) -> None:
+        repo_root = Path(__file__).resolve().parents[1]
+        readme = repo_root / "README.md"
+        roadmap = repo_root / "docs" / "ROADMAP.md"
+        self.assertTrue(readme.is_file())
+        self.assertTrue(roadmap.is_file())
+
+        readme_txt = readme.read_text(encoding="utf-8")
+        roadmap_txt = roadmap.read_text(encoding="utf-8")
+
+        for doc_name, txt in (("README.md", readme_txt), ("docs/ROADMAP.md", roadmap_txt)):
+            self.assertIn("SECURITY.md", txt, f"{doc_name} must link SECURITY.md")
+            self.assertIn("DECISIONS.md", txt, f"{doc_name} must link DECISIONS.md")
+            for line_no, line in enumerate(txt.splitlines(), 1):
+                for rule_name, pat in security_audit._TRACKED_SECRET_RULES:
+                    self.assertIsNone(
+                        pat.search(line),
+                        f"Unexpected secret pattern {rule_name} in {doc_name}:{line_no}",
+                    )
+
+        self.assertIn("docs/ROADMAP.md", readme_txt)
+        for cli_name in ("./jarvis-daemon", "./jarvis-dashboard", "./jarvis-diag", "./jarvis-propose", "./jarvis-sec-audit", "./jarvis-status"):
+            self.assertIn(cli_name, readme_txt)
+        for phase in ("Phase I", "Phase II", "Phase III"):
+            self.assertIn(phase, roadmap_txt)
+
 
 if __name__ == "__main__":
     unittest.main()
