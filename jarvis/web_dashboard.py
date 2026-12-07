@@ -25,6 +25,7 @@ from urllib.parse import parse_qs, urlparse
 from jarvis import approvals, queue as task_queue
 from jarvis.brain import PLACEHOLDER_VALUES, _parse_env_var, ensure_env_template, load_api_key
 from jarvis.config import ensure_runtime_dirs, get_path, load_config, setup_logger
+from jarvis.diagnostics import scan_cleanable_targets, scan_system
 from jarvis.project_status import collect_project_status
 from jarvis.rag import RagIndex, get_rag_status
 from jarvis.safety import (
@@ -371,6 +372,24 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                     "hits": hits,
                 },
             )
+            return
+
+        if path == "/api/diagnostics":
+            qs = parse_qs(parsed.query)
+            include_clean = str((qs.get("clean") or [""])[0] or "").strip().lower() in ("1", "true", "yes")
+            report = scan_system(self.server.cfg)
+            if include_clean:
+                try:
+                    report["clean_dry_run"] = scan_cleanable_targets(self.server.cfg)
+                except KillSwitchActiveError as exc:
+                    report["clean_dry_run"] = {
+                        "ok": False,
+                        "dry_run": True,
+                        "deleted": 0,
+                        "status": "stopped",
+                        "error": redact_text(str(exc), preserve_home=True),
+                    }
+            self._send_json(200, report)
             return
 
         self._send_json(404, {"ok": False, "error": "not_found"})

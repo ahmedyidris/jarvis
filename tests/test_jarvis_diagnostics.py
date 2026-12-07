@@ -8,12 +8,15 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 import unittest
 from unittest import mock
+import urllib.error
+import urllib.request
 
-from jarvis import diagnostics
-from jarvis.config import load_config
+from jarvis import diagnostics, web_dashboard
+from jarvis.config import load_config, setup_logger
 from jarvis.safety import KillSwitchActiveError
 
 
@@ -183,6 +186,171 @@ class DiagnosticsEngineTests(unittest.TestCase):
 
         with self.assertRaises(KillSwitchActiveError):
             diagnostics.scan_cleanable_targets(self.cfg)
+
+    def test_cli_jarvis_diag_scan_and_dry_run_clean(self) -> None:
+        repo_root = Path(__file__).resolve().parents[1]
+        cli = repo_root / "jarvis-diag"
+        self.assertTrue(cli.is_file())
+        self.assertTrue(os.access(cli, os.X_OK))
+        syn = subprocess.run(["bash", "-n", str(cli)], capture_output=True, text=True, check=False)
+        self.assertEqual(syn.returncode, 0, syn.stderr)
+
+        raw_cfg = json.loads((repo_root / "config.json").read_text(encoding="utf-8"))
+        isolated = copy.deepcopy(raw_cfg)
+        isolated["paths"] = {
+            "jarvis_home": str(self.tmp),
+            "clips_root": str(self.tmp / "clips_root"),
+            "clips_inbox": str(self.tmp / "inbox"),
+            "clips_drafts": str(self.tmp / "drafts"),
+            "clips_done": str(self.tmp / "done"),
+            "logs_dir": "logs",
+            "data_dir": "data",
+            "approvals_pending_dir": "approvals/pending",
+            "approvals_approved_dir": "approvals/approved",
+            "memory_dir": "data/memory",
+            "stop_file": "STOP",
+            "env_file": str(self.tmp / "config" / ".env"),
+        }
+        cfg_file = self.tmp / "config.json"
+        cfg_file.write_text(json.dumps(isolated, indent=2), encoding="utf-8")
+
+        tmp_target = self.tmp / "scratch" / "stale.tmp"
+        tmp_target.parent.mkdir(parents=True, exist_ok=True)
+        tmp_target.write_bytes(b"z" * 64)
+
+        env = dict(os.environ)
+        env["JARVIS_CONFIG"] = str(cfg_file)
+        env["PYTHONPATH"] = str(repo_root)
+
+        # Human scan
+        p_scan = subprocess.run([str(cli), "scan"], capture_output=True, text=True, env=env, timeout=20)
+        self.assertEqual(p_scan.returncode, 0, p_scan.stderr)
+        self.assertIn("JARVIS DIAGNOSTICS", p_scan.stdout)
+        self.assertIn("OS:", p_scan.stdout)
+        self.assertIn("RAM:", p_scan.stdout)
+
+        # JSON scan
+        p_scan_json = subprocess.run([str(cli), "scan", "--json"], capture_output=True, text=True, env=env, timeout=20)
+        self.assertEqual(p_scan_json.returncode, 0, p_scan_json.stderr)
+        scan_data = json.loads(p_scan_json.stdout)
+        self.assertTrue(scan_data["ok"])
+        self.assertIn("cpu", scan_data)
+        self.assertIn("memory", scan_data)
+        self.assertIn("jarvis", scan_data)
+
+        # Dry-run clean (human + json) never deletes candidate file
+        p_clean_txt = subprocess.run([str(cli), "clean", "--dry-run"], capture_output=True, text=True, env=env, timeout=20)
+        self.assertEqual(p_clean_txt.returncode, 0, p_clean_txt.stderr)
+        self.assertIn("NO FILES DELETED", p_clean_txt.stdout)
+        self.assertIn("64 bytes", p_clean_txt.stdout)
+
+        p_clean_json = subprocess.run(
+            [str(cli), "clean", "--dry-run", "--json"],
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=20,
+        )
+        self.assertEqual(p_clean_json.returncode, 0, p_clean_json.stderr)
+        clean_data = json.loads(p_clean_json.stdout)
+        self.assertTrue(clean_data["dry_run"])
+        self.assertEqual(clean_data["deleted"], 0)
+        self.assertEqual(clean_data["reclaimable_bytes"], 64)
+        self.assertTrue(tmp_target.is_file())
+
+        # Unsafe system root refused with exit code 1
+        p_bad_root = subprocess.run(
+            [str(cli), "clean", "--dry-run", "--root", "/etc", "--json"],
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=20,
+        )
+        self.assertEqual(p_bad_root.returncode, 1)
+        self.assertEqual(json.loads(p_bad_root.stdout).get("status"), "unsafe_root")
+
+        # STOP kill switch aborts clean with exit code 2
+        (self.tmp / "STOP").write_text("stop\n", encoding="utf-8")
+        p_stop = subprocess.run(
+            [str(cli), "clean", "--dry-run", "--json"],
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=20,
+        )
+        self.assertEqual(p_stop.returncode, 2)
+        self.assertEqual(json.loads(p_stop.stdout).get("status"), "stopped")
+
+    def test_dashboard_api_diagnostics_loopback_and_non_loopback_auth(self) -> None:
+        tmp_candidate = self.tmp / "scratch" / "api_dry.tmp"
+        tmp_candidate.parent.mkdir(parents=True, exist_ok=True)
+        tmp_candidate.write_bytes(b"q" * 32)
+
+        def _fetch(url: str, headers: dict[str, str] | None = None) -> tuple[int, dict]:
+            req = urllib.request.Request(url, method="GET", headers=headers or {})
+            try:
+                with urllib.request.urlopen(req, timeout=5) as resp:
+                    return resp.status, json.loads(resp.read().decode("utf-8"))
+            except urllib.error.HTTPError as exc:
+                return exc.code, json.loads(exc.read().decode("utf-8", errors="replace"))
+
+        token = "jdb_diag_api_secret_5678"
+        # 1) Loopback GET /api/diagnostics succeeds and optionally includes dry-run clean stats
+        srv_local = web_dashboard.create_dashboard_server(
+            self.cfg,
+            host="127.0.0.1",
+            port=0,
+            token=token,
+            logger=setup_logger("test.dash.diag.local", self.tmp / "logs" / "dash_diag_local.log"),
+        )
+        th_local = threading.Thread(target=srv_local.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+        th_local.start()
+        try:
+            base = f"http://127.0.0.1:{srv_local.server_port}"
+            code, data = _fetch(base + "/api/diagnostics")
+            self.assertEqual(code, 200)
+            self.assertTrue(data["ok"])
+            self.assertIn("os", data)
+            self.assertIn("cpu", data)
+            self.assertIn("memory", data)
+            self.assertIn("jarvis", data)
+            self.assertNotIn("clean_dry_run", data)
+
+            code_c, data_c = _fetch(base + "/api/diagnostics?clean=1")
+            self.assertEqual(code_c, 200)
+            self.assertTrue(data_c["clean_dry_run"]["dry_run"])
+            self.assertEqual(data_c["clean_dry_run"]["deleted"], 0)
+            self.assertEqual(data_c["clean_dry_run"]["reclaimable_bytes"], 32)
+            self.assertTrue(tmp_candidate.is_file())
+        finally:
+            srv_local.shutdown()
+            srv_local.server_close()
+
+        # 2) Non-loopback bind enforces Bearer / X-Jarvis-Token auth on GET /api/diagnostics
+        srv_remote = web_dashboard.create_dashboard_server(
+            self.cfg,
+            host="0.0.0.0",
+            port=0,
+            token=token,
+            logger=setup_logger("test.dash.diag.remote", self.tmp / "logs" / "dash_diag_remote.log"),
+        )
+        th_remote = threading.Thread(target=srv_remote.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+        th_remote.start()
+        try:
+            base_r = f"http://127.0.0.1:{srv_remote.server_port}"
+            code_unauth, err_payload = _fetch(base_r + "/api/diagnostics")
+            self.assertEqual(code_unauth, 401)
+            self.assertFalse(err_payload["ok"])
+
+            code_auth, ok_payload = _fetch(
+                base_r + "/api/diagnostics",
+                headers={"Authorization": f"Bearer {token}"},
+            )
+            self.assertEqual(code_auth, 200)
+            self.assertTrue(ok_payload["ok"])
+        finally:
+            srv_remote.shutdown()
+            srv_remote.server_close()
 
 
 if __name__ == "__main__":
