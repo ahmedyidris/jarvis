@@ -48,6 +48,22 @@ class RefCatalogTests(unittest.TestCase):
                 "MTCNA",
                 "CCNP Enterprise",
                 "MTCRE",
+                "IT Support Technician",
+                "Network Support Technician",
+                "Wireless Network Technician",
+                "telecoms, ISPs, banks",
+            ),
+            "gguf_model_archive": (
+                "mradermacher/Qwen3.5-4B-SOMPOA-heresy-v2-GGUF",
+                "3,464,056,224",
+                "d7804d26f81d6a5604a16bbc0acf902f5a1b1c4ac8bf7acf1452a58965746ce4",
+                "mradermacher/Qwen3.5-9B-heretic-v2-GGUF",
+                "5,629,109,696",
+                "92c996eaa58f14d0fa01a2558369c29d0388d2d1ed7f84150148ff5227afe59c",
+                "15 GiB",
+                "huggingface-cli",
+                "Assistant_Pepe_70B",
+                "mmproj",
             ),
         }
 
@@ -79,6 +95,10 @@ class RefCatalogTests(unittest.TestCase):
         self.assertTrue(net_hits)
         self.assertEqual(net_hits[0]["id"], "networking_roadmap")
 
+        archive_hits = ref_catalog.search_reference_docs("SOMPOA heretic sha256sum Q6_K")
+        self.assertTrue(archive_hits)
+        self.assertEqual(archive_hits[0]["id"], "gguf_model_archive")
+
         self.assertEqual(ref_catalog.search_reference_docs("   "), [])
 
         for bad_id in ("../README.md", "../../config.json", "sub/doc", ".hidden", ""):
@@ -93,7 +113,7 @@ class RefCatalogTests(unittest.TestCase):
             rc = ref_catalog.main(["--json", "list"])
         self.assertEqual(rc, 0)
         parsed_list = json.loads(out_list.getvalue())
-        self.assertEqual(len(parsed_list), 3)
+        self.assertEqual(len(parsed_list), 4)
 
         out_search = io.StringIO()
         with contextlib.redirect_stdout(out_search):

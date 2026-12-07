@@ -20,10 +20,12 @@ Structured technical reference covering core networking fundamentals, hands-on t
 | --- | --- |
 | **Cisco Packet Tracer** | Beginner/CCNA topology simulation (VLANs, trunks, OSPF, ACLs, DHCP/NAT) without hardware |
 | **GNS3** | Multi-vendor network emulation running real router/switch/appliance images |
-| **Wireshark** | Packet capture (`pcap`) inspection, TCP three-way handshakes, DNS/DHCP debugging, TLS metadata |
-| **PuTTY** | Serial console, Telnet (lab only), and SSH CLI administration across switches/routers |
+| **Wireshark** | Packet capture (`pcap`) inspection, hands-on packet-capture practice, TCP handshakes, DNS/DHCP debugging, TLS metadata |
+| **PuTTY** | Serial console, Telnet (lab only), and SSH CLI administration across physical/lab routers and switches |
 | **MikroTik WinBox** | GUI & terminal administration for RouterOS firewalls, queues, CAPsMAN Wi-Fi, and routing |
 | **Linux Networking Utilities** | Host diagnostics using `ip`, `ss`, `ping`, `traceroute`, `dig`, `tcpdump`, `curl`, and `nmcli` |
+
+Hands-on lab practice spans emulated/virtual routers, switches, MikroTik topologies, and live `pcap` inspection in Wireshark rather than passive reading alone.
 
 ## 3. Tiered Certification Path
 
@@ -38,20 +40,26 @@ Structured technical reference covering core networking fundamentals, hands-on t
   - **MikroTik MTCRE** — complex RouterOS static/dynamic routing, tunnels, and OSPF engineering
   - **CompTIA Security+** — network defense, identity/PKI, threat response, and zero-trust hardening
 
-## 4. Target Career Roles
+## 4. Target Career Roles & Employers
 
-- **IT / Network Support Technician** — endpoint connectivity, cable/Wi-Fi triage, switch port & DHCP/DNS support
-- **Network Administrator / Network Engineer** — campus/branch LAN/WAN operations, firewall policy, and lifecycle upgrades
+Typical target industry employers include **telecoms, ISPs, banks, international/government organizations, and IT firms**:
+
+- **IT Support Technician** — endpoint troubleshooting, OS/driver/connectivity fixes, and user triage
+- **Network Support Technician** — switch port diagnostics, cabling/Wi-Fi triage, DHCP/DNS issue resolution
+- **Network Administrator** — campus/branch LAN/WLAN operations, VLAN provisioning, firewall policy maintenance
 - **NOC Technician** — 24/7 telemetry monitoring, incident escalation, BGP/circuit outage verification
-- **Wireless / Network Security Specialist** — RF survey, segmented guest/corp WLANs, NAC, firewall/VPN hardening
+- **Network Engineer** — enterprise routing/switching design, WAN redundancy, lifecycle upgrades
+- **Wireless Network Technician** — RF site surveys, AP channel/power tuning, segmented corporate/guest Wi-Fi
+- **Network Security Specialist** — firewall/VPN hardening, ACL auditing, NAC, and threat mitigation
 - **Infrastructure Engineer** — hybrid cloud/on-prem routing, virtualization networking, automation, and reliability
 
-## 5. Practical Hands-On Progression
+## 5. Practical Starting Roadmap (8 Steps)
 
-1. **OS & CLI Basics**: Inspect local interfaces, routes, sockets, and DNS on Linux (`ip`, `ss`, `dig`, `tcpdump`) and Windows (`ipconfig`, `tracert`, `nslookup`).
-2. **Subnetting Fluency**: Practice rapid IPv4 CIDR/VLSM boundary calculations on paper until subnet boundaries are automatic.
-3. **Packet Tracer Core Labs**: Build multi-switch/router topologies covering VLANs, 802.1Q trunks, DHCP relays, NAT, and OSPF.
-4. **CCNA-Level Troubleshooting**: Break and fix ACL ordering, native VLAN mismatches, and asymmetric routes using `show` commands and Wireshark captures.
-5. **MikroTik & Linux Practice**: Configure RouterOS in WinBox (or GNS3) alongside Linux firewall/routing VMs.
-6. **Small Enterprise Capstone**: Design and document a complete multi-VLAN network integrating Wi-Fi APs, access/distribution switches, dual-ISP router failover, DHCP/DNS/NAT, and Wireshark verification.
-7. **Portfolio, Resume & Applications**: Publish sanitized topology diagrams and lab runbooks, tailor resumes to measurable troubleshooting outcomes, and apply to internships, NOC, and network support roles.
+1. **Networking Fundamentals & Models**: Learn LAN/WAN/WLAN concepts, OSI 7-layer vs. TCP/IP encapsulation, ports, switches, routers, DHCP/DNS/NAT, and wireless basics.
+2. **IP Addressing & Subnetting Mastery**: Practice IPv4/CIDR/VLSM subnetting math cleanly until network/broadcast/host ranges and wildcard masks are second nature.
+3. **Cisco Packet Tracer Core Labs**: Build multi-switch/router labs configuring VLANs, 802.1Q trunking, router-on-a-stick/SVI, DHCP relay, static routes, and NAT.
+4. **CCNA Routing, Switching & Capture Labs**: Combine Packet Tracer/GNS3 OSPF/ACL troubleshooting with hands-on packet captures in Wireshark.
+5. **MikroTik (WinBox) & Linux Networking**: Practice RouterOS bridging, firewalling, queues, and routing in WinBox alongside Linux CLI tools (`ip`, `ss`, `dig`, `tcpdump`, `PuTTY` SSH/serial).
+6. **Small Enterprise Network Project**: Design and build an end-to-end lab integrating Wi-Fi APs, VLAN segmentation, access/distribution switches, dual-uplink routers, DHCP/DNS/NAT, and ACLs.
+7. **Portfolio & Resume Packaging**: Document topology diagrams, configs, and Wireshark verification notes on GitHub/portfolio and tailor resumes around hands-on lab outcomes.
+8. **Certifications, Internships & Entry-Level Roles**: Pair `CompTIA Network+` / `Cisco CCST` -> `CCNA` / `MTCNA` credentials with applications for IT/Network Support, NOC Technician, and junior Network Administrator internships/roles across telecoms, ISPs, banks, international/government organizations, and IT firms.
