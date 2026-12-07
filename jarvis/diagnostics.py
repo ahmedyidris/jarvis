@@ -1,0 +1,939 @@
+"""Cross-platform read-only system telemetry & strict dry-run cleaner for Jarvis.
+
+Uses Python standard library only. Never modifies live system configs, never weakens
+approval gates, and never deletes files during dry-run cleanup scans.
+"""
+
+from __future__ import annotations
+
+import argparse
+import ctypes
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import platform
+import shutil
+import subprocess
+import sys
+import time
+from typing import Any
+
+from jarvis.config import get_path, load_config
+from jarvis.health import read_disk_status
+from jarvis.rag import get_rag_status
+from jarvis.safety import (
+    KillSwitchActiveError,
+    assert_not_stopped,
+    is_stopped,
+    redact_text,
+    sanitize_record,
+)
+
+_VIRTUAL_FS_TYPES = {
+    "autofs",
+    "binfmt_misc",
+    "bpf",
+    "cgroup",
+    "cgroup2",
+    "configfs",
+    "debugfs",
+    "devpts",
+    "devtmpfs",
+    "efivarfs",
+    "fuse.portal",
+    "fusectl",
+    "hugetlbfs",
+    "mqueue",
+    "nsfs",
+    "proc",
+    "pstore",
+    "rpc_pipefs",
+    "securityfs",
+    "selinuxfs",
+    "squashfs",
+    "sysfs",
+    "tmpfs",
+    "tracefs",
+}
+
+_PROTECTED_DIR_NAMES = {
+    ".git",
+    ".svn",
+    ".hg",
+    ".ssh",
+    ".gnupg",
+    "approvals",
+    "models",
+    "venv",
+    ".venv",
+}
+
+_SYSTEM_FORBIDDEN_UNIX = (
+    Path("/etc"),
+    Path("/usr"),
+    Path("/bin"),
+    Path("/sbin"),
+    Path("/lib"),
+    Path("/lib64"),
+    Path("/boot"),
+    Path("/dev"),
+    Path("/proc"),
+    Path("/sys"),
+    Path("/var"),
+    Path("/opt"),
+    Path("/root"),
+    Path("/System"),
+    Path("/Library"),
+    Path("/Applications"),
+)
+
+
+class UnsafeRootError(ValueError):
+    """Raised when a requested cleaner scan root points to a system or disallowed path."""
+
+
+def _is_within(path: Path, parent: Path) -> bool:
+    try:
+        path.resolve(strict=False).relative_to(parent.resolve(strict=False))
+        return True
+    except ValueError:
+        return False
+
+
+def _read_cpu_info() -> dict[str, Any]:
+    cores = os.cpu_count()
+    if cores is None and Path("/proc/cpuinfo").is_file():
+        try:
+            cores = sum(
+                1
+                for ln in Path("/proc/cpuinfo").read_text(encoding="utf-8", errors="replace").splitlines()
+                if ln.startswith("processor\t") or ln.startswith("processor ")
+            ) or None
+        except OSError:
+            cores = None
+
+    load_avg: dict[str, Any] = {"available": False, "1m": None, "5m": None, "15m": None}
+    if hasattr(os, "getloadavg"):
+        try:
+            l1, l5, l15 = os.getloadavg()
+            load_avg = {
+                "available": True,
+                "1m": round(float(l1), 2),
+                "5m": round(float(l5), 2),
+                "15m": round(float(l15), 2),
+            }
+        except OSError:
+            pass
+
+    return {
+        "cores": cores,
+        "load_avg": load_avg,
+    }
+
+
+def _parse_proc_meminfo() -> dict[str, int] | None:
+    meminfo_path = Path("/proc/meminfo")
+    if not meminfo_path.is_file():
+        return None
+    try:
+        raw = meminfo_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+
+    values_kb: dict[str, int] = {}
+    for line in raw.splitlines():
+        parts = line.split(":", 1)
+        if len(parts) != 2:
+            continue
+        key = parts[0].strip()
+        tokens = parts[1].strip().split()
+        if tokens and tokens[0].isdigit():
+            values_kb[key] = int(tokens[0])
+
+    if "MemTotal" not in values_kb:
+        return None
+    total_mb = values_kb["MemTotal"] // 1024
+    free_mb = values_kb.get("MemFree", 0) // 1024
+    avail_mb = values_kb.get("MemAvailable", free_mb * 1024) // 1024
+    swap_total_mb = values_kb.get("SwapTotal", 0) // 1024
+    swap_free_mb = values_kb.get("SwapFree", swap_total_mb * 1024) // 1024
+    return {
+        "total_mb": total_mb,
+        "free_mb": free_mb,
+        "available_mb": avail_mb,
+        "used_mb": max(0, total_mb - avail_mb),
+        "swap_total_mb": swap_total_mb,
+        "swap_free_mb": swap_free_mb,
+        "swap_used_mb": max(0, swap_total_mb - swap_free_mb),
+    }
+
+
+def _read_darwin_memory() -> dict[str, int] | None:
+    try:
+        hw = subprocess.run(
+            ["sysctl", "-n", "hw.memsize"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=2,
+        )
+        if hw.returncode != 0 or not hw.stdout.strip().isdigit():
+            return None
+        total_mb = int(hw.stdout.strip()) // (1024 * 1024)
+
+        vm = subprocess.run(
+            ["vm_stat"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=2,
+        )
+        page_size = 4096
+        pages_free = 0
+        pages_inactive = 0
+        if vm.returncode == 0:
+            for ln in vm.stdout.splitlines():
+                if "page size of" in ln:
+                    for tok in ln.split():
+                        if tok.isdigit():
+                            page_size = int(tok)
+                            break
+                elif ln.startswith("Pages free:"):
+                    digits = "".join(ch for ch in ln if ch.isdigit())
+                    pages_free = int(digits) if digits else 0
+                elif ln.startswith("Pages inactive:"):
+                    digits = "".join(ch for ch in ln if ch.isdigit())
+                    pages_inactive = int(digits) if digits else 0
+        free_mb = (pages_free * page_size) // (1024 * 1024)
+        avail_mb = ((pages_free + pages_inactive) * page_size) // (1024 * 1024)
+        return {
+            "total_mb": total_mb,
+            "free_mb": free_mb,
+            "available_mb": min(total_mb, avail_mb) if avail_mb else free_mb,
+            "used_mb": max(0, total_mb - (min(total_mb, avail_mb) if avail_mb else free_mb)),
+            "swap_total_mb": 0,
+            "swap_free_mb": 0,
+            "swap_used_mb": 0,
+        }
+    except (subprocess.SubprocessError, OSError, ValueError):
+        return None
+
+
+def _read_windows_memory() -> dict[str, int] | None:
+    if not hasattr(ctypes, "windll"):
+        return None
+    try:
+        class MEMORYSTATUSEX(ctypes.Structure):
+            _fields_ = [
+                ("dwLength", ctypes.c_ulong),
+                ("dwMemoryLoad", ctypes.c_ulong),
+                ("ullTotalPhys", ctypes.c_ulonglong),
+                ("ullAvailPhys", ctypes.c_ulonglong),
+                ("ullTotalPageFile", ctypes.c_ulonglong),
+                ("ullAvailPageFile", ctypes.c_ulonglong),
+                ("ullTotalVirtual", ctypes.c_ulonglong),
+                ("ullAvailVirtual", ctypes.c_ulonglong),
+                ("sullAvailExtendedVirtual", ctypes.c_ulonglong),
+            ]
+
+        stat = MEMORYSTATUSEX()
+        stat.dwLength = ctypes.sizeof(MEMORYSTATUSEX)
+        if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(stat)):
+            return None
+        total_mb = int(stat.ullTotalPhys // (1024 * 1024))
+        avail_mb = int(stat.ullAvailPhys // (1024 * 1024))
+        page_total_mb = int(stat.ullTotalPageFile // (1024 * 1024))
+        page_avail_mb = int(stat.ullAvailPageFile // (1024 * 1024))
+        swap_total_mb = max(0, page_total_mb - total_mb)
+        swap_free_mb = max(0, min(swap_total_mb, page_avail_mb))
+        return {
+            "total_mb": total_mb,
+            "free_mb": avail_mb,
+            "available_mb": avail_mb,
+            "used_mb": max(0, total_mb - avail_mb),
+            "swap_total_mb": swap_total_mb,
+            "swap_free_mb": swap_free_mb,
+            "swap_used_mb": max(0, swap_total_mb - swap_free_mb),
+        }
+    except Exception:
+        return None
+
+
+def _read_memory_info(meminfo_override: dict[str, int] | None = None) -> dict[str, Any]:
+    source = "unavailable"
+    raw: dict[str, int] | None = None
+
+    if meminfo_override is not None:
+        source = "override"
+        total = int(meminfo_override.get("total_mb", 0))
+        avail = int(meminfo_override.get("available_mb", meminfo_override.get("free_mb", 0)))
+        free = int(meminfo_override.get("free_mb", avail))
+        used = int(meminfo_override.get("used_mb", max(0, total - avail)))
+        sw_total = int(meminfo_override.get("swap_total_mb", 0))
+        sw_free = int(meminfo_override.get("swap_free_mb", sw_total))
+        sw_used = int(meminfo_override.get("swap_used_mb", max(0, sw_total - sw_free)))
+        raw = {
+            "total_mb": total,
+            "free_mb": free,
+            "available_mb": avail,
+            "used_mb": used,
+            "swap_total_mb": sw_total,
+            "swap_free_mb": sw_free,
+            "swap_used_mb": sw_used,
+        }
+    else:
+        proc_mem = _parse_proc_meminfo()
+        if proc_mem is not None:
+            raw = proc_mem
+            source = "proc_meminfo"
+        elif platform.system() == "Darwin":
+            raw = _read_darwin_memory()
+            if raw is not None:
+                source = "darwin_sysctl"
+        elif platform.system() == "Windows":
+            raw = _read_windows_memory()
+            if raw is not None:
+                source = "windows_global_memory"
+
+    if raw is None:
+        return {
+            "available": False,
+            "source": "unavailable",
+            "ram": {"total_mb": 0, "free_mb": 0, "available_mb": 0, "used_mb": 0, "used_pct": 0.0},
+            "swap": {"total_mb": 0, "free_mb": 0, "used_mb": 0, "used_pct": 0.0},
+        }
+
+    ram_total = raw["total_mb"]
+    ram_used_pct = round((raw["used_mb"] / ram_total) * 100.0, 1) if ram_total > 0 else 0.0
+    sw_total = raw.get("swap_total_mb", 0)
+    sw_used = raw.get("swap_used_mb", 0)
+    sw_used_pct = round((sw_used / sw_total) * 100.0, 1) if sw_total > 0 else 0.0
+
+    return {
+        "available": True,
+        "source": source,
+        "ram": {
+            "total_mb": ram_total,
+            "free_mb": raw["free_mb"],
+            "available_mb": raw["available_mb"],
+            "used_mb": raw["used_mb"],
+            "used_pct": ram_used_pct,
+        },
+        "swap": {
+            "total_mb": sw_total,
+            "free_mb": raw.get("swap_free_mb", 0),
+            "used_mb": sw_used,
+            "used_pct": sw_used_pct,
+        },
+    }
+
+
+def _collect_disk_mounts(cfg: dict[str, Any]) -> list[dict[str, Any]]:
+    home_path = get_path(cfg, "jarvis_home")
+    candidates: list[Path] = []
+    if home_path.exists():
+        candidates.append(home_path)
+
+    root_anchor = Path(home_path.anchor or "/")
+    if root_anchor.exists():
+        candidates.append(root_anchor)
+
+    mounts_file = Path("/proc/mounts")
+    if mounts_file.is_file():
+        try:
+            for line in mounts_file.read_text(encoding="utf-8", errors="replace").splitlines():
+                parts = line.split()
+                if len(parts) < 3:
+                    continue
+                mount_pt, fs_type = parts[1].replace("\\040", " "), parts[2]
+                if fs_type in _VIRTUAL_FS_TYPES:
+                    continue
+                if mount_pt.startswith(("/proc", "/sys", "/dev", "/run", "/snap")):
+                    continue
+                p = Path(mount_pt)
+                if p.exists():
+                    candidates.append(p)
+        except OSError:
+            pass
+
+    results: list[dict[str, Any]] = []
+    seen_paths: set[str] = set()
+    for path in candidates:
+        key = str(path)
+        if key in seen_paths:
+            continue
+        seen_paths.add(key)
+        try:
+            st = read_disk_status(path, cfg)
+            results.append(
+                {
+                    "mount": st["path"],
+                    "total_gb": st["total_gb"],
+                    "used_gb": st["used_gb"],
+                    "free_gb": st["free_gb"],
+                    "free_mb": st["free_mb"],
+                    "used_pct": st["percent_used"],
+                    "status": st["status"],
+                }
+            )
+        except OSError:
+            continue
+    return results
+
+
+def _collect_top_processes(limit: int = 8) -> dict[str, Any]:
+    ps_bin = shutil.which("ps")
+    if not ps_bin:
+        return {"available": False, "reason": "ps_not_found", "items": []}
+
+    cmds = [
+        [ps_bin, "-eo", "pid,comm,%mem,rss", "--sort=-rss"],
+        [ps_bin, "-axo", "pid,comm,%mem,rss"],
+    ]
+    for cmd in cmds:
+        try:
+            proc = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=3,
+            )
+        except subprocess.TimeoutExpired:
+            return {"available": False, "reason": "ps_timeout", "items": []}
+        except OSError as exc:
+            return {"available": False, "reason": redact_text(str(exc)), "items": []}
+
+        if proc.returncode != 0:
+            continue
+
+        items: list[dict[str, Any]] = []
+        for line in proc.stdout.splitlines()[1:]:
+            parts = line.strip().split(None, 3)
+            if len(parts) < 4:
+                continue
+            pid_raw, comm, mem_raw, rss_raw = parts[0], parts[1], parts[2], parts[3]
+            if not pid_raw.isdigit():
+                continue
+            try:
+                mem_pct = round(float(mem_raw), 2)
+                rss_mb = round(int(rss_raw) / 1024.0, 2)
+            except ValueError:
+                continue
+            items.append(
+                {
+                    "pid": int(pid_raw),
+                    "name": redact_text(comm, preserve_home=True)[:64],
+                    "mem_pct": mem_pct,
+                    "rss_mb": rss_mb,
+                }
+            )
+        items.sort(key=lambda row: row["rss_mb"], reverse=True)
+        return {
+            "available": True,
+            "reason": None,
+            "items": items[: max(1, int(limit))],
+        }
+
+    return {"available": False, "reason": "ps_failed", "items": []}
+
+
+def _collect_sensors() -> dict[str, Any]:
+    thermal: list[dict[str, Any]] = []
+    thermal_root = Path("/sys/class/thermal")
+    if thermal_root.is_dir():
+        try:
+            for zone in sorted(thermal_root.glob("thermal_zone*")):
+                temp_file = zone / "temp"
+                if not temp_file.is_file():
+                    continue
+                try:
+                    raw_temp = temp_file.read_text(encoding="utf-8", errors="replace").strip()
+                    if not raw_temp.lstrip("-").isdigit():
+                        continue
+                    temp_c = round(int(raw_temp) / 1000.0, 1)
+                    type_file = zone / "type"
+                    z_type = (
+                        type_file.read_text(encoding="utf-8", errors="replace").strip()
+                        if type_file.is_file()
+                        else zone.name
+                    )
+                    thermal.append({"zone": zone.name, "type": redact_text(z_type), "temp_c": temp_c})
+                except OSError:
+                    continue
+        except OSError:
+            pass
+
+    battery: list[dict[str, Any]] = []
+    power_root = Path("/sys/class/power_supply")
+    if power_root.is_dir():
+        try:
+            for supply in sorted(power_root.glob("BAT*")):
+                try:
+                    status_f = supply / "status"
+                    cap_f = supply / "capacity"
+                    status_val = status_f.read_text(encoding="utf-8", errors="replace").strip() if status_f.is_file() else "unknown"
+                    cap_raw = cap_f.read_text(encoding="utf-8", errors="replace").strip() if cap_f.is_file() else ""
+                    cap_pct = int(cap_raw) if cap_raw.isdigit() else None
+                    battery.append(
+                        {
+                            "name": supply.name,
+                            "status": redact_text(status_val),
+                            "capacity_pct": cap_pct,
+                        }
+                    )
+                except OSError:
+                    continue
+        except OSError:
+            pass
+
+    return {"thermal": thermal, "battery": battery}
+
+
+def _check_daemon_runtime(cfg: dict[str, Any]) -> dict[str, Any]:
+    pid_path = get_path(cfg, "data_dir") / "jarvisd.pid"
+    if not pid_path.is_file():
+        return {"running": False, "pid": None}
+    try:
+        raw = pid_path.read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        return {"running": False, "pid": None}
+    if not raw.isdigit():
+        return {"running": False, "pid": None}
+
+    pid = int(raw)
+    proc_cmd = Path(f"/proc/{pid}/cmdline")
+    if proc_cmd.is_file():
+        try:
+            cmd = proc_cmd.read_bytes().replace(b"\x00", b" ").decode("utf-8", "replace")
+            return {"running": "jarvis.runner" in cmd, "pid": pid if "jarvis.runner" in cmd else None}
+        except OSError:
+            return {"running": False, "pid": None}
+    # Non-Linux fallback: probe signal 0 when /proc is absent
+    try:
+        os.kill(pid, 0)
+        return {"running": True, "pid": pid}
+    except OSError:
+        return {"running": False, "pid": None}
+
+
+def _check_dashboard_runtime(cfg: dict[str, Any]) -> dict[str, Any]:
+    from jarvis.web_dashboard import get_dashboard_status
+
+    st = get_dashboard_status(cfg)
+    return {
+        "enabled": bool(st.get("enabled", False)),
+        "running": bool(st.get("running", False)),
+        "pid": st.get("pid"),
+        "port": st.get("port"),
+        "url": st.get("url"),
+    }
+
+
+def scan_system(
+    cfg: dict[str, Any] | None = None,
+    *,
+    include_processes: bool = True,
+    process_limit: int = 8,
+    meminfo_override: dict[str, int] | None = None,
+) -> dict[str, Any]:
+    """Collect cross-platform read-only hardware, OS, and Jarvis runtime telemetry."""
+    config = cfg or load_config()
+
+    os_info = {
+        "system": platform.system(),
+        "release": platform.release(),
+        "version": platform.version()[:120],
+        "arch": platform.machine(),
+        "python": platform.python_version(),
+        "node": redact_text(platform.node() or "unknown", preserve_home=True),
+    }
+
+    cpu_info = _read_cpu_info()
+    memory_info = _read_memory_info(meminfo_override=meminfo_override)
+    disks = _collect_disk_mounts(config)
+    processes = _collect_top_processes(limit=process_limit) if include_processes else {"available": False, "reason": "skipped", "items": []}
+    sensors = _collect_sensors()
+
+    rag = get_rag_status(config)
+    jarvis_runtime = {
+        "stop_active": is_stopped(config),
+        "daemon": _check_daemon_runtime(config),
+        "dashboard": _check_dashboard_runtime(config),
+        "rag": {
+            "chunks_total": rag.get("chunks_total", 0),
+            "embedded_count": rag.get("embedded_count", 0),
+            "mode": rag.get("mode", "fts5-fallback"),
+            "ollama_status": rag.get("ollama_status", "unknown"),
+        },
+    }
+
+    report = {
+        "ok": True,
+        "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "os": os_info,
+        "cpu": cpu_info,
+        "memory": memory_info,
+        "disks": disks,
+        "top_processes": processes,
+        "sensors": sensors,
+        "jarvis": jarvis_runtime,
+    }
+    return sanitize_record(report, preserve_home=True)
+
+
+def _allowed_clean_roots(cfg: dict[str, Any]) -> list[Path]:
+    allowed = [
+        get_path(cfg, "jarvis_home").resolve(strict=False),
+        get_path(cfg, "logs_dir").resolve(strict=False),
+        get_path(cfg, "data_dir").resolve(strict=False),
+        get_path(cfg, "clips_root").resolve(strict=False),
+        get_path(cfg, "clips_drafts").resolve(strict=False),
+    ]
+    user_cache = (Path.home() / ".cache").resolve(strict=False)
+    # Only include ~/.cache if it is not equal to any disallowed system root
+    if str(user_cache) not in ("/", "/root"):
+        allowed.append(user_cache)
+    deduped: list[Path] = []
+    seen: set[str] = set()
+    for p in allowed:
+        s = str(p)
+        if s not in seen:
+            seen.add(s)
+            deduped.append(p)
+    return deduped
+
+
+def _validate_clean_root(raw_root: str | Path, cfg: dict[str, Any]) -> Path:
+    raw_path = Path(os.path.expanduser(str(raw_root)))
+    resolved = raw_path.resolve(strict=False)
+
+    # Reject root anchor ("/", "C:\\")
+    if resolved == Path(resolved.anchor):
+        raise UnsafeRootError(f"Refusing system root path: {redact_text(str(resolved), preserve_home=True)}")
+
+    for sys_root in _SYSTEM_FORBIDDEN_UNIX:
+        sys_res = sys_root.resolve(strict=False)
+        if resolved == sys_res or _is_within(resolved, sys_res):
+            raise UnsafeRootError(
+                f"Refusing protected system path: {redact_text(str(resolved), preserve_home=True)}"
+            )
+
+    if platform.system() == "Windows":
+        lower_resolved = str(resolved).lower()
+        for win_prefix in ("c:\\windows", "c:\\program files", "c:\\program files (x86)", "c:\\programdata"):
+            if lower_resolved == win_prefix or lower_resolved.startswith(win_prefix + "\\"):
+                raise UnsafeRootError(
+                    f"Refusing protected Windows system path: {redact_text(str(resolved), preserve_home=True)}"
+                )
+
+    # Reject broad /home or UserProfile parent itself
+    home_res = Path.home().resolve(strict=False)
+    if resolved == home_res or resolved == home_res.parent:
+        raise UnsafeRootError(
+            f"Refusing broad user root path: {redact_text(str(resolved), preserve_home=True)}"
+        )
+
+    # Reject sensitive user dotfiles/dirs
+    for sensitive in (".ssh", ".gnupg", ".config", "approvals"):
+        if sensitive in resolved.parts:
+            raise UnsafeRootError(
+                f"Refusing sensitive path component '{sensitive}': {redact_text(str(resolved), preserve_home=True)}"
+            )
+
+    allowed_bases = _allowed_clean_roots(cfg)
+    if not any(resolved == base or _is_within(resolved, base) for base in allowed_bases):
+        raise UnsafeRootError(
+            f"Path outside allowed Jarvis/user-cache roots: {redact_text(str(resolved), preserve_home=True)}"
+        )
+    return resolved
+
+
+def scan_cleanable_targets(
+    cfg: dict[str, Any] | None = None,
+    *,
+    roots: list[str | Path] | None = None,
+    max_age_days: int = 14,
+    max_items: int = 500,
+    now_ts: float | None = None,
+) -> dict[str, Any]:
+    """Strictly dry-run scan of safe temp/cache/stale-log targets under allowed paths.
+
+    NEVER deletes or mutates files. Aborts immediately if STOP exists, and refuses
+    system or uncontained roots.
+    """
+    config = cfg or load_config()
+    assert_not_stopped(config, context="diagnostics clean scan")
+
+    if roots is None:
+        default_candidates: list[Path] = [
+            get_path(config, "jarvis_home"),
+        ]
+        selected_roots: list[Path] = []
+        for cand in default_candidates:
+            try:
+                validated = _validate_clean_root(cand, config)
+            except UnsafeRootError:
+                continue
+            if validated.exists():
+                selected_roots.append(validated)
+    else:
+        selected_roots = [_validate_clean_root(r, config) for r in roots]
+
+    cutoff_ts = (now_ts if now_ts is not None else time.time()) - max(0, int(max_age_days)) * 86400
+    logs_dir_res = get_path(config, "logs_dir").resolve(strict=False)
+
+    candidates: list[dict[str, Any]] = []
+    by_category: dict[str, dict[str, int]] = {
+        "pycache": {"count": 0, "bytes": 0},
+        "temp_files": {"count": 0, "bytes": 0},
+        "stale_logs": {"count": 0, "bytes": 0},
+    }
+    total_reclaimable_bytes = 0
+    seen_files: set[str] = set()
+
+    def _record_file(fpath: Path, category: str) -> None:
+        nonlocal total_reclaimable_bytes
+        if len(candidates) >= max_items:
+            return
+        try:
+            st = fpath.lstat()
+        except OSError:
+            return
+        # Never count symlinks or non-regular files
+        if fpath.is_symlink() or not os.path.isfile(fpath):
+            return
+        real_key = str(fpath)
+        if real_key in seen_files:
+            return
+        seen_files.add(real_key)
+        size_b = int(st.st_size)
+        total_reclaimable_bytes += size_b
+        by_category[category]["count"] += 1
+        by_category[category]["bytes"] += size_b
+        candidates.append(
+            {
+                "path": redact_text(str(fpath), preserve_home=True),
+                "category": category,
+                "bytes": size_b,
+            }
+        )
+
+    for root in selected_roots:
+        if not root.exists():
+            continue
+        if root.is_file():
+            name = root.name.lower()
+            if name.endswith((".tmp", ".temp", ".bak", ".swp")):
+                _record_file(root, "temp_files")
+            continue
+
+        for dirpath, dirnames, filenames in os.walk(root, topdown=True, followlinks=False):
+            cur = Path(dirpath)
+            # Prune protected or sensitive directories before descending
+            pruned: list[str] = []
+            for dname in dirnames:
+                dpath = cur / dname
+                if dpath.is_symlink():
+                    continue
+                if dname in _PROTECTED_DIR_NAMES or dname == "config":
+                    continue
+                if dname == "__pycache__":
+                    # Collect files inside __pycache__, then skip descending twice
+                    try:
+                        for subroot, _, subfiles in os.walk(dpath, topdown=True, followlinks=False):
+                            subp = Path(subroot)
+                            for sf in subfiles:
+                                _record_file(subp / sf, "pycache")
+                    except OSError:
+                        pass
+                    continue
+                pruned.append(dname)
+            dirnames[:] = pruned
+
+            if len(candidates) >= max_items:
+                break
+
+            in_logs_tree = cur.resolve(strict=False) == logs_dir_res or _is_within(cur, logs_dir_res) or cur.name == "logs"
+            for fname in filenames:
+                if len(candidates) >= max_items:
+                    break
+                fpath = cur / fname
+                if fpath.is_symlink():
+                    continue
+                lower = fname.lower()
+                if lower.endswith((".tmp", ".temp", ".bak", ".swp")) or fname.endswith("~"):
+                    _record_file(fpath, "temp_files")
+                elif in_logs_tree and (lower.endswith(".log") or ".log." in lower):
+                    try:
+                        mtime = fpath.lstat().st_mtime
+                    except OSError:
+                        continue
+                    if mtime < cutoff_ts:
+                        _record_file(fpath, "stale_logs")
+
+    result = {
+        "ok": True,
+        "dry_run": True,
+        "deleted": 0,
+        "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "max_age_days": int(max_age_days),
+        "roots_scanned": [redact_text(str(r), preserve_home=True) for r in selected_roots],
+        "candidate_count": len(candidates),
+        "truncated": len(candidates) >= max_items,
+        "reclaimable_bytes": total_reclaimable_bytes,
+        "reclaimable_mb": round(total_reclaimable_bytes / (1024 * 1024), 3),
+        "by_category": by_category,
+        "candidates": candidates,
+    }
+    return sanitize_record(result, preserve_home=True)
+
+
+def format_scan_summary(report: dict[str, Any]) -> str:
+    """Format a concise human-readable system diagnostic summary."""
+    os_i = report.get("os", {})
+    cpu = report.get("cpu", {})
+    la = cpu.get("load_avg", {})
+    mem = report.get("memory", {})
+    ram = mem.get("ram", {})
+    swap = mem.get("swap", {})
+    jarvis = report.get("jarvis", {})
+    daemon = jarvis.get("daemon", {})
+    dash = jarvis.get("dashboard", {})
+    rag = jarvis.get("rag", {})
+    procs = report.get("top_processes", {})
+    sensors = report.get("sensors", {})
+
+    load_str = (
+        f"{la.get('1m')}/{la.get('5m')}/{la.get('15m')}"
+        if la.get("available")
+        else "n/a"
+    )
+    lines = [
+        "=== JARVIS DIAGNOSTICS ===",
+        f"OS: {os_i.get('system')} {os_i.get('release')} ({os_i.get('arch')}) | Python {os_i.get('python')}",
+        f"CPU: {cpu.get('cores', '?')} cores | Load avg (1/5/15m): {load_str}",
+        (
+            f"RAM: {ram.get('available_mb', 0)} MB avail / {ram.get('total_mb', 0)} MB total "
+            f"({ram.get('used_pct', 0.0)}% used) | "
+            f"Swap: {swap.get('used_mb', 0)}/{swap.get('total_mb', 0)} MB ({swap.get('used_pct', 0.0)}% used)"
+        ),
+        (
+            f"Jarvis: STOP={'ACTIVE' if jarvis.get('stop_active') else 'clear'} | "
+            f"jarvisd={'running' if daemon.get('running') else 'stopped'} | "
+            f"dashboard={'running' if dash.get('running') else 'stopped'} | "
+            f"RAG={rag.get('embedded_count', 0)}/{rag.get('chunks_total', 0)} ({rag.get('mode', 'n/a')})"
+        ),
+    ]
+
+    for d in report.get("disks", [])[:4]:
+        lines.append(
+            f"Disk {d.get('mount')}: {d.get('free_gb')} GB free / {d.get('total_gb')} GB ({d.get('used_pct')}% used, {d.get('status')})"
+        )
+
+    if procs.get("available") and procs.get("items"):
+        top_strs = [f"{p['name']}({p['pid']}):{p['rss_mb']}MB" for p in procs["items"][:5]]
+        lines.append("Top Mem: " + ", ".join(top_strs))
+    else:
+        lines.append(f"Top Mem: unavailable ({procs.get('reason', 'n/a')})")
+
+    thermals = sensors.get("thermal", [])
+    bats = sensors.get("battery", [])
+    if thermals or bats:
+        t_part = ", ".join(f"{t['zone']}={t['temp_c']}C" for t in thermals[:3]) or "none"
+        b_part = ", ".join(f"{b['name']}={b.get('capacity_pct')}%({b.get('status')})" for b in bats[:2]) or "none"
+        lines.append(f"Sensors: thermal=[{t_part}] | battery=[{b_part}]")
+
+    return "\n".join(lines)
+
+
+def format_clean_summary(clean_report: dict[str, Any]) -> str:
+    """Format a concise dry-run cleanup report."""
+    lines = [
+        "=== JARVIS DRY-RUN CLEANER (NO FILES DELETED) ===",
+        f"Roots: {', '.join(clean_report.get('roots_scanned', [])) or 'none'}",
+        (
+            f"Candidates: {clean_report.get('candidate_count', 0)} | "
+            f"Reclaimable: {clean_report.get('reclaimable_bytes', 0)} bytes "
+            f"({clean_report.get('reclaimable_mb', 0.0)} MB)"
+        ),
+    ]
+    cats = clean_report.get("by_category", {})
+    lines.append(
+        "Breakdown: "
+        + ", ".join(f"{k}={v.get('count', 0)} ({v.get('bytes', 0)}B)" for k, v in cats.items())
+    )
+    for item in clean_report.get("candidates", [])[:10]:
+        lines.append(f"  - [{item.get('category')}] {item.get('bytes', 0)}B {item.get('path')}")
+    return "\n".join(lines)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="jarvis-diag",
+        description="Read-only cross-platform system diagnostics & strict dry-run cleaner.",
+    )
+    sub = parser.add_subparsers(dest="cmd")
+
+    p_scan = sub.add_parser("scan", help="Scan system hardware/OS/Jarvis runtime health")
+    p_scan.add_argument("--json", action="store_true", help="Output diagnostics report as JSON")
+    p_scan.add_argument("--no-procs", action="store_true", help="Skip process memory scan")
+
+    p_clean = sub.add_parser("clean", help="Dry-run scan of reclaimable caches/temp/stale logs")
+    p_clean.add_argument(
+        "--dry-run",
+        action="store_true",
+        default=True,
+        help="Strict dry-run mode (always enforced; never deletes files)",
+    )
+    p_clean.add_argument("--json", action="store_true", help="Output dry-run report as JSON")
+    p_clean.add_argument("--days", type=int, default=14, help="Age threshold in days for stale logs")
+    p_clean.add_argument("--root", action="append", default=None, help="Allowed user/Jarvis root to scan")
+
+    args = parser.parse_args(argv)
+    cfg = load_config()
+    cmd = args.cmd or "scan"
+
+    if cmd == "scan":
+        report = scan_system(cfg, include_processes=not getattr(args, "no_procs", False))
+        if getattr(args, "json", False):
+            print(json.dumps(report, indent=2, ensure_ascii=False))
+        else:
+            print(format_scan_summary(report))
+        return 0
+
+    if cmd == "clean":
+        try:
+            report = scan_cleanable_targets(
+                cfg,
+                roots=args.root,
+                max_age_days=args.days,
+            )
+        except KillSwitchActiveError as exc:
+            err_payload = {"ok": False, "status": "stopped", "error": redact_text(str(exc), preserve_home=True)}
+            if args.json:
+                print(json.dumps(err_payload, indent=2))
+            else:
+                print(f"ABORTED (STOP): {err_payload['error']}")
+            return 2
+        except UnsafeRootError as exc:
+            err_payload = {"ok": False, "status": "unsafe_root", "error": redact_text(str(exc), preserve_home=True)}
+            if args.json:
+                print(json.dumps(err_payload, indent=2))
+            else:
+                print(f"REFUSED: {err_payload['error']}")
+            return 1
+
+        if args.json:
+            print(json.dumps(report, indent=2, ensure_ascii=False))
+        else:
+            print(format_clean_summary(report))
+        return 0
+
+    parser.print_help()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
