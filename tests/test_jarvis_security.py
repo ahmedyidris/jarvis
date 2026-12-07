@@ -313,6 +313,14 @@ class SecurityHardeningTests(unittest.TestCase):
         tracked_chk = {c["name"]: c for c in real_audit["checks"]}["tracked_config_docs_secrets"]
         self.assertEqual(tracked_chk["status"], "pass", tracked_chk)
 
+    def _assert_no_raw_secret_patterns(self, doc_name: str, txt: str) -> None:
+        for line_no, line in enumerate(txt.splitlines(), 1):
+            for rule_name, pat in security_audit._TRACKED_SECRET_RULES:
+                self.assertIsNone(
+                    pat.search(line),
+                    f"Unexpected secret pattern {rule_name} in {doc_name}:{line_no}",
+                )
+
     def test_flagship_readme_and_roadmap_exist_clean_and_cross_linked(self) -> None:
         repo_root = Path(__file__).resolve().parents[1]
         readme = repo_root / "README.md"
@@ -326,18 +334,62 @@ class SecurityHardeningTests(unittest.TestCase):
         for doc_name, txt in (("README.md", readme_txt), ("docs/ROADMAP.md", roadmap_txt)):
             self.assertIn("SECURITY.md", txt, f"{doc_name} must link SECURITY.md")
             self.assertIn("DECISIONS.md", txt, f"{doc_name} must link DECISIONS.md")
-            for line_no, line in enumerate(txt.splitlines(), 1):
-                for rule_name, pat in security_audit._TRACKED_SECRET_RULES:
-                    self.assertIsNone(
-                        pat.search(line),
-                        f"Unexpected secret pattern {rule_name} in {doc_name}:{line_no}",
-                    )
+            self._assert_no_raw_secret_patterns(doc_name, txt)
 
         self.assertIn("docs/ROADMAP.md", readme_txt)
         for cli_name in ("./jarvis-daemon", "./jarvis-dashboard", "./jarvis-diag", "./jarvis-propose", "./jarvis-sec-audit", "./jarvis-status"):
             self.assertIn(cli_name, readme_txt)
         for phase in ("Phase I", "Phase II", "Phase III"):
             self.assertIn(phase, roadmap_txt)
+
+    def test_phase3_spec_exists_cross_linked_and_secret_free(self) -> None:
+        repo_root = Path(__file__).resolve().parents[1]
+        spec = repo_root / "docs" / "PHASE3_SPEC.md"
+        roadmap = repo_root / "docs" / "ROADMAP.md"
+        readme = repo_root / "README.md"
+        self.assertTrue(spec.is_file(), f"Missing {spec}")
+
+        spec_txt = spec.read_text(encoding="utf-8")
+        roadmap_txt = roadmap.read_text(encoding="utf-8")
+        readme_txt = readme.read_text(encoding="utf-8")
+        self.assertIn("PHASE3_SPEC.md", roadmap_txt)
+        self.assertIn("docs/PHASE3_SPEC.md", readme_txt)
+
+        required_markers = (
+            "SECURITY.md",
+            "STOP",
+            "ENABLE ROW LEVEL SECURITY",
+            "FORCE ROW LEVEL SECURITY",
+            "NOBYPASSRLS",
+            "set_config('app.current_tenant'",
+            "CREATE TABLE tenants",
+            "CREATE TABLE users",
+            "CREATE TABLE enrollment_tokens",
+            "CREATE TABLE agents",
+            "CREATE TABLE diagnostic_bundles",
+            "CREATE TABLE approval_requests",
+            "CREATE TABLE audit_events",
+            "jarvis enroll",
+            "Ed25519",
+            "0600",
+            "POST /v1/agents/enroll",
+            "POST /v1/agents/token/refresh",
+            "POST /v1/agents/heartbeat",
+            "POST /v1/agents/{id}/bundles",
+            "POST /v1/agents/{id}/audit-sync",
+            "POST /v1/agents/{id}/approvals/{req_id}/result",
+            "POST /v1/enrollment-tokens",
+            "GET /v1/agents",
+            "POST /v1/agents/{id}/commands/diag",
+            "POST /v1/approvals",
+            "POST /v1/approvals/{req_id}/approve",
+            "GET /v1/audit-events/verify",
+        )
+        for marker in required_markers:
+            self.assertIn(marker, spec_txt, f"docs/PHASE3_SPEC.md missing marker: {marker}")
+
+        self.assertNotIn("secrets.", spec_txt)
+        self._assert_no_raw_secret_patterns("docs/PHASE3_SPEC.md", spec_txt)
 
 
 if __name__ == "__main__":
