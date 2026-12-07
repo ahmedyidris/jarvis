@@ -12,6 +12,7 @@ import argparse
 from contextlib import closing
 from datetime import datetime, timezone
 import json
+import logging
 import os
 from pathlib import Path
 import re
@@ -347,7 +348,19 @@ class MemoryStore:
                 cfg=self.cfg,
             )
 
+        self._sync_rag_index()
         return {"slug": page_slug, "title": safe_title, "path": str(page_path), "updated_at": now_iso}
+
+    def _sync_rag_index(self) -> None:
+        rag_cfg = (self.cfg.get("memory") or {}).get("rag") or {}
+        if not rag_cfg.get("enabled", True):
+            return
+        try:
+            from jarvis.rag import RagIndex
+
+            RagIndex(self.cfg).index(embed=False)
+        except Exception:
+            pass
 
     def reindex(self) -> int:
         """Rebuild the SQLite FTS5 index directly from all Markdown files in data/memory/wiki/."""
@@ -379,6 +392,7 @@ class MemoryStore:
                         (slug, title, tags_clean, body.strip()),
                     )
                     count += 1
+        self._sync_rag_index()
         return count
 
     def recall(self, query: str, *, limit: int | None = None) -> list[dict[str, Any]]:
@@ -437,8 +451,51 @@ class MemoryStore:
 
             return [dict(r) for r in rows]
 
-    def recall_as_context(self, query: str, *, limit: int = 4, max_chars: int = 2400) -> str:
-        """Render matching memory notes into a concise prompt block for the planner/voice brain."""
+    def recall_as_context(
+        self,
+        query: str,
+        *,
+        limit: int = 4,
+        max_chars: int = 2400,
+        logger: logging.Logger | None = None,
+    ) -> str:
+        """Render matching memory/RAG chunks into a concise prompt block and log retrieved sources."""
+        rag_cfg = (self.cfg.get("memory") or {}).get("rag") or {}
+        if rag_cfg.get("enabled", True):
+            try:
+                from jarvis.rag import RagIndex, get_rag_status
+
+                rag = RagIndex(self.cfg)
+                if get_rag_status(self.cfg).get("chunks_total", 0) == 0:
+                    rag.index(embed=False)
+                active_logger = logger
+                if active_logger is None:
+                    core_log = logging.getLogger("jarvis.core")
+                    if core_log.handlers:
+                        active_logger = core_log
+                rag_hits = rag.search(query, limit=limit, log_retrieval=True, logger=active_logger)
+                if rag_hits:
+                    blocks: list[str] = []
+                    used = 0
+                    for item in rag_hits:
+                        excerpt = " ".join(str(item.get("content") or "").split())[:350]
+                        src_type = str(item.get("source_type") or "rag")
+                        slug = str(item.get("slug") or "").strip()
+                        title = str(item.get("title") or "").strip()
+                        heading = str(item.get("heading_path") or "").strip()
+                        if src_type == "wiki" and slug:
+                            block = f"- [{slug}] {title} ({heading}): {excerpt}"
+                        else:
+                            block = f"- [{src_type}:{item['chunk_id']}] {heading}: {excerpt}"
+                        if used + len(block) + 1 > max_chars:
+                            break
+                        blocks.append(block)
+                        used += len(block) + 1
+                    if blocks:
+                        return "\n".join(blocks)
+            except Exception:
+                pass
+
         hits = self.recall(query, limit=limit)
         if not hits:
             return ""

@@ -147,7 +147,18 @@
   },
   "memory": {
     "max_recall_results": 5,
-    "wiki_layout": "flat"
+    "wiki_layout": "flat",
+    "rag": {
+      "enabled": true,
+      "db_filename": "rag.sqlite",
+      "ollama_url": "http://127.0.0.1:11434/api/embeddings",
+      "embed_model": "nomic-embed-text",
+      "timeout_seconds": 3.0,
+      "chunk_max_chars": 850,
+      "rrf_k": 60,
+      "hybrid_top_k": 5,
+      "consolidation_max_records": 40
+    }
   },
   "voice": {
     "stt_model": "base",
