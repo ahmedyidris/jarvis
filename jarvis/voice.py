@@ -225,6 +225,53 @@ def probe_voice_capabilities(cfg: dict[str, Any] | None = None) -> dict[str, Any
     }
 
 
+def get_voice_status_summary(cfg: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Return concise, non-secret voice/ASR readiness summary without loading heavy weights."""
+    config = cfg or load_config()
+    caps = probe_voice_capabilities(config)
+    piper_ar = resolve_piper_voice("أهلا", config, language="ar")
+
+    ready_tts: list[str] = []
+    if caps.get("kokoro_packages_installed") and caps.get("kokoro_model_ready"):
+        ready_tts.append("kokoro")
+    if caps.get("egtts_ready"):
+        ready_tts.append("egtts")
+    if caps.get("piper_binary") and caps.get("piper_voice_ready"):
+        ready_tts.append("piper")
+
+    ready_stt: list[str] = []
+    if caps.get("stt_provider"):
+        ready_stt.append(str(caps["stt_provider"]))
+    if caps.get("stt_package_installed"):
+        ready_stt.append("faster-whisper")
+
+    audio_hw = bool(caps.get("recorder_binary") and caps.get("snd_devices_present"))
+    ar_ready = bool(caps.get("egtts_ready") or (caps.get("piper_binary") and piper_ar))
+    return {
+        "voice_layer_enabled": bool(caps.get("voice_layer_enabled")),
+        "stt_provider": str(caps.get("stt_provider") or "groq"),
+        "stt_language": str(caps.get("stt_language") or "auto"),
+        "stt_backends": ready_stt or ["none"],
+        "preferred_tts": str(caps.get("preferred_tts") or "kokoro"),
+        "ready_tts": ready_tts,
+        "arabic_tts_ready": ar_ready,
+        "audio_mode": "mic+speaker" if audio_hw else "headless/text",
+    }
+
+
+def format_voice_status_line(voice_summary: dict[str, Any] | None) -> str:
+    """Format single-line voice readiness summary for ./jarvis-status."""
+    st = voice_summary or {}
+    layer = "on" if st.get("voice_layer_enabled") else "off"
+    stt = str(st.get("stt_provider") or "groq")
+    stt_lang = str(st.get("stt_language") or "auto")
+    pref = str(st.get("preferred_tts") or "kokoro")
+    ready = ",".join(st.get("ready_tts") or []) or "text_only"
+    ar_txt = "ar=ready" if st.get("arabic_tts_ready") else "ar=text_only"
+    audio = str(st.get("audio_mode") or "headless/text")
+    return f"Voice: layer={layer} | stt={stt}({stt_lang}) | tts={pref} (ready={ready}, {ar_txt}) | audio={audio}"
+
+
 def _transcribe_groq_voice(
     audio_source: Path | bytes,
     config: dict[str, Any],

@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from jarvis import asr_groq, voice, voice_router
+from jarvis import asr_groq, project_status, voice, voice_router
 from jarvis.config import load_config
 
 
@@ -148,6 +148,49 @@ class Stage5VoicePolishTests(unittest.TestCase):
             turns = voice.run_voice_loop(self.cfg, voice=True, speak=False, play=False, output_fn=msgs.append)
         self.assertEqual(turns, [])
         self.assertTrue(any("Microphone stopped" in m for m in msgs))
+
+    def test_status_surfaces_voice_summary_without_secrets_or_heavy_imports(self) -> None:
+        self.cfg["voice"]["kokoro_model"] = str(self.tmp / "no_kokoro.onnx")
+        self.cfg["voice"]["kokoro_voices"] = str(self.tmp / "no_voices.bin")
+        self.cfg["voice"]["egtts_model_dir"] = str(self.tmp / "no_egtts")
+        self.cfg["voice"]["egtts_reference_audio"] = str(self.tmp / "no_ref.wav")
+        self.cfg["voice"]["piper_voices_dir"] = str(self.tmp / "no_piper_voices")
+        self.cfg["voice"]["stt_language"] = "auto"
+
+        with mock.patch.dict(os.environ, {"GROQ_API_KEY": "gsk_secret_voice_status_should_never_print_123"}):
+            with mock.patch("urllib.request.urlopen", side_effect=AssertionError("status must not hit network")):
+                with mock.patch("shutil.which", return_value=None):
+                    st_headless = project_status.collect_project_status(
+                        self.cfg,
+                        skip_tests=True,
+                        test_count_override=0,
+                        meminfo_override={"total_mb": 14400, "free_mb": 3000, "available_mb": 4000},
+                    )
+        txt_headless = project_status.format_project_status(st_headless)
+        self.assertIn("Voice: layer=off | stt=groq(auto) | tts=kokoro (ready=text_only, ar=text_only) | audio=headless/text", txt_headless)
+        self.assertNotIn("gsk_secret_voice_status", txt_headless)
+
+        # Configure Arabic Piper voice ready and voice.enabled=True -> status reports ready=piper, ar=ready
+        voices_dir = self.tmp / "piper_voices"
+        voices_dir.mkdir(parents=True, exist_ok=True)
+        (voices_dir / "ar_JO-kareem-medium.onnx").write_bytes(b"ar")
+        (voices_dir / "ar_JO-kareem-medium.onnx.json").write_text("{}", encoding="utf-8")
+        fake_piper = self.tmp / "fake_piper"
+        fake_piper.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        self.cfg["voice"]["enabled"] = True
+        self.cfg["voice"]["stt_language"] = "ar"
+        self.cfg["voice"]["piper_voices_dir"] = str(voices_dir)
+
+        with mock.patch("jarvis.voice.resolve_piper_binary", return_value=str(fake_piper)):
+            with mock.patch("urllib.request.urlopen", side_effect=AssertionError("status must not hit network")):
+                st_ar = project_status.collect_project_status(
+                    self.cfg,
+                    skip_tests=True,
+                    test_count_override=0,
+                    meminfo_override={"total_mb": 14400, "free_mb": 3000, "available_mb": 4000},
+                )
+        txt_ar = project_status.format_project_status(st_ar)
+        self.assertIn("Voice: layer=on | stt=groq(ar) | tts=kokoro (ready=piper, ar=ready)", txt_ar)
 
 
 if __name__ == "__main__":

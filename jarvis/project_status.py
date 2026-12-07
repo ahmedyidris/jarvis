@@ -317,6 +317,18 @@ def _check_dashboard_status(cfg: dict[str, Any]) -> dict[str, Any]:
     return get_dashboard_status(cfg)
 
 
+def _check_voice_status(cfg: dict[str, Any]) -> dict[str, Any]:
+    from jarvis.voice import get_voice_status_summary
+
+    return get_voice_status_summary(cfg)
+
+
+def _format_voice_line(voice_summary: dict[str, Any] | None) -> str:
+    from jarvis.voice import format_voice_status_line
+
+    return format_voice_status_line(voice_summary)
+
+
 def collect_project_status(
     cfg: dict[str, Any] | None = None,
     *,
@@ -387,6 +399,7 @@ def collect_project_status(
     provider_health = get_provider_health_summary(config)
     rag_status = get_rag_status(config)
     dashboard = _check_dashboard_status(config)
+    voice_status = _check_voice_status(config)
 
     return {
         "generated_at": datetime.now(timezone.utc).isoformat(),
@@ -396,6 +409,7 @@ def collect_project_status(
         "provider_health": provider_health,
         "rag": rag_status,
         "dashboard": dashboard,
+        "voice": voice_status,
         "phases": phases,
         "test_count": test_count,
         "git": git_info,
@@ -457,6 +471,7 @@ def format_project_status(status: dict[str, Any]) -> str:
         str(status.get("money_line") or format_daily_line(status.get("money") or {})),
         format_provider_health_line(status.get("provider_health") or {}),
         format_rag_status_line(status.get("rag") or {}),
+        _format_voice_line(status.get("voice") or {}),
         "Phase Checklist:",
     ]
     for p in status.get("phases", []):
