@@ -346,50 +346,60 @@ class ResilienceTests(unittest.TestCase):
         self.assertEqual(second_resume, {"resumed": False, "reason": "no_unfinished_batch"})
 
     def test_status_cli_prints_under_ten_lines_and_reports_stuck_jobs(self) -> None:
-        t_q = task_queue.add("Queued test work", cfg=self.cfg)
-        t_stuck = task_queue.add("Stuck worker task", cfg=self.cfg)
-        # Move t_stuck to running with a dead PID
-        running = task_queue.next(cfg=self.cfg)
-        self.assertEqual(running["id"], t_q["id"])  # next pops oldest queued
-        with patch.object(os, "getpid", return_value=999999):
-            task_queue.next(cfg=self.cfg)  # t_stuck now running under dead pid 999999
-
-        last_dt = datetime.now(timezone.utc) + timedelta(minutes=5)
-        resilience.record_last_run(
-            self.cfg,
-            source="unit_test",
-            now_dt=last_dt,
-        )
-
         cfg_path = _write_temp_config(self.cfg, self.tmp / "config.json")
-        out_buf = io.StringIO()
-        with patch("sys.stdout", out_buf):
-            rc = status.main(["--config", str(cfg_path)])
-        self.assertEqual(rc, 0)
-        text = out_buf.getvalue().strip()
-        lines = text.splitlines()
-        self.assertLess(len(lines), 10, f"Status must be < 10 lines, got {len(lines)}:\n{text}")
-        self.assertIn("Queue:", text)
-        self.assertIn("Last run:", text)
-        self.assertIn(last_dt.strftime("%Y-%m-%d"), text)
-        self.assertIn("Stuck jobs", text)
-        self.assertIn(t_stuck["id"], text)
+        queue_path = task_queue.resolve_queue_path(self.cfg)
+        lock_path = queue_path.with_suffix(".queue.lock")
+        state_path = resilience.resolve_resilience_state_path(self.cfg)
+        try:
+            t_q = task_queue.add("Queued test work", cfg=self.cfg)
+            t_stuck = task_queue.add("Stuck worker task", cfg=self.cfg)
+            # Move t_stuck to running with a dead PID
+            running = task_queue.next(cfg=self.cfg)
+            self.assertEqual(running["id"], t_q["id"])  # next pops oldest queued
+            with patch.object(os, "getpid", return_value=999999):
+                task_queue.next(cfg=self.cfg)  # t_stuck now running under dead pid 999999
 
-        # Also test --recover clears dead PID task idempotently via subprocess
-        env = os.environ.copy()
-        env["JARVIS_CONFIG"] = str(cfg_path)
-        env["PYTHONPATH"] = str(Path(__file__).resolve().parents[1])
-        proc = subprocess.run(
-            [sys.executable, "-m", "jarvis.status", "--recover"],
-            env=env,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        sub_lines = [ln for ln in proc.stdout.strip().splitlines() if ln.strip()]
-        self.assertLess(len(sub_lines), 10)
-        self.assertIn("Stuck jobs: none", proc.stdout)
+            last_dt = datetime.now(timezone.utc) + timedelta(minutes=5)
+            resilience.record_last_run(
+                self.cfg,
+                source="unit_test",
+                now_dt=last_dt,
+            )
+
+            out_buf = io.StringIO()
+            with patch("sys.stdout", out_buf):
+                rc = status.main(["--config", str(cfg_path)])
+            self.assertEqual(rc, 0)
+            text = out_buf.getvalue().strip()
+            lines = text.splitlines()
+            self.assertLess(len(lines), 10, f"Status must be < 10 lines, got {len(lines)}:\n{text}")
+            self.assertIn("Queue:", text)
+            self.assertIn("Last run:", text)
+            self.assertIn(last_dt.strftime("%Y-%m-%d"), text)
+            self.assertIn("Stuck jobs", text)
+            self.assertIn(t_stuck["id"], text)
+
+            # Also test --recover clears dead PID task idempotently via subprocess
+            env = os.environ.copy()
+            env["JARVIS_CONFIG"] = str(cfg_path)
+            env["PYTHONPATH"] = str(Path(__file__).resolve().parents[1])
+            proc = subprocess.run(
+                [sys.executable, "-m", "jarvis.status", "--recover"],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=20,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            sub_lines = [ln for ln in proc.stdout.strip().splitlines() if ln.strip()]
+            self.assertLess(len(sub_lines), 10)
+            self.assertIn("Stuck jobs: none", proc.stdout)
+        finally:
+            lock_path.unlink(missing_ok=True)
+            queue_path.unlink(missing_ok=True)
+            state_path.unlink(missing_ok=True)
+            cfg_path.unlink(missing_ok=True)
 
     def test_posts_tracker_cli_weekly_summary_and_disabled_scheduler_default(self) -> None:
         cfg_path = _write_temp_config(self.cfg, self.tmp / "config.json")
@@ -573,6 +583,47 @@ class ResilienceTests(unittest.TestCase):
 
             # 6) PID > DWORD max is safely rejected
             self.assertFalse(safety.is_pid_alive(0x1_0000_0000))
+
+    def test_queue_lock_reentrant_and_windows_nonblocking_release(self) -> None:
+        q_path = task_queue.resolve_queue_path(self.cfg)
+        lock_path = q_path.with_suffix(".queue.lock")
+
+        # Re-entering _queue_lock in the same thread must not self-deadlock, and must release handle cleanly.
+        with task_queue._queue_lock(q_path):
+            with task_queue._queue_lock(q_path):
+                tasks = task_queue.list(cfg=self.cfg)
+                self.assertEqual(tasks, [])
+        lock_path.unlink(missing_ok=True)
+
+        # Emulate Windows msvcrt locking and assert LK_NBLCK (never blocking LK_LOCK) + LK_UNLCK on unwind
+        calls: list[tuple[int, int]] = []
+        fail_always = {"busy": False}
+
+        def _fake_locking(_fd: int, mode: int, nbytes: int) -> None:
+            calls.append((mode, nbytes))
+            if fail_always["busy"] and mode != 0:
+                raise OSError("PermissionError: locked")
+
+        fake_msvcrt = SimpleNamespace(LK_LOCK=1, LK_NBLCK=2, LK_UNLCK=0, locking=_fake_locking)
+        with (
+            patch.object(task_queue, "fcntl", None),
+            patch.object(task_queue, "msvcrt", fake_msvcrt),
+            patch.object(task_queue, "_LOCK_RETRY_ATTEMPTS", 3),
+            patch.object(task_queue, "_LOCK_RETRY_SLEEP_SECONDS", 0.0),
+        ):
+            with self.assertRaises(RuntimeError):
+                with task_queue._queue_lock(q_path):
+                    raise RuntimeError("boom inside lock")
+            self.assertEqual(calls, [(2, 1), (0, 1)])
+
+            calls.clear()
+            fail_always["busy"] = True
+            with self.assertRaises(TimeoutError):
+                with task_queue._queue_lock(q_path):
+                    pass
+            self.assertEqual(calls, [(2, 1), (2, 1), (2, 1)])
+
+        lock_path.unlink(missing_ok=True)
 
 
 if __name__ == "__main__":
