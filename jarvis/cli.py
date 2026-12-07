@@ -9,6 +9,7 @@ from typing import Any
 from jarvis import __version__
 
 ENTRYPOINTS: dict[str, str] = {
+    "bundle": "jarvis.diagnostics:bundle_main",
     "diag": "jarvis.diagnostics:main",
     "propose": "jarvis.self_improve:main",
     "route": "jarvis.model_router:main",
@@ -39,7 +40,7 @@ def main(argv: list[str] | None = None) -> int:
         "command",
         nargs="?",
         choices=[*sorted(ENTRYPOINTS.keys()), "version"],
-        help="Subcommand to run (diag, propose, route, sec-audit, status, dashboard, version)",
+        help="Subcommand to run (bundle, diag, propose, route, sec-audit, status, dashboard, version)",
     )
     parser.add_argument(
         "args",
