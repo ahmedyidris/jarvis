@@ -14,8 +14,30 @@ DEFAULT_CONFIG_PATH = DEFAULT_HOME / "config.json"
 _LEGACY_DEV_HOME = "/home/ahmedyidris/jarvis"
 
 
+def _safe_home() -> Path:
+    """Return Path.home() with safe fallback if home env vars are cleared on Windows."""
+    try:
+        return Path.home()
+    except RuntimeError:
+        raw = (
+            os.environ.get("HOME")
+            or os.environ.get("USERPROFILE")
+            or os.environ.get("JARVIS_HOME")
+            or os.environ.get("JARVIS_ROOT")
+            or ""
+        ).strip()
+        if raw:
+            return Path(raw)
+        return DEFAULT_HOME
+
+
 def _expand(path_str: str, base_dir: Path) -> Path:
-    expanded = Path(os.path.expanduser(path_str))
+    text = str(path_str)
+    if text == "~":
+        return _safe_home().resolve()
+    if text.startswith(("~/", "~\\")):
+        return (_safe_home() / text[2:]).resolve()
+    expanded = Path(os.path.expanduser(text))
     if expanded.is_absolute():
         return expanded
     return (base_dir / expanded).resolve()
@@ -67,7 +89,7 @@ def load_config(config_path: str | Path | None = None) -> dict[str, Any]:
             [
                 DEFAULT_CONFIG_PATH,
                 Path.cwd() / "config.json",
-                Path.home() / ".config" / "jarvis" / "config.json",
+                _safe_home() / ".config" / "jarvis" / "config.json",
             ]
         )
         found = next((p.resolve() for p in candidates if p.is_file()), None)

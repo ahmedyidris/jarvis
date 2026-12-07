@@ -9,10 +9,16 @@ try:
     import fcntl
 except ImportError:  # pragma: no cover - Windows fallback
     fcntl = None  # type: ignore[assignment]
+try:
+    import msvcrt
+except ImportError:  # pragma: no cover - POSIX hosts
+    msvcrt = None  # type: ignore[assignment]
 import json
 import os
 from pathlib import Path
 import tempfile
+import threading
+import time
 from typing import Any, Callable, Dict, Iterator, List
 import uuid
 
@@ -22,6 +28,8 @@ from jarvis.safety import sanitize_record
 MAX_ATTEMPTS = 3
 _builtin_list = list
 _builtin_next = next
+_THREAD_LOCKS_GUARD = threading.Lock()
+_THREAD_LOCKS: Dict[Path, threading.RLock] = {}
 
 
 def _utc_now() -> str:
@@ -54,18 +62,49 @@ def resolve_queue_path(
     return get_path(config, "data_dir") / "queue.json"
 
 
+def _get_thread_lock(lock_path: Path) -> threading.RLock:
+    key = lock_path.resolve(strict=False)
+    with _THREAD_LOCKS_GUARD:
+        lock = _THREAD_LOCKS.get(key)
+        if lock is None:
+            lock = threading.RLock()
+            _THREAD_LOCKS[key] = lock
+        return lock
+
+
 @contextmanager
 def _queue_lock(path: Path) -> Iterator[None]:
     path.parent.mkdir(parents=True, exist_ok=True)
     lock_path = path.with_suffix(".queue.lock")
-    with open(lock_path, "a+", encoding="utf-8") as lock_file:
-        if fcntl is not None:
-            fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
-        try:
-            yield
-        finally:
+    with _get_thread_lock(lock_path):
+        with open(lock_path, "a+b") as lock_file:
             if fcntl is not None:
-                fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+                fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+            elif msvcrt is not None:
+                if lock_file.tell() == 0:
+                    lock_file.write(b"\0")
+                    lock_file.flush()
+                for _ in range(100):
+                    try:
+                        lock_file.seek(0)
+                        msvcrt.locking(lock_file.fileno(), msvcrt.LK_LOCK, 1)
+                        break
+                    except OSError:
+                        time.sleep(0.05)
+                else:
+                    lock_file.seek(0)
+                    msvcrt.locking(lock_file.fileno(), msvcrt.LK_LOCK, 1)
+            try:
+                yield
+            finally:
+                if fcntl is not None:
+                    fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+                elif msvcrt is not None:
+                    try:
+                        lock_file.seek(0)
+                        msvcrt.locking(lock_file.fileno(), msvcrt.LK_UNLCK, 1)
+                    except OSError:
+                        pass
 
 
 def _normalize_task(item: Dict[str, Any]) -> Dict[str, Any]:

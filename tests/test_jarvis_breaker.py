@@ -57,6 +57,22 @@ class _FakeResp:
         return False
 
 
+def _win_safe_env(home_dir: Path, **extra: str) -> dict[str, str]:
+    env = {
+        "HOME": str(home_dir),
+        "USERPROFILE": str(home_dir),
+        **extra,
+    }
+    drive, tail = os.path.splitdrive(str(home_dir))
+    if drive:
+        env["HOMEDRIVE"] = drive
+        env["HOMEPATH"] = tail or "\\"
+    for win_key in ("SYSTEMROOT", "COMSPEC", "TEMP", "TMP"):
+        if win_key in os.environ:
+            env[win_key] = os.environ[win_key]
+    return env
+
+
 class ProviderCircuitBreakerTests(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = Path(tempfile.mkdtemp(prefix="jarvis_breaker_test_"))
@@ -83,7 +99,7 @@ class ProviderCircuitBreakerTests(unittest.TestCase):
             logger=setup_logger("test.breaker.cd", self.tmp / "logs" / "b1.log"),
             clock_fn=lambda: now[0],
         )
-        env = {"GEMINI_API_KEY": "AIza_fake_cb", "GROQ_API_KEY": "gsk_fake_cb"}
+        env = _win_safe_env(self.tmp, GEMINI_API_KEY="AIza_fake_cb", GROQ_API_KEY="gsk_fake_cb")
         with mock.patch.dict(os.environ, env, clear=True):
             with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
                 # 2 consecutive 429 failures trip Gemini cooldown (both fall back to Groq)
@@ -146,7 +162,7 @@ class ProviderCircuitBreakerTests(unittest.TestCase):
             logger=setup_logger("test.breaker.cap", self.tmp / "logs" / "b2.log"),
             clock_fn=lambda: now[0],
         )
-        env = {"GEMINI_API_KEY": "AIza_fake_cap", "GROQ_API_KEY": "gsk_fake_cap"}
+        env = _win_safe_env(self.tmp, GEMINI_API_KEY="AIza_fake_cap", GROQ_API_KEY="gsk_fake_cap")
         with mock.patch.dict(os.environ, env, clear=True):
             with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
                 # Daily cap for gemini is 3; 4th call must skip gemini and hit groq directly
