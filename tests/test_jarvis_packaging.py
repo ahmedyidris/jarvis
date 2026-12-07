@@ -49,6 +49,7 @@ class PackagingTests(unittest.TestCase):
         for expected_name, expected_target in (
             ("jarvis", "jarvis.cli:main"),
             ("jarvis-diag", "jarvis.diagnostics:main"),
+            ("jarvis-enroll", "jarvis.enroll:main"),
             ("jarvis-propose", "jarvis.self_improve:main"),
             ("jarvis-sec-audit", "jarvis.security_audit:main"),
             ("jarvis-status", "jarvis.project_status:main"),
