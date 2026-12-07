@@ -13,8 +13,10 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 import logging
-from jarvis import benchmark_clips
+from jarvis import asr_groq, benchmark_clips
+import jarvis.clip_batch as clip_batch_mod
 from jarvis.captions import (
+    CAPTION_MARGIN_BOTTOM_PX,
     CAPTION_MARGIN_LR_PX,
     CaptionVerificationError,
     SAFE_BOTTOM_PX,
@@ -349,7 +351,9 @@ class ClipBatchTests(unittest.TestCase):
         self.assertIn("DejaVu Sans", ass_text)
         self.assertIn("WrapStyle: 0", ass_text)
         self.assertNotIn("WrapStyle: 2", ass_text)
-        self.assertIn(",40,40,40,1", ass_text)
+        expected_margins = f",{CAPTION_MARGIN_LR_PX},{CAPTION_MARGIN_LR_PX},{CAPTION_MARGIN_BOTTOM_PX},"
+        self.assertIn(f",2{expected_margins}1", ass_text)
+        self.assertTrue(all(expected_margins in row for row in dialogue_rows), dialogue_rows)
 
     def test_frame_diff_check_blank_bright_unsafe_and_valid(self) -> None:
         log = logging.getLogger("test.captions")
@@ -465,9 +469,15 @@ class ClipBatchTests(unittest.TestCase):
         def fixed_window(_segments, duration, _cfg, _logger):
             return [{"start": 0.0, "end": round(duration, 2), "words": words, "text": "Never appears."}]
 
-        # Force burn_captions_ass to leave frames unchanged so diff check rejects the unburned frame.
+        # Force burn_captions_ass to leave frames unchanged (including control pass) so diff check rejects the unburned frame.
+        def noop_burn(vp, *_args, output_path=None, **_kwargs):
+            dest = Path(output_path or vp)
+            if output_path is not None and dest != Path(vp):
+                shutil.copy2(vp, dest)
+            return dest
+
         with patch("jarvis.clip_batch.transcribe_video", side_effect=fake_transcribe):
-            with patch("jarvis.captions.burn_captions_ass", side_effect=lambda vp, *_a, **_kw: vp):
+            with patch("jarvis.captions.burn_captions_ass", side_effect=noop_burn):
                 manifest = run_clip_batch(
                     self.cfg,
                     inbox_dir=inbox,
@@ -581,6 +591,37 @@ class ClipBatchTests(unittest.TestCase):
             self.assertGreaterEqual(diff_res["safe_band_ink_px"], 40)
 
     def test_no_faster_whisper_or_model_load_failure_is_failed_with_reason(self) -> None:
+        # 1) Groq-first succeeds without faster_whisper installed
+        groq_root = self.tmp / "groq_first"
+        groq_cfg = _make_batch_cfg(groq_root)
+        g_inbox = groq_cfg["_resolved_paths"]["clips_inbox"]
+        g_drafts = groq_cfg["_resolved_paths"]["clips_drafts"]
+        g_done = groq_cfg["_resolved_paths"]["clips_done"]
+        g_data = groq_cfg["_resolved_paths"]["data_dir"]
+        g_inbox.mkdir(parents=True, exist_ok=True)
+        g_clip = g_inbox / "groq_ok.mp4"
+        _make_tiny_mp4(g_clip, duration=2.0)
+
+        groq_words = [{"word": "Groq", "start": 0.2, "end": 0.9}, {"word": "works.", "start": 0.9, "end": 1.7}]
+        groq_segs = [{"start": 0.0, "end": 2.0, "text": "Groq works.", "words": groq_words}]
+        raw_tv = getattr(clip_batch_mod.transcribe_video, "__wrapped__", clip_batch_mod.transcribe_video)
+        with patch("jarvis.clip_batch.transcribe_video", asr_groq.wrap(raw_tv)):
+            with patch("jarvis.asr_groq.transcribe_groq", return_value=(groq_segs, "whisper-large-v3")):
+                with patch.dict("sys.modules", {"faster_whisper": None}):
+                    manifest_groq = run_clip_batch(
+                        groq_cfg,
+                        inbox_dir=g_inbox,
+                        drafts_dir=g_drafts,
+                        done_dir=g_done,
+                        data_dir=g_data,
+                        ram_override={"total_mb": 8192, "available_mb": 4096},
+                        segment_selector=lambda _s, dur, _c, _l: [{"start": 0.0, "end": round(dur, 2), "words": groq_words, "text": "Groq works."}],
+                    )
+        self.assertEqual(manifest_groq["outputs_produced"], 1)
+        self.assertEqual(manifest_groq["errors"], 0)
+        self.assertEqual(manifest_groq["entries"][0]["gate"], "passed")
+        self.assertEqual(manifest_groq["entries"][0]["whisper_model"], "whisper-large-v3")
+
         inbox = self.cfg["_resolved_paths"]["clips_inbox"]
         drafts = self.cfg["_resolved_paths"]["clips_drafts"]
         done = self.cfg["_resolved_paths"]["clips_done"]
@@ -589,32 +630,36 @@ class ClipBatchTests(unittest.TestCase):
         clip = inbox / "sample.mp4"
         _make_tiny_mp4(clip, duration=2.0)
 
-        # 1) Missing faster_whisper (ImportError) -> gate="failed" with reason, no uncaptioned output
-        with patch.dict("sys.modules", {"faster_whisper": None}):
-            manifest_missing = run_clip_batch(
-                self.cfg,
-                inbox_dir=inbox,
-                drafts_dir=drafts,
-                done_dir=done,
-                data_dir=data_dir,
-                ram_override={"total_mb": 8192, "available_mb": 4096},
-            )
+        # 2) Groq fails + missing faster_whisper (ImportError) -> gate="failed" with reason, no uncaptioned output
+        with patch("jarvis.clip_batch.transcribe_video", asr_groq.wrap(raw_tv)):
+            with patch("jarvis.asr_groq.transcribe_groq", side_effect=RuntimeError("groq offline")):
+                with patch.dict("sys.modules", {"faster_whisper": None}):
+                    manifest_missing = run_clip_batch(
+                        self.cfg,
+                        inbox_dir=inbox,
+                        drafts_dir=drafts,
+                        done_dir=done,
+                        data_dir=data_dir,
+                        ram_override={"total_mb": 8192, "available_mb": 4096},
+                    )
         self.assertEqual(manifest_missing["outputs_produced"], 0)
         self.assertEqual(manifest_missing["errors"], 1)
         self.assertEqual(manifest_missing["entries"][0]["gate"], "failed")
         self.assertIn("faster-whisper", manifest_missing["entries"][0]["error"].lower())
         self.assertEqual(list(drafts.glob("*.mp4")), [])
 
-        # 2) Model load throws -> gate="failed" with reason
-        with patch.dict("sys.modules", {"faster_whisper": MagicMock(WhisperModel=MagicMock(side_effect=RuntimeError("boom")))}):
-            manifest_load_err = run_clip_batch(
-                self.cfg,
-                inbox_dir=inbox,
-                drafts_dir=drafts,
-                done_dir=done,
-                data_dir=data_dir,
-                ram_override={"total_mb": 8192, "available_mb": 4096},
-            )
+        # 3) Groq fails + model load throws -> gate="failed" with reason
+        with patch("jarvis.clip_batch.transcribe_video", asr_groq.wrap(raw_tv)):
+            with patch("jarvis.asr_groq.transcribe_groq", side_effect=RuntimeError("groq offline")):
+                with patch.dict("sys.modules", {"faster_whisper": MagicMock(WhisperModel=MagicMock(side_effect=RuntimeError("boom")))}):
+                    manifest_load_err = run_clip_batch(
+                        self.cfg,
+                        inbox_dir=inbox,
+                        drafts_dir=drafts,
+                        done_dir=done,
+                        data_dir=data_dir,
+                        ram_override={"total_mb": 8192, "available_mb": 4096},
+                    )
         self.assertEqual(manifest_load_err["outputs_produced"], 0)
         self.assertEqual(manifest_load_err["entries"][0]["gate"], "failed")
         self.assertIn("boom", manifest_load_err["entries"][0]["error"].lower())
@@ -650,15 +695,18 @@ class ClipBatchTests(unittest.TestCase):
                 seg = MagicMock(start=0.0, end=2.0, text="hello", words=[w])
                 return [seg], MagicMock(language="en", language_probability=None)
 
-        with patch.dict("sys.modules", {"faster_whisper": MagicMock(WhisperModel=_GateFakeWhisper)}):
-            manifest = run_clip_batch(
-                self.cfg,
-                inbox_dir=inbox,
-                drafts_dir=drafts,
-                done_dir=done,
-                data_dir=data_dir,
-                ram_override={"total_mb": 8192, "available_mb": 4096},
-            )
+        raw_tv = getattr(clip_batch_mod.transcribe_video, "__wrapped__", clip_batch_mod.transcribe_video)
+        with patch("jarvis.clip_batch.transcribe_video", asr_groq.wrap(raw_tv)):
+            with patch("jarvis.asr_groq.transcribe_groq", side_effect=RuntimeError("groq offline")):
+                with patch.dict("sys.modules", {"faster_whisper": MagicMock(WhisperModel=_GateFakeWhisper)}):
+                    manifest = run_clip_batch(
+                        self.cfg,
+                        inbox_dir=inbox,
+                        drafts_dir=drafts,
+                        done_dir=done,
+                        data_dir=data_dir,
+                        ram_override={"total_mb": 8192, "available_mb": 4096},
+                    )
 
         self.assertEqual(manifest["outputs_produced"], 0)
         self.assertEqual(manifest["moved_to_done"], 0)
@@ -674,6 +722,29 @@ class ClipBatchTests(unittest.TestCase):
 
         self.assertEqual(by_name["03_unknown_prob.mp4"]["gate"], "skipped")
         self.assertIn("none", by_name["03_unknown_prob.mp4"]["reason"].lower())
+
+        # Groq returning segments without word timestamps must also fail the zero-words gate.
+        gzero_root = self.tmp / "groq_zero_words"
+        gzero_cfg = _make_batch_cfg(gzero_root)
+        gz_inbox = gzero_cfg["_resolved_paths"]["clips_inbox"]
+        gz_drafts = gzero_cfg["_resolved_paths"]["clips_drafts"]
+        gz_done = gzero_cfg["_resolved_paths"]["clips_done"]
+        gz_data = gzero_cfg["_resolved_paths"]["data_dir"]
+        gz_inbox.mkdir(parents=True, exist_ok=True)
+        _make_tiny_mp4(gz_inbox / "groq_no_words.mp4", duration=2.0)
+        with patch("jarvis.clip_batch.transcribe_video", asr_groq.wrap(raw_tv)):
+            with patch("jarvis.asr_groq.transcribe_groq", return_value=([{"start": 0.0, "end": 2.0, "text": "No words"}], "whisper-large-v3")):
+                gz_manifest = run_clip_batch(
+                    gzero_cfg,
+                    inbox_dir=gz_inbox,
+                    drafts_dir=gz_drafts,
+                    done_dir=gz_done,
+                    data_dir=gz_data,
+                    ram_override={"total_mb": 8192, "available_mb": 4096},
+                )
+        self.assertEqual(gz_manifest["outputs_produced"], 0)
+        self.assertEqual(gz_manifest["entries"][0]["gate"], "failed")
+        self.assertIn("zero words", gz_manifest["entries"][0]["error"].lower())
 
     def test_manifest_flushed_after_every_clip_survives_mid_batch_abort(self) -> None:
         inbox = self.cfg["_resolved_paths"]["clips_inbox"]
@@ -888,6 +959,74 @@ class ClipBatchTests(unittest.TestCase):
         self.assertIn("L=80px`, `R=80px", md)
         self.assertIn("Caveat", md)
         self.assertEqual(res["gate"], "passed")
+
+    def test_asr_groq_vocab_hint_from_config_file_or_default(self) -> None:
+        # 1) Defaults to VOCAB when no config override and no asr_vocab.txt exist under jarvis_home
+        self.assertEqual(asr_groq.load_vocab(self.cfg), asr_groq.VOCAB)
+
+        # 2) Reads ~/jarvis/asr_vocab.txt (under jarvis_home) when present, ignoring comments/blank lines
+        vocab_file = self.tmp / "asr_vocab.txt"
+        vocab_file.write_text("# Names\nAhmed Yasin Idris\n\nMechanical engineering, Jarvis\n", encoding="utf-8")
+        self.assertEqual(asr_groq.load_vocab(self.cfg), "Ahmed Yasin Idris Mechanical engineering, Jarvis")
+
+        # 3) Explicit config value takes precedence and is sent as the Groq prompt
+        cfg_override = copy.deepcopy(self.cfg)
+        cfg_override["clips"]["asr_vocab"] = "Custom Config Hint"
+        self.assertEqual(asr_groq.load_vocab(cfg_override), "Custom Config Hint")
+
+        vid = self.tmp / "vocab_test.mp4"
+        _make_tiny_mp4(vid, duration=1.0)
+        captured = {}
+
+        def fake_post(_url, *, headers=None, files=None, data=None, timeout=None):
+            captured["data"] = dict(data)
+            resp = MagicMock()
+            resp.raise_for_status.return_value = None
+            resp.json.return_value = {
+                "words": [{"word": "Hello", "start": 0.1, "end": 0.5}],
+                "segments": [{"start": 0.0, "end": 1.0, "text": "Hello"}],
+            }
+            return resp
+
+        with patch.dict("os.environ", {"GROQ_API_KEY": "gsk_testkey12345678901234567890123456"}):
+            with patch("jarvis.asr_groq.requests.post", side_effect=fake_post):
+                segs, used_model = asr_groq.transcribe_groq(vid, cfg=cfg_override)
+        self.assertEqual(used_model, "whisper-large-v3")
+        self.assertEqual(len(segs), 1)
+        self.assertEqual(captured["data"]["prompt"], "Custom Config Hint")
+
+        # Without config override, transcribe_groq sends contents of asr_vocab.txt
+        with patch.dict("os.environ", {"GROQ_API_KEY": "gsk_testkey12345678901234567890123456"}):
+            with patch("jarvis.asr_groq.requests.post", side_effect=fake_post):
+                asr_groq.transcribe_groq(vid, cfg=self.cfg)
+        self.assertEqual(captured["data"]["prompt"], "Ahmed Yasin Idris Mechanical engineering, Jarvis")
+
+    def test_asr_groq_preserves_inter_segment_gap_words(self) -> None:
+        vid = self.tmp / "gap_words.mp4"
+        _make_tiny_mp4(vid, duration=4.0)
+
+        def fake_post(_url, *, headers=None, files=None, data=None, timeout=None):
+            resp = MagicMock()
+            resp.raise_for_status.return_value = None
+            resp.json.return_value = {
+                "words": [
+                    {"word": "First", "start": 0.1, "end": 0.5},
+                    {"word": "end.", "start": 1.1, "end": 1.5},
+                    {"word": "Next", "start": 1.8, "end": 2.2},
+                    {"word": "word.", "start": 2.3, "end": 2.8},
+                ],
+                "segments": [
+                    {"start": 0.0, "end": 1.0, "text": "First end."},
+                    {"start": 2.0, "end": 3.0, "text": "Next word."},
+                ],
+            }
+            return resp
+
+        with patch.dict("os.environ", {"GROQ_API_KEY": "gsk_testkey12345678901234567890123456"}):
+            with patch("jarvis.asr_groq.requests.post", side_effect=fake_post):
+                segs, _ = asr_groq.transcribe_groq(vid, cfg=self.cfg)
+        all_words = [w["word"] for s in segs for w in s.get("words") or []]
+        self.assertEqual(all_words, ["First", "end.", "Next", "word."])
 
 
 if __name__ == "__main__":

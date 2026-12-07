@@ -36,3 +36,11 @@ data/models/
 data/clip_batch_manifest_*.json
 data/test_assets/*.mp4
 data/test_assets/*.png
+
+# Runtime state & local caches
+.asr_groq
+data/rag.sqlite
+data/dashboard_state.json
+data/posts.json
+data/resilience_state.json
+data/campaigns/

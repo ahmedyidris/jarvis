@@ -11,7 +11,7 @@ from typing import Any
 from jarvis import queue as task_queue
 from jarvis.approvals import list_requests
 from jarvis.config import ensure_runtime_dirs, get_path, load_config
-from jarvis.money import format_daily_line, get_daily_summary
+from jarvis.money import format_daily_line, format_proof_ladder, get_daily_summary, get_proof_ladder
 from jarvis.safety import redact_text, sanitize_record
 
 
@@ -126,6 +126,7 @@ def generate_report(cfg: dict[str, Any] | None = None, *, log_limit: int = 20) -
             ],
             "money_summary": money_summary,
             "money_line": format_daily_line(money_summary),
+            "proof_ladder": get_proof_ladder(config),
             "recent_runner_steps": recent_logs,
         }
     )
@@ -135,7 +136,10 @@ def format_report(report: dict[str, Any]) -> str:
     """Render structured morning report into crisp terminal text."""
     counts = report.get("counts", {})
     money_line = str(report.get("money_line") or format_daily_line(report.get("money_summary") or {}))
+    ladder_block = format_proof_ladder(report.get("proof_ladder") or {})
     lines = [
+        ladder_block,
+        "",
         f"=== JARVIS MORNING REPORT ({report.get('generated_at', '')}) ===",
         f"Queued tasks: {counts.get('queued', 0)} | Ran: {counts.get('ran', 0)} | Completed: {counts.get('completed', 0)} | Failed: {counts.get('failed', 0)} | Waiting approval: {counts.get('waiting_approval', 0)}",
         money_line,

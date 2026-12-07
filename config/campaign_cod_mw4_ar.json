@@ -1,0 +1,21 @@
+{
+  "campaign": "cod_mw4_ar",
+  "caption_formula": {
+    "hook": "Watch this clip:",
+    "call_to_action": "Follow for more engineering and AI clips.",
+    "hashtags": [
+      "#AI",
+      "#Engineering",
+      "#Clips"
+    ]
+  },
+  "rules": {
+    "min_clip_seconds": 15.0,
+    "max_clip_seconds": 60.0,
+    "banned_words": [],
+    "required_hashtags": [
+      "#AI"
+    ],
+    "required_audience_countries_note": "Target audience countries: note required audience countries here before posting."
+  }
+}

@@ -1,0 +1,27 @@
+{
+  "candidates": [
+    {
+      "content": {
+        "parts": [
+          {
+            "text": "OK.",
+            "thoughtSignature": "EvUDCvIDAVjVB3semH26FlxPfkMYF/VBpCk4w9gXSXXzINQLLcmfhwk8aAcqh7cKO42SGodteT+Ci6DYsOlH/VqrrNlrTCijtr5Xg0f/1BXXwcCwzr5Ld0efCu8EqFKN6IpIlxTPe+0RL1dLT8idbQ2lkKy2DqJmK+MqfsqULoPWPxwB6UcrgRRKBQUgQLsJDlkYngulyQL67ndV6gOGvJYiKxhO59touPUJHPVAZowvi5e9yLGKF9R8jg6V1yQU8iq1FFh8lNNyrbKKIam7ng0bPFzXMfNot9ZIiV1NwX/HUQ+BRsatz/lqG4CnJb8FnHQgoldjblKT3o2i9wKGgsNiCup9Xr0vRCu2o8SyJ3rNWzcADqs/nTc1M54znITIJxbkPDjkVw1POFiypFvh1ycOa4t2GCaUp5AbCrb/vN93Srf+MvHufe3VcJvFiClMkya3otGQv+x4C+HrHlCMw+AzFA7CaUMvNoyB7ft2q9oACav3jbfzrBLE9fLOmtSfuPARChHcT948FTXscNYSOex3rnE/CS/c5cU16uJW0aW14GQNMZnhWmliB3lj9nOZ3DpXVZ1YZxXuTfpD+7pX54GxF/dsvrDZNssZXALAcYUTm49TB29PdazamDxdv3iL03AFbGbi50uoSplzcTB63Vb4jCyZkTz/"
+          }
+        ],
+        "role": "model"
+      },
+      "finishReason": "STOP",
+      "index": 0
+    }
+  ],
+  "usageMetadata": {
+    "promptTokenCount": "[REDACTED]",
+    "candidatesTokenCount": "[REDACTED]",
+    "totalTokenCount": "[REDACTED]",
+    "promptTokensDetails": "[REDACTED]",
+    "thoughtsTokenCount": "[REDACTED]",
+    "serviceTier": "standard"
+  },
+  "modelVersion": "gemini-3.6-flash",
+  "responseId": "BdsVa_3GB935vdIP3ez0wQY"
+}

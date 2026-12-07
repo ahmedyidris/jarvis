@@ -10,7 +10,7 @@ import json
 import os
 from pathlib import Path
 import tempfile
-from typing import Any, Dict, Iterator, List
+from typing import Any, Callable, Dict, Iterator, List
 import uuid
 
 from jarvis.config import ensure_runtime_dirs, get_path, load_config
@@ -23,6 +23,19 @@ _builtin_next = next
 
 def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def _parse_dt(raw: str | None) -> datetime | None:
+    text = (raw or "").strip()
+    if not text:
+        return None
+    try:
+        dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc)
+    except ValueError:
+        return None
 
 
 def resolve_queue_path(
@@ -100,6 +113,7 @@ def add(
     *,
     cfg: Dict[str, Any] | None = None,
     queue_path: Path | str | None = None,
+    checkpoint: Dict[str, Any] | None = None,
 ) -> Dict[str, Any]:
     """Enqueue a new task with status='queued' atomically."""
     clean_goal = str(sanitize_record(str(goal or "").strip()))
@@ -109,7 +123,7 @@ def add(
     path = resolve_queue_path(cfg, queue_path=queue_path)
     now = datetime.now(timezone.utc)
     stamp = now.isoformat()
-    task = {
+    task: Dict[str, Any] = {
         "id": f"task_{now.strftime('%Y%m%dT%H%M%SZ')}_{uuid.uuid4().hex[:6]}",
         "text": clean_goal,
         "goal": clean_goal,
@@ -119,6 +133,8 @@ def add(
         "attempts": 0,
         "result": None,
     }
+    if checkpoint is not None:
+        task["checkpoint"] = sanitize_record(checkpoint, preserve_home=True)
     with _queue_lock(path):
         tasks = _read_unlocked(path)
         tasks.append(task)
@@ -156,6 +172,33 @@ def next(
                 item["status"] = "running"
                 item["attempts"] = int(item.get("attempts", 0)) + 1
                 item["started_at"] = _utc_now()
+                item["worker_pid"] = os.getpid()
+                _atomic_write_unlocked(path, tasks)
+                return dict(item)
+    return None
+
+
+def claim(
+    task_id: str,
+    *,
+    max_attempts: int = MAX_ATTEMPTS,
+    cfg: Dict[str, Any] | None = None,
+    queue_path: Path | str | None = None,
+) -> Dict[str, Any] | None:
+    """Atomically claim a specific queued task by id without disturbing other queued tasks."""
+    path = resolve_queue_path(cfg, queue_path=queue_path)
+    with _queue_lock(path):
+        tasks = _read_unlocked(path)
+        for item in tasks:
+            if (
+                item.get("id") == task_id
+                and item.get("status") == "queued"
+                and int(item.get("attempts", 0)) < max_attempts
+            ):
+                item["status"] = "running"
+                item["attempts"] = int(item.get("attempts", 0)) + 1
+                item["started_at"] = _utc_now()
+                item["worker_pid"] = os.getpid()
                 _atomic_write_unlocked(path, tasks)
                 return dict(item)
     return None
@@ -177,6 +220,7 @@ def _finish(
                 item["status"] = status
                 item["result"] = sanitize_record(result)
                 item["finished_at"] = _utc_now()
+                item["worker_pid"] = None
                 _atomic_write_unlocked(path, tasks)
                 return dict(item)
     raise KeyError(f"Task {task_id!r} not found in {path}")
@@ -226,6 +270,138 @@ def increment_attempt(
                 _atomic_write_unlocked(path, tasks)
                 return dict(item)
     raise KeyError(f"Task {task_id!r} not found in {path}")
+
+
+def update_progress(
+    task_id: str,
+    checkpoint: Dict[str, Any],
+    *,
+    cfg: Dict[str, Any] | None = None,
+    queue_path: Path | str | None = None,
+) -> Dict[str, Any]:
+    """Persist per-step checkpoint state atomically on a running task."""
+    path = resolve_queue_path(cfg, queue_path=queue_path)
+    with _queue_lock(path):
+        tasks = _read_unlocked(path)
+        for item in tasks:
+            if item.get("id") == task_id:
+                item["checkpoint"] = sanitize_record(checkpoint, preserve_home=True)
+                item["updated_at"] = _utc_now()
+                _atomic_write_unlocked(path, tasks)
+                return dict(item)
+    raise KeyError(f"Task {task_id!r} not found in {path}")
+
+
+def _default_pid_alive(pid: int | None) -> bool:
+    if not pid or int(pid) <= 0:
+        return False
+    try:
+        os.kill(int(pid), 0)
+        return True
+    except OSError:
+        return False
+
+
+def _stuck_reason(
+    item: Dict[str, Any],
+    *,
+    now: datetime,
+    stale_seconds: float,
+    pid_checker: Callable[[int | None], bool],
+) -> str | None:
+    if item.get("status") != "running":
+        return None
+    raw_pid = item.get("worker_pid")
+    if raw_pid is None:
+        return "running task has no worker_pid (pre-crash or orphaned)"
+    try:
+        pid_int = int(raw_pid)
+    except (TypeError, ValueError):
+        return f"invalid worker_pid={raw_pid}"
+    if not pid_checker(pid_int):
+        return f"worker pid={pid_int} is not running"
+    started = _parse_dt(item.get("started_at") or item.get("updated_at") or item.get("created_at"))
+    if started is not None and (now - started).total_seconds() >= float(stale_seconds):
+        age_s = int((now - started).total_seconds())
+        return f"running for {age_s}s (>= {int(stale_seconds)}s)"
+    return None
+
+
+def find_stuck_tasks(
+    tasks: List[Dict[str, Any]] | None = None,
+    *,
+    cfg: Dict[str, Any] | None = None,
+    queue_path: Path | str | None = None,
+    stale_seconds: float = 2700.0,
+    pid_checker: Callable[[int | None], bool] | None = None,
+    now_dt: datetime | None = None,
+) -> List[Dict[str, Any]]:
+    """Return stuck 'running' tasks (dead worker PID or age >= stale_seconds)."""
+    items = tasks if tasks is not None else list(cfg=cfg, queue_path=queue_path)
+    now = now_dt if now_dt is not None else datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    checker = pid_checker or _default_pid_alive
+    stuck: List[Dict[str, Any]] = []
+    for item in items:
+        reason = _stuck_reason(item, now=now, stale_seconds=stale_seconds, pid_checker=checker)
+        if reason is not None:
+            stuck.append(
+                {
+                    "id": str(item.get("id", "")),
+                    "kind": "queue_task",
+                    "goal": str(item.get("text") or item.get("goal") or ""),
+                    "attempts": int(item.get("attempts", 0)),
+                    "reason": reason,
+                }
+            )
+    return stuck
+
+
+def recover_stuck_tasks(
+    *,
+    cfg: Dict[str, Any] | None = None,
+    queue_path: Path | str | None = None,
+    stale_seconds: float = 2700.0,
+    max_attempts: int = MAX_ATTEMPTS,
+    pid_checker: Callable[[int | None], bool] | None = None,
+    now_dt: datetime | None = None,
+) -> Dict[str, Any]:
+    """Idempotently requeue stuck running tasks (or fail if maxed out) without touching finished tasks."""
+    path = resolve_queue_path(cfg, queue_path=queue_path)
+    now = now_dt if now_dt is not None else datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    now_iso = now.isoformat()
+    checker = pid_checker or _default_pid_alive
+
+    requeued: List[str] = []
+    failed: List[str] = []
+    with _queue_lock(path):
+        tasks = _read_unlocked(path)
+        changed = False
+        for item in tasks:
+            reason = _stuck_reason(item, now=now, stale_seconds=stale_seconds, pid_checker=checker)
+            if reason is None:
+                continue
+            changed = True
+            item["worker_pid"] = None
+            item["recovered_at"] = now_iso
+            item["recovered_reason"] = reason
+            if int(item.get("attempts", 0)) < max_attempts:
+                item["status"] = "queued"
+                item["updated_at"] = now_iso
+                requeued.append(str(item.get("id", "")))
+            else:
+                item["status"] = "failed"
+                item["finished_at"] = now_iso
+                item["result"] = sanitize_record(
+                    {"error": f"Stuck running task exceeded max attempts ({max_attempts}): {reason}"}
+                )
+                failed.append(str(item.get("id", "")))
+        if changed:
+            _atomic_write_unlocked(path, tasks)
+    return {"changed": changed, "requeued": requeued, "failed": failed}
 
 
 def main(argv: List[str] | None = None) -> int:

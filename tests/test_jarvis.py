@@ -16,6 +16,7 @@ import unittest
 from unittest import mock
 import urllib.error
 
+from jarvis import asr_groq, clipper as clipper_mod
 from jarvis.approvals import list_requests, request_approval, require_or_queue
 from jarvis.brain import (
     GroqBrain,
@@ -38,14 +39,15 @@ from jarvis.providers.gemini import (
 )
 from jarvis.clipper import (
     CAPTION_MIN_LANGUAGE_PROB,
-    CLIP_PROCESS_MEMORY_CAP_MB,
     MIN_CLIP_LANGUAGE_PROBABILITY,
+    check_ram_headroom,
     choose_highlight_window,
     clamp_highlight_window,
     process_clip,
     publish_clip,
     transcribe_video,
 )
+from jarvis.safety import LowMemoryError
 from jarvis.config import load_config, setup_logger
 from jarvis.digest import generate_daily_digest
 from jarvis.paper_trader import assert_paper_only_limits, evaluate_sma_signal, run_paper_trader
@@ -473,18 +475,35 @@ class JarvisTestSuite(unittest.TestCase):
         fake_vid = self.tmp / "clip.mp4"
         fake_vid.write_bytes(b"mp4")
 
-        # 1) transcribe_video passes hardened flags + word_timestamps=True and logs language/probability
+        primary_model = str(self.cfg["clips"].get("whisper_model", "base"))
+        fallback_model = str(self.cfg["clips"].get("whisper_fallback_model", "tiny"))
+        raw_tv = getattr(transcribe_video, "__wrapped__", transcribe_video)
+        wrapped_tv = asr_groq.wrap(raw_tv)
+
+        # 0) Groq-first succeeds without touching local faster_whisper
+        groq_segs = [{"start": 0.5, "end": 2.5, "text": "Groq first works.", "words": [{"word": "Groq", "start": 0.5, "end": 1.0}]}]
+        meta_groq: dict = {}
+        with mock.patch("jarvis.asr_groq.transcribe_groq", return_value=(groq_segs, "whisper-large-v3")):
+            with mock.patch.dict("sys.modules", {"faster_whisper": None}):
+                segs_g, used_g = wrapped_tv(fake_vid, self.cfg, logger, has_audio=True, meta_out=meta_groq)
+        self.assertEqual(used_g, "whisper-large-v3")
+        self.assertEqual(segs_g, groq_segs)
+        self.assertEqual(meta_groq.get("gate"), "passed")
+        self.assertEqual(meta_groq.get("word_count"), 1)
+
+        # 1) When Groq fails, fallback to local passes hardened flags + word_timestamps=True and logs language/probability
         fake_seg = mock.MagicMock(start=1.0, end=3.5, text="Hello world")
         fake_info = mock.MagicMock(language="en", language_probability=0.98)
         fake_model_ok = mock.MagicMock()
         fake_model_ok.transcribe.return_value = ([fake_seg], fake_info)
         fake_whisper_cls = mock.MagicMock(return_value=fake_model_ok)
 
-        with mock.patch.dict("sys.modules", {"faster_whisper": mock.MagicMock(WhisperModel=fake_whisper_cls)}):
-            with self.assertLogs("test.clipper.hardened", level="INFO") as logs_ok:
-                segs, used_model = transcribe_video(fake_vid, self.cfg, logger, has_audio=True)
+        with mock.patch("jarvis.asr_groq.transcribe_groq", side_effect=RuntimeError("groq down")):
+            with mock.patch.dict("sys.modules", {"faster_whisper": mock.MagicMock(WhisperModel=fake_whisper_cls)}):
+                with self.assertLogs("test.clipper.hardened", level="INFO") as logs_ok:
+                    segs, used_model = wrapped_tv(fake_vid, self.cfg, logger, has_audio=True)
 
-        self.assertEqual(used_model, "base")
+        self.assertEqual(used_model, primary_model)
         self.assertEqual(len(segs), 1)
         self.assertEqual(segs[0]["text"], "Hello world")
         call_kwargs = fake_model_ok.transcribe.call_args.kwargs
@@ -497,37 +516,42 @@ class JarvisTestSuite(unittest.TestCase):
         self.assertEqual(call_kwargs["no_speech_threshold"], 0.6)
         self.assertEqual(call_kwargs["log_prob_threshold"], -1.0)
         self.assertEqual(call_kwargs["compression_ratio_threshold"], 2.4)
+        self.assertTrue(any("Groq failed" in ln and "using local" in ln for ln in logs_ok.output), logs_ok.output)
         self.assertTrue(
             any("info.language=en" in ln and "info.language_probability=0.98" in ln for ln in logs_ok.output),
             logs_ok.output,
         )
 
-        # 2) Fallback from 'base' to 'tiny' logs loudly at ERROR
+        # 2) Local fallback from primary model to fallback_model ('tiny') logs loudly at ERROR
         def fake_whisper_fallback(size, **_kwargs):
-            if size == "base":
+            if size == primary_model:
                 raise RuntimeError("mkl_malloc: failed to allocate memory")
             return fake_model_ok
 
-        with mock.patch.dict("sys.modules", {"faster_whisper": mock.MagicMock(WhisperModel=fake_whisper_fallback)}):
-            with self.assertLogs("test.clipper.hardened", level="ERROR") as err_logs:
-                segs_fb, used_fb = transcribe_video(fake_vid, self.cfg, logger, has_audio=True)
-        self.assertEqual(used_fb, "tiny")
+        with mock.patch("jarvis.asr_groq.transcribe_groq", side_effect=RuntimeError("groq down")):
+            with mock.patch.dict("sys.modules", {"faster_whisper": mock.MagicMock(WhisperModel=fake_whisper_fallback)}):
+                with self.assertLogs("test.clipper.hardened", level="ERROR") as err_logs:
+                    segs_fb, used_fb = wrapped_tv(fake_vid, self.cfg, logger, has_audio=True)
+        self.assertEqual(used_fb, fallback_model)
         self.assertEqual(len(segs_fb), 1)
-        self.assertTrue(any("FALLBACK" in ln and "base" in ln and "tiny" in ln for ln in err_logs.output), err_logs.output)
+        self.assertTrue(
+            any("FALLBACK" in ln and primary_model in ln and fallback_model in ln for ln in err_logs.output),
+            err_logs.output,
+        )
 
-        # 3) process_clip uses 3072 MB clip cap while enforcing require_ram_headroom
-        self.assertEqual(CLIP_PROCESS_MEMORY_CAP_MB, 3072)
-        with mock.patch("jarvis.clipper.apply_process_memory_cap", return_value={"applied": True}) as cap_mock:
-            with mock.patch("jarvis.clipper.probe_video", side_effect=FileNotFoundError("stop_after_cap")):
-                with self.assertRaises(FileNotFoundError):
-                    process_clip(
-                        fake_vid,
-                        cfg=self.cfg,
-                        logger=logger,
-                        ram_override={"total_mb": 14400, "free_mb": 3000, "available_mb": 4000},
-                    )
-        cap_mock.assert_called_once()
-        self.assertEqual(cap_mock.call_args.kwargs["max_mb"], 3072)
+        # 3) process_clip uses MemAvailable >= 800 MB headroom check (no RLIMIT_DATA cap)
+        self.assertFalse(hasattr(clipper_mod, "CLIP_PROCESS_MEMORY_CAP_MB"))
+        self.assertFalse(hasattr(clipper_mod, "apply_process_memory_cap"))
+        with self.assertRaises(LowMemoryError):
+            check_ram_headroom(self.cfg, meminfo_override={"available_mb": 799})
+        with mock.patch("jarvis.clipper.probe_video", side_effect=FileNotFoundError("stop_after_ram")):
+            with self.assertRaises(FileNotFoundError):
+                process_clip(
+                    fake_vid,
+                    cfg=self.cfg,
+                    logger=logger,
+                    ram_override={"total_mb": 14400, "free_mb": 300, "available_mb": 800},
+                )
 
     def test_phase3_clipper_low_language_probability_skips_and_continues_batch(self) -> None:
         self.assertEqual(CAPTION_MIN_LANGUAGE_PROB, 0.75)
@@ -571,16 +595,19 @@ class JarvisTestSuite(unittest.TestCase):
                 )
 
         logger = setup_logger("test.clipper.gate", self.tmp / "logs" / "clipper_gate.log")
+        raw_tv = getattr(transcribe_video, "__wrapped__", transcribe_video)
 
-        # 1) Direct process_clip on low-probability clip marks low_confidence without writing captions/draft output
-        with mock.patch.dict("sys.modules", {"faster_whisper": mock.MagicMock(WhisperModel=_FakeBatchWhisper)}):
-            with self.assertLogs("test.clipper.gate", level="WARNING") as warn_logs:
-                low_res = process_clip(
-                    low_mp4,
-                    cfg=self.cfg,
-                    logger=logger,
-                    ram_override={"total_mb": 14400, "free_mb": 3000, "available_mb": 4000},
-                )
+        # 1) Direct process_clip falls back when Groq is unavailable; low-probability clip marks low_confidence without draft output
+        with mock.patch("jarvis.clipper.transcribe_video", asr_groq.wrap(raw_tv)):
+            with mock.patch("jarvis.asr_groq.transcribe_groq", side_effect=RuntimeError("groq offline")):
+                with mock.patch.dict("sys.modules", {"faster_whisper": mock.MagicMock(WhisperModel=_FakeBatchWhisper)}):
+                    with self.assertLogs("test.clipper.gate", level="WARNING") as warn_logs:
+                        low_res = process_clip(
+                            low_mp4,
+                            cfg=self.cfg,
+                            logger=logger,
+                            ram_override={"total_mb": 14400, "free_mb": 3000, "available_mb": 4000},
+                        )
         self.assertEqual(low_res["status"], "low_confidence")
         self.assertEqual(low_res["gate"], "low_confidence")
         self.assertTrue(low_res["skipped"])
@@ -594,25 +621,29 @@ class JarvisTestSuite(unittest.TestCase):
             warn_logs.output,
         )
 
-        # 2) Direct process_clip on high-probability clip passes gate and captions normally
-        with mock.patch.dict("sys.modules", {"faster_whisper": mock.MagicMock(WhisperModel=_FakeBatchWhisper)}):
-            high_res = process_clip(
-                high_mp4,
-                cfg=self.cfg,
-                logger=logger,
-                ram_override={"total_mb": 14400, "free_mb": 3000, "available_mb": 4000},
-            )
+        # 2) Direct process_clip on high-probability clip passes gate via local fallback and captions normally
+        with mock.patch("jarvis.clipper.transcribe_video", asr_groq.wrap(raw_tv)):
+            with mock.patch("jarvis.asr_groq.transcribe_groq", side_effect=RuntimeError("groq offline")):
+                with mock.patch.dict("sys.modules", {"faster_whisper": mock.MagicMock(WhisperModel=_FakeBatchWhisper)}):
+                    high_res = process_clip(
+                        high_mp4,
+                        cfg=self.cfg,
+                        logger=logger,
+                        ram_override={"total_mb": 14400, "free_mb": 3000, "available_mb": 4000},
+                    )
         self.assertEqual(high_res["status"], "ok")
         self.assertEqual(high_res["gate"], "passed")
         self.assertEqual(high_res["transcript_segments"], 1)
         self.assertEqual(high_res["segments"][0]["text"], "Clear English caption speech.")
 
-        # 3) Batch scan_inbox_once marks 01_low_conf low_confidence and processes 02_high_conf
+        # 3) Batch scan_inbox_once marks 01_low_conf low_confidence and processes 02_high_conf via local fallback
         (drafts / "02_high_conf-highlight.mp4").unlink(missing_ok=True)
-        with mock.patch.dict("sys.modules", {"faster_whisper": mock.MagicMock(WhisperModel=_FakeBatchWhisper)}):
-            with mock.patch("jarvis.watch_clips.check_ram_headroom", return_value={"ok": True, "available_mb": 4000, "threshold_mb": 900}):
-                with mock.patch("jarvis.clipper.require_ram_headroom", return_value={"ok": True, "available_mb": 4000, "threshold_mb": 900}):
-                    stats = scan_inbox_once(self.cfg, logger)
+        with mock.patch("jarvis.clipper.transcribe_video", asr_groq.wrap(raw_tv)):
+            with mock.patch("jarvis.asr_groq.transcribe_groq", side_effect=RuntimeError("groq offline")):
+                with mock.patch.dict("sys.modules", {"faster_whisper": mock.MagicMock(WhisperModel=_FakeBatchWhisper)}):
+                    with mock.patch("jarvis.watch_clips.check_ram_headroom", return_value={"ok": True, "available_mb": 4000, "threshold_mb": 900}):
+                        with mock.patch("jarvis.clipper.check_ram_headroom", return_value={"ok": True, "available_mb": 4000, "threshold_mb": 800}):
+                            stats = scan_inbox_once(self.cfg, logger)
 
         self.assertEqual(stats["skipped"], 1)
         self.assertEqual(stats["failed"], 0)
@@ -624,6 +655,22 @@ class JarvisTestSuite(unittest.TestCase):
         self.assertEqual(ledger["01_low_conf.mp4"]["gate"], "low_confidence")
         self.assertEqual(ledger["02_high_conf.mp4"]["status"], "done")
         self.assertEqual(ledger["02_high_conf.mp4"]["gate"], "passed")
+
+        # 4) Groq-first processes clip without local faster_whisper
+        (drafts / "02_high_conf-highlight.mp4").unlink(missing_ok=True)
+        groq_segs = [{"start": 0.5, "end": 4.0, "text": "Clear Groq English speech.", "words": [{"word": "Clear", "start": 0.5, "end": 1.0}]}]
+        with mock.patch("jarvis.clipper.transcribe_video", asr_groq.wrap(raw_tv)):
+            with mock.patch("jarvis.asr_groq.transcribe_groq", return_value=(groq_segs, "whisper-large-v3")):
+                with mock.patch.dict("sys.modules", {"faster_whisper": None}):
+                    groq_res = process_clip(
+                        high_mp4,
+                        cfg=self.cfg,
+                        logger=logger,
+                        ram_override={"total_mb": 14400, "free_mb": 3000, "available_mb": 4000},
+                    )
+        self.assertEqual(groq_res["status"], "ok")
+        self.assertEqual(groq_res["whisper_model"], "whisper-large-v3")
+        self.assertEqual(groq_res["segments"][0]["text"], "Clear Groq English speech.")
 
     def test_phase4_watcher_ignores_non_mp4_survives_bad_file_and_dedups(self) -> None:
         inbox = self.cfg["_resolved_paths"]["clips_inbox"]

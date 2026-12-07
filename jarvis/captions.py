@@ -19,11 +19,12 @@ SAFE_TOP_PX = 128
 SAFE_BOTTOM_PX = 1024
 MIN_SIDE_EDGE_PX = 8
 CAPTION_MARGIN_LR_PX = 40
+CAPTION_MARGIN_BOTTOM_PX = 310
 DEFAULT_MAX_FONT_SIZE = 46
 DEFAULT_MIN_FONT_SIZE = 24
 DEFAULT_FIT_GROUP_FONT_SIZE = 34
 MIN_SAFE_INK_PX = 40
-DIFF_CHANNEL_SUM_THRESHOLD = 75
+DIFF_CHANNEL_SUM_THRESHOLD = 110
 DEFAULT_WIDTH = 720
 DEFAULT_HEIGHT = 1280
 
@@ -284,8 +285,8 @@ def build_ass_subtitles(
             ),
             (
                 f"Style: Default,DejaVu Sans,{max_font},&H00FFFFFF,&H0000FFFF,"
-                f"&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,4,2,5,"
-                f"{margin_lr},{margin_lr},40,1"
+                f"&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,4,2,2,"
+                f"{margin_lr},{margin_lr},{CAPTION_MARGIN_BOTTOM_PX},1"
             ),
             "",
             "[Events]",
@@ -319,7 +320,7 @@ def build_ass_subtitles(
         end_str = _format_ass_time(ph["end"])
         prefix = f"{{\\fs{fs}}}" if fs != max_font else ""
         dialogue_lines.append(
-            f"Dialogue: 0,{start_str},{end_str},Default,,{margin_lr},{margin_lr},40,,{prefix}{rendered_text}"
+            f"Dialogue: 0,{start_str},{end_str},Default,,{margin_lr},{margin_lr},{CAPTION_MARGIN_BOTTOM_PX},,{prefix}{rendered_text}"
         )
 
     full_ass = header + ("\n" + "\n".join(dialogue_lines) if dialogue_lines else "") + "\n"
@@ -654,7 +655,10 @@ def render_window_captions(
     out_png = Path(video_path).with_suffix(".verify.png")
     with tempfile.TemporaryDirectory(prefix="jarvis_frame_cmp_") as tmp_dir:
         before_png = Path(tmp_dir) / "before.png"
-        extract_verification_frame(video_path, before_png, timestamp_s=sample_t)
+        control_video = Path(tmp_dir) / "control.mp4"
+        control_ass, _ = build_ass_subtitles([], start_s, end_s, width=width, height=height)
+        burn_captions_ass(video_path, control_ass, cfg, logger, output_path=control_video)
+        extract_verification_frame(control_video, before_png, timestamp_s=sample_t)
         burn_captions_ass(video_path, ass_text, cfg, logger)
         after_png = extract_verification_frame(video_path, out_png, timestamp_s=sample_t)
         diff_res = inspect_caption_frame_diff(

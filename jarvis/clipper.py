@@ -9,7 +9,6 @@ import logging
 import math
 import os
 from pathlib import Path
-import resource
 import subprocess
 import time
 from typing import Any
@@ -17,9 +16,8 @@ from typing import Any
 from jarvis.approvals import mark_approved_executed, require_or_queue
 from jarvis.brain import GroqBrain
 from jarvis.config import ensure_runtime_dirs, get_path, load_config, setup_logger
-from jarvis.safety import apply_process_memory_cap, assert_not_stopped, require_ram_headroom
+from jarvis.safety import LowMemoryError, assert_not_stopped, read_meminfo
 
-CLIP_PROCESS_MEMORY_CAP_MB = 3072
 CAPTION_MIN_LANGUAGE_PROB = 0.75
 MIN_CLIP_LANGUAGE_PROBABILITY = CAPTION_MIN_LANGUAGE_PROB
 SEGMENT_MIN_S = 20.0
@@ -598,8 +596,12 @@ def build_ffmpeg_command(
     end: float,
     has_audio: bool,
     cfg: dict[str, Any],
+    *,
+    crop_mode: str | None = None,
+    strip_audio: bool | None = None,
+    copy_audio: bool | None = None,
 ) -> list[str]:
-    """Construct the reference 720x1280 vertical MP4 ffmpeg command."""
+    """Construct the reference vertical MP4 ffmpeg command (pad or centered crop)."""
     clips_cfg = cfg.get("clips", {})
     width = int(clips_cfg.get("output_width", 720))
     height = int(clips_cfg.get("output_height", 1280))
@@ -608,12 +610,23 @@ def build_ffmpeg_command(
     crf = str(clips_cfg.get("crf", 23))
     pix_fmt = str(clips_cfg.get("pix_fmt", "yuv420p"))
     acodec = str(clips_cfg.get("audio_codec", "aac"))
+    mode = str(crop_mode or clips_cfg.get("crop_mode", "pad")).strip().lower()
+    mute_audio = bool(clips_cfg.get("strip_audio", False) if strip_audio is None else strip_audio)
+    copy_original_audio = bool(clips_cfg.get("copy_audio", False) if copy_audio is None else copy_audio)
 
     clip_len = max(0.5, round(end - start, 3))
-    vf = (
-        f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
-        f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1"
-    )
+    if mode == "center":
+        vf = (
+            f"crop=w='trunc(min(iw,ih*{width}/{height})/2)*2':"
+            f"h='trunc(min(ih,iw*{height}/{width})/2)*2':"
+            f"x='(iw-ow)/2':y='(ih-oh)/2',"
+            f"scale={width}:{height}:flags=lanczos,setsar=1"
+        )
+    else:
+        vf = (
+            f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
+            f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1"
+        )
 
     cmd = [
         "ffmpeg",
@@ -638,8 +651,8 @@ def build_ffmpeg_command(
         "-pix_fmt",
         pix_fmt,
     ]
-    if has_audio:
-        cmd.extend(["-c:a", acodec])
+    if has_audio and not mute_audio:
+        cmd.extend(["-c:a", "copy" if copy_original_audio else acodec])
     else:
         cmd.append("-an")
 
@@ -696,27 +709,20 @@ def cut_vertical_highlight(
     raise RuntimeError(f"ffmpeg failed after {retries} attempts for {input_path.name}: {last_err}")
 
 
-def _apply_clip_memory_cap(cfg: dict[str, Any], logger: logging.Logger | None = None) -> dict[str, Any]:
-    """Raise RLIMIT_DATA cap to 3072 MB for clip transcription so 'base' MKL buffers do not fail at 1536 MB."""
-    clips_cfg = cfg.get("clips", {})
-    cap_mb = int(clips_cfg.get("process_memory_cap_mb", CLIP_PROCESS_MEMORY_CAP_MB))
-    cap_info = apply_process_memory_cap(max_mb=cap_mb, cfg=cfg)
-    if cap_mb > 0:
-        target_bytes = cap_mb * 1024 * 1024
-        try:
-            d_soft, d_hard = resource.getrlimit(resource.RLIMIT_DATA)
-            desired = target_bytes if d_hard == resource.RLIM_INFINITY else min(target_bytes, d_hard)
-            if d_soft != resource.RLIM_INFINITY and d_soft < desired:
-                resource.setrlimit(resource.RLIMIT_DATA, (desired, d_hard))
-                cap_info = {
-                    "applied": True,
-                    "limit": "RLIMIT_DATA",
-                    "cap_mb": round(desired / (1024 * 1024), 1),
-                }
-        except (OSError, ValueError) as exc:
-            if logger:
-                logger.warning("Could not adjust clip RLIMIT_DATA cap to %d MB: %s", cap_mb, exc)
-    return cap_info
+def check_ram_headroom(
+    cfg: dict[str, Any] | None = None,
+    *,
+    min_free_mb: int = 800,
+    meminfo_override: dict[str, int] | None = None,
+) -> dict[str, Any]:
+    """Read MemAvailable from /proc/meminfo and refuse a heavy job under min_free_mb MB free."""
+    mem = meminfo_override if meminfo_override is not None else read_meminfo()
+    avail_mb = int(mem.get("available_mb", 0))
+    if avail_mb < min_free_mb:
+        raise LowMemoryError(
+            f"Available RAM ({avail_mb} MB) is below {min_free_mb} MB floor; refusing heavy job."
+        )
+    return {"ok": True, "available_mb": avail_mb, "threshold_mb": min_free_mb, "meminfo": mem}
 
 
 def process_clip(
@@ -731,8 +737,7 @@ def process_clip(
     ensure_runtime_dirs(config, include_clips=True)
     log = logger or setup_logger("jarvis.clipper", get_path(config, "logs_dir") / "clipper.log")
     assert_not_stopped(config, "process_clip")
-    require_ram_headroom(config, job_name="process_clip", meminfo_override=ram_override)
-    _apply_clip_memory_cap(config, logger=log)
+    check_ram_headroom(config, meminfo_override=ram_override)
 
     src = Path(video_path).expanduser().resolve()
     if not src.is_file():
@@ -888,6 +893,15 @@ def main(argv: list[str] | None = None) -> int:
     result = process_clip(args.video)
     print(json.dumps(result, indent=2))
     return 0
+
+
+# Groq ASR opt-in, see jarvis/asr_groq.py
+try:
+    from jarvis.asr_groq import wrap as _wrap
+except Exception:
+    _wrap = None
+if _wrap is not None and __import__("os").path.exists(str(Path.home() / "jarvis" / ".asr_groq")):
+    transcribe_video = _wrap(transcribe_video)
 
 
 if __name__ == "__main__":

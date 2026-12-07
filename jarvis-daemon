@@ -41,7 +41,7 @@ cmd_start() {
     return 2
   fi
 
-  mkdir -p "$JARVIS_DIR/data" "$JARVIS_DIR/logs"
+  mkdir -p "$JARVIS_DIR/data" "$JARVIS_DIR/logs" "$JARVIS_DIR/logs/runner"
 
   local existing_pid=""
   existing_pid="$(read_pidfile || true)"

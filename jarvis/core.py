@@ -194,6 +194,24 @@ def _tool_generate_digest(args: dict[str, Any], cfg: dict[str, Any]) -> dict[str
     return {"digest_path": str(out)}
 
 
+def _tool_get_weather(args: dict[str, Any], cfg: dict[str, Any]) -> dict[str, Any]:
+    from jarvis.skill_weather import tool_get_weather
+
+    return tool_get_weather(args, cfg)
+
+
+def _tool_check_url_watchers(args: dict[str, Any], cfg: dict[str, Any]) -> dict[str, Any]:
+    from jarvis.skill_url_watcher import tool_check_url_watchers
+
+    return tool_check_url_watchers(args, cfg)
+
+
+def _tool_scan_file_intel(args: dict[str, Any], cfg: dict[str, Any]) -> dict[str, Any]:
+    from jarvis.skill_file_intel import tool_scan_file_intel
+
+    return tool_scan_file_intel(args, cfg)
+
+
 def _tool_queue_public_post(args: dict[str, Any], cfg: dict[str, Any]) -> dict[str, Any]:
     # Called only AFTER approvals.py confirms manual approval exists in approvals/approved/.
     return {
@@ -297,6 +315,33 @@ def build_default_registry() -> ToolRegistry:
             description="Generate today's daily digest report under logs/digest-YYYYMMDD.txt.",
             arg_keys=(),
             handler=_tool_generate_digest,
+        )
+    )
+    reg.register(
+        ToolSpec(
+            name="get_weather",
+            risk_level="read_only",
+            description="Fetch current weather for a city using the free keyless Open-Meteo API.",
+            arg_keys=("city",),
+            handler=_tool_get_weather,
+        )
+    )
+    reg.register(
+        ToolSpec(
+            name="check_url_watchers",
+            risk_level="safe_local",
+            description="Check enabled public URL watchers in config/watchers.json and report changes.",
+            arg_keys=(),
+            handler=_tool_check_url_watchers,
+        )
+    )
+    reg.register(
+        ToolSpec(
+            name="scan_file_intel",
+            risk_level="read_only",
+            description="Scan package caches and stale backup/temp files read-only.",
+            arg_keys=(),
+            handler=_tool_scan_file_intel,
         )
     )
     reg.register(
@@ -420,6 +465,12 @@ def _offline_fallback_plan(goal: str, registry: ToolRegistry) -> dict[str, Any]:
         steps.append({"tool": "get_paper_summary", "args": {}, "why": "Read simulated paper portfolio summary."})
     if any(w in q for w in ("approval", "pending")):
         steps.append({"tool": "list_approvals", "args": {}, "why": "Review pending human approval requests."})
+    if any(w in q for w in ("weather", "forecast", "temperature")):
+        steps.append({"tool": "get_weather", "args": {}, "why": "Check current weather via free Open-Meteo API."})
+    if any(w in q for w in ("url watch", "watch url", "watcher", "release check")):
+        steps.append({"tool": "check_url_watchers", "args": {}, "why": "Check configured public URL watchers."})
+    if any(w in q for w in ("file intel", "backup clutter", "stale backup", "cache size")):
+        steps.append({"tool": "scan_file_intel", "args": {}, "why": "Scan caches and stale backup files read-only."})
     if any(w in q for w in ("earn", "money", "income", "lead", "pitch", "proposal", "gig", "script")):
         steps.append(
             {

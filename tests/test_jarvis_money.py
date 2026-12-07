@@ -263,6 +263,36 @@ class JarvisMoneyTests(unittest.TestCase):
         self.assertEqual(len(unassigned), 1)
         self.assertIn("0 submitted unpaid", money.daily_money_line(self.cfg).lower())
 
+    def test_proof_ladder_in_status_and_morning_report(self) -> None:
+        from jarvis import posts as posts_mod
+
+        (self.tmp / "data").mkdir(parents=True, exist_ok=True)
+        (self.tmp / "data" / "clip_batch_manifest_20261206T000000Z.json").write_text("{}", encoding="utf-8")
+        camp_dir = self.tmp / "campaigns" / "demo"
+        camp_dir.mkdir(parents=True, exist_ok=True)
+        (camp_dir / "clips.json").write_text(json.dumps({"ready_count": 2}), encoding="utf-8")
+
+        st_txt = project_status.format_project_status(project_status.collect_project_status(self.cfg, skip_tests=True, test_count_override=0))
+        rep_txt = report.format_report(report.generate_report(self.cfg))
+        for txt in (st_txt, rep_txt):
+            self.assertIn("pipeline runs: 2", txt)
+            self.assertIn("real campaign clip made: yes", txt)
+            self.assertIn("posted: 0", txt)
+            self.assertIn("NEXT HUMAN ACTION: post one clip", txt)
+        self.assertNotIn("% passing", st_txt)
+        self.assertNotIn("% verified", st_txt)
+        self.assertNotIn("%/", st_txt)
+
+        p = posts_mod.add_post("clip1.mp4", "tiktok", cfg=self.cfg)
+        posts_mod.record_views(p["id"], 250, cfg=self.cfg)
+        c = money.add_campaign(platform="whop", name="Demo", cfg=self.cfg)
+        cl = money.add_clip(c["id"], self.tmp / "c1.mp4", cfg=self.cfg)
+        money.record_submission(cl["id"], submission_link="https://example.com/1", cfg=self.cfg)
+        money.mark_paid(cl["id"], payout_amount=10.0, cfg=self.cfg)
+
+        ladder = money.get_proof_ladder(self.cfg)
+        self.assertEqual((ladder["posted"], ladder["submitted"], ladder["views_counted"], ladder["paid"]), (1, 1, 250, 1))
+
 
 if __name__ == "__main__":
     unittest.main()

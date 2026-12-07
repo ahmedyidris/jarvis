@@ -1,0 +1,17 @@
+{
+  "_note": "Public URL watch list adapted from jarvis-x watchers.json. Set enabled=true to activate a watcher.",
+  "watchers": [
+    {
+      "id": "ollama-releases",
+      "url": "https://github.com/ollama/ollama/releases",
+      "include": "v[0-9]+\\.[0-9]+\\.[0-9]+",
+      "enabled": false
+    },
+    {
+      "id": "piper-voices",
+      "url": "https://github.com/rhasspy/piper/releases",
+      "include": "v[0-9]+\\.[0-9]+\\.[0-9]+",
+      "enabled": false
+    }
+  ]
+}

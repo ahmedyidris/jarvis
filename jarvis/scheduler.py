@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import argparse
-from datetime import datetime
+from datetime import datetime, timedelta
 import json
 import logging
 import os
@@ -74,8 +74,12 @@ def is_job_due(
         except ValueError:
             return False
         today_str = now.strftime("%Y-%m-%d")
-        if state.get("last_run_local_date") == today_str:
+        last_date = str(state.get("last_run_local_date") or "").strip()
+        if last_date == today_str:
             return False
+        yesterday_str = (now - timedelta(days=1)).strftime("%Y-%m-%d")
+        if last_date and last_date < yesterday_str:
+            return True
         return (now.hour, now.minute) >= (target_hour, target_min)
 
     interval_minutes = job.get("interval_minutes")
@@ -154,6 +158,12 @@ def execute_job(
         "last_summary": summary,
     }
     save_scheduler_state(state_path, state)
+    try:
+        from jarvis.resilience import record_last_run
+
+        record_last_run(cfg, source=f"scheduler:{name}", now_dt=now_dt)
+    except Exception:
+        pass
     return returncode
 
 
@@ -206,10 +216,22 @@ def run_scheduler(cfg: dict[str, Any] | None = None, *, once: bool = False) -> i
 
     interval = float(config.get("scheduler", {}).get("check_interval_seconds", 15))
     logger.info("Starting scheduler daemon (check interval=%.1fs)", interval)
+    try:
+        from jarvis.resilience import check_wake_and_recover, recover_unfinished_work
+
+        recover_unfinished_work(config, run_queued=False)
+    except Exception:
+        check_wake_and_recover = None  # type: ignore[assignment]
+
     while not _STOP_REQUESTED:
         if is_stopped(config):
             logger.warning("Kill switch STOP detected; stopping scheduler daemon.")
             break
+        if check_wake_and_recover is not None:
+            try:
+                check_wake_and_recover(config, gap_threshold_s=max(60.0, interval * 4))
+            except Exception:
+                pass
         try:
             run_due_jobs(config, logger)
         except Exception as exc:

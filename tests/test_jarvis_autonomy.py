@@ -902,6 +902,43 @@ class JarvisAutonomyTests(unittest.TestCase):
             self.assertIn(str(expected_b.resolve()), res["reason"], goal)
             self.assertEqual(sorted(res["candidates"]), sorted([str(expected_a.resolve()), str(expected_b.resolve())]))
 
+    def test_daemon_self_reload_smoke_and_failure_logging(self) -> None:
+        pkg = self.tmp / "jarvis"
+        pkg.mkdir(parents=True, exist_ok=True)
+        init_py = pkg / "__init__.py"
+        init_py.write_text("", encoding="utf-8")
+
+        def bump_broken(_cfg):
+            init_py.write_text("def broken(:\n", encoding="utf-8")
+            os.utime(init_py, (time.time() + 10, time.time() + 10))
+            return {"ok": True}
+
+        import time
+        err_buf = io.StringIO()
+        with mock.patch("jarvis.runner.run_once", side_effect=bump_broken):
+            with mock.patch("os.execv", side_effect=AssertionError("must not execv on failed import")):
+                with contextlib.redirect_stderr(err_buf):
+                    rc = task_runner.run_loop(self.cfg, poll_interval=0.01, max_iterations=1, print_startup_report=False)
+        self.assertEqual(rc, 0)
+        self.assertTrue((self.tmp / "logs" / "runner").is_dir())
+        self.assertIn("SyntaxError", err_buf.getvalue())
+
+        def bump_valid(_cfg):
+            init_py.write_text("OK = True\n", encoding="utf-8")
+            os.utime(init_py, (time.time() + 20, time.time() + 20))
+            return {"ok": True}
+
+        orig_cwd = os.getcwd()
+        try:
+            with mock.patch("jarvis.runner.run_once", side_effect=bump_valid):
+                with mock.patch("os.execv", side_effect=SystemExit(99)) as exec_mock:
+                    with self.assertRaises(SystemExit) as ctx:
+                        task_runner.run_loop(self.cfg, poll_interval=0.01, max_iterations=1, print_startup_report=False)
+        finally:
+            os.chdir(orig_cwd)
+        self.assertEqual(ctx.exception.code, 99)
+        self.assertIn("jarvis.runner", exec_mock.call_args.args[1])
+
 
 if __name__ == "__main__":
     unittest.main()

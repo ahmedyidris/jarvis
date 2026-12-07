@@ -1,0 +1,35 @@
+{
+  "id": "chatcmpl-7932d3a2-8ae2-468a-b211-4781d0b984af",
+  "object": "chat.completion",
+  "created": 1796594438,
+  "model": "openai/gpt-oss-120b",
+  "choices": [
+    {
+      "index": 0,
+      "message": {
+        "role": "assistant",
+        "content": "OK.",
+        "reasoning": "The user says \"Reply with OK.\" This is a simple request. There's no policy violation. Just respond \"OK\"."
+      },
+      "logprobs": null,
+      "finish_reason": "stop"
+    }
+  ],
+  "usage": {
+    "queue_time": 0.116300008,
+    "prompt_tokens": "[REDACTED]",
+    "prompt_time": 0.003369829,
+    "completion_tokens": "[REDACTED]",
+    "completion_time": 0.075003124,
+    "total_tokens": "[REDACTED]",
+    "total_time": 0.078372953,
+    "completion_tokens_details": "[REDACTED]"
+  },
+  "usage_breakdown": null,
+  "system_fingerprint": "fp_f640395b96",
+  "x_groq": {
+    "id": "req_01m96nz3z8edhtry80pam2d58r",
+    "seed": 1824665342
+  },
+  "service_tier": "on_demand"
+}

@@ -1,0 +1,5 @@
+1. Startup & daemons: `jarvis-daemon` (`jarvis.runner`) and `start.sh` (`jarvis.watch_clips`, `jarvis.scheduler`) run via `nohup` with PID files and no systemd/auto-restart, so a Linux container restart stops all loops and leaves stale PID files.
+2. Queued tasks (`data/queue.json`): `queue.next()` sets `status="running"` before execution; if sleep/SIGKILL kills `jarvis.runner` mid-task, the task stays stuck in `"running"` forever and is never resumed on restart.
+3. Scheduler (`jarvis.scheduler`): `scheduler_state.json` records `last_run_local_date`, so same-day wake catches up once, but multi-day sleep/restart gaps miss prior days, there is no sleep/wake heartbeat gap detection, and `run_scheduler` uses `time.sleep` without wakeup recovery.
+4. Clip batches (`jarvis.clip_batch`): manifests flush per-file, but a crash mid-batch leaves `status="running"` / `gate="in_progress"`, orphaned `.stage.*` files in `drafts/`, and no persistent per-clip resume state, so restarting redoes finished clips or skips nothing cleanly.
+5. Visibility & tracking: no `python -m jarvis.status` summary (<10 lines) or persistent posting/views ledger (`data/posts.json`) exists yet.

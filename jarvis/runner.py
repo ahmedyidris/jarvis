@@ -21,7 +21,9 @@ from pathlib import Path
 import re
 import shlex
 import subprocess
+import sys
 import time
+import traceback
 from typing import Any, Callable
 
 from jarvis import queue as task_queue
@@ -1128,21 +1130,39 @@ def run_task(
     while True:
         try:
             assert_not_stopped(config, f"runner task {task_id}")
+            ckpt = task.get("checkpoint")
+            if isinstance(ckpt, dict) and ckpt.get("kind") == "campaign_run":
+                from jarvis.campaign import resume_campaign_queue_task
+
+                return resume_campaign_queue_task(task, config)
             deterministic_res = run_deterministic_listing(task, config, subprocess_run=subprocess_run)
             if deterministic_res is not None:
                 return deterministic_res
-            steps, source = plan_task_steps(task, config, brain=brain)
-            log_runner_step(
-                config,
-                task_id=task_id,
-                step_num=0,
-                status="planned",
-                action=source,
-                detail={"planned_steps": len(steps), "attempt": current_attempt},
-            )
+            if (
+                isinstance(ckpt, dict)
+                and isinstance(ckpt.get("planned_steps"), list)
+                and ckpt.get("planned_steps")
+                and isinstance(ckpt.get("completed_steps"), list)
+            ):
+                steps = list(ckpt["planned_steps"])
+                source = str(ckpt.get("source") or "resumed_checkpoint")
+                results = list(ckpt["completed_steps"])
+                start_idx = len(results)
+            else:
+                steps, source = plan_task_steps(task, config, brain=brain)
+                results = []
+                start_idx = 0
+                log_runner_step(
+                    config,
+                    task_id=task_id,
+                    step_num=0,
+                    status="planned",
+                    action=source,
+                    detail={"planned_steps": len(steps), "attempt": current_attempt},
+                )
 
-            results: list[dict[str, Any]] = []
-            for idx, step in enumerate(steps):
+            for idx in range(start_idx, len(steps)):
+                step = steps[idx]
                 if is_stopped(config):
                     msg = "Kill switch STOP detected between steps"
                     log_runner_step(config, task_id=task_id, step_num=idx + 1, status="stopped", action="stop_switch", detail=msg)
@@ -1163,6 +1183,11 @@ def run_task(
 
                 step_res = execute_runner_step(step, task, idx + 1, config, subprocess_run=subprocess_run)
                 results.append(step_res)
+                task_queue.update_progress(
+                    task_id,
+                    {"source": source, "planned_steps": steps, "completed_steps": results},
+                    cfg=config,
+                )
 
             successful_steps = [r for r in results if r.get("ok")]
             skipped_steps = [r for r in results if r.get("skipped")]
@@ -1231,6 +1256,12 @@ def run_task(
                 out_summary["skipped_paths"] = skipped_names
                 out_summary["note"] = f"Completed with skipped steps: {', '.join(skipped_names)}"
             task_queue.complete(task_id, out_summary, cfg=config)
+            try:
+                from jarvis.resilience import record_last_run
+
+                record_last_run(config, source=f"runner:{task_id}")
+            except Exception:
+                pass
             log_runner_step(config, task_id=task_id, step_num=len(results), status="completed", action="task_done", detail=out_summary)
             return {"ok": True, "status": "completed", "task_id": task_id, **out_summary}
 
@@ -1279,6 +1310,55 @@ def run_once(cfg: dict[str, Any] | None = None, *, brain: GroqBrain | None = Non
     return run_task(task, config, brain=brain)
 
 
+def _newest_py_mtime(repo_root: Path) -> float:
+    """Return newest st_mtime among Python files in repo_root and repo_root/jarvis."""
+    pkg = repo_root / "jarvis"
+    files = list(repo_root.glob("*.py")) + (list(pkg.rglob("*.py")) if pkg.is_dir() else [])
+    newest = 0.0
+    for p in files:
+        try:
+            newest = max(newest, p.stat().st_mtime)
+        except OSError:
+            continue
+    return newest
+
+
+def _git_head(repo_root: Path) -> str:
+    """Return current git HEAD hash, or empty string if unavailable."""
+    try:
+        proc = subprocess.run(["git", "rev-parse", "HEAD"], cwd=str(repo_root), capture_output=True, text=True, check=False, timeout=5)
+        return proc.stdout.strip() if proc.returncode == 0 else ""
+    except (subprocess.SubprocessError, OSError):
+        return ""
+
+
+def _maybe_self_reload(
+    config: dict[str, Any],
+    repo_root: Path,
+    start_sig: tuple[float, str],
+    failed_sig: tuple[float, str] | None,
+) -> tuple[float, str] | None:
+    """Smoke-test updated code and re-exec daemon via os.execv if .py mtime or git HEAD changed."""
+    cur_sig = (_newest_py_mtime(repo_root), _git_head(repo_root))
+    if cur_sig == start_sig or cur_sig == failed_sig:
+        return failed_sig
+    venv_py = Path("~/venv-ai/bin/python").expanduser()
+    smoke_py = str(venv_py) if venv_py.is_file() else sys.executable
+    env = dict(os.environ)
+    env["PYTHONPATH"] = str(repo_root)
+    try:
+        proc = subprocess.run([smoke_py, "-c", "import jarvis"], cwd=str(repo_root), env=env, capture_output=True, text=True, check=False, timeout=30)
+        if proc.returncode == 0:
+            os.chdir(repo_root)
+            os.execv(sys.executable, [sys.executable, "-m", "jarvis.runner", *sys.argv[1:]])
+        tb = (proc.stderr or proc.stdout or f"import jarvis exited {proc.returncode}").strip()
+    except Exception:
+        tb = traceback.format_exc()
+    log_runner_step(config, task_id="daemon", step_num=0, status="error", action="self_reload_failed", detail=tb)
+    print(f"Daemon self-reload smoke test failed; keeping old code:\n{tb}", file=sys.stderr, flush=True)
+    return cur_sig
+
+
 def run_loop(
     cfg: dict[str, Any] | None = None,
     *,
@@ -1286,9 +1366,21 @@ def run_loop(
     max_iterations: int | None = None,
     print_startup_report: bool = True,
 ) -> int:
-    """Daemon loop: print startup report once, then poll and run queued tasks until STOP."""
+    """Daemon loop: print startup report once, recover stuck work, then poll and run queued tasks until STOP."""
     config = cfg or load_config()
     ensure_runtime_dirs(config)
+    (get_path(config, "logs_dir") / "runner").mkdir(parents=True, exist_ok=True)
+    jarvis_home = get_path(config, "jarvis_home")
+    repo_root = jarvis_home if (jarvis_home / "jarvis").is_dir() else Path(__file__).resolve().parent.parent
+    start_sig = (_newest_py_mtime(repo_root), _git_head(repo_root))
+    failed_sig: tuple[float, str] | None = None
+
+    try:
+        from jarvis.resilience import check_wake_and_recover, recover_unfinished_work
+
+        recover_unfinished_work(config, run_queued=False)
+    except Exception:
+        check_wake_and_recover = None  # type: ignore[assignment]
 
     if print_startup_report:
         try:
@@ -1303,10 +1395,18 @@ def run_loop(
         if is_stopped(config):
             log_runner_step(config, task_id="daemon", step_num=0, status="stopped", action="STOP", detail="Kill switch active")
             return 2
+        if check_wake_and_recover is not None:
+            try:
+                check_wake_and_recover(config, gap_threshold_s=max(60.0, float(poll_interval) * 6))
+            except Exception:
+                pass
+        failed_sig = _maybe_self_reload(config, repo_root, start_sig, failed_sig)
         try:
             res = run_once(config)
         except KillSwitchActiveError:
             return 2
+        if res is not None:
+            failed_sig = _maybe_self_reload(config, repo_root, start_sig, failed_sig)
         iterations += 1
         if max_iterations is not None and iterations >= max_iterations:
             return 0
