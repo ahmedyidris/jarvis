@@ -32,7 +32,7 @@ import wave
 from typing import Any, Callable
 
 from jarvis.brain import GroqBrain
-from jarvis.config import ensure_runtime_dirs, get_path, load_config, setup_logger
+from jarvis.config import ensure_runtime_dirs, get_path, get_user_home, load_config, setup_logger
 from jarvis.core import JarvisCore
 from jarvis.memory import MemoryStore
 from jarvis.safety import (
@@ -118,10 +118,11 @@ def _package_available(mod_name: str) -> bool:
 
 def resolve_piper_binary() -> str | None:
     """Locate the real piper-tts binary without picking Debian's /usr/bin/piper GTK app."""
+    user_home = get_user_home()
     candidates = [
         Path(sys.executable).parent / "piper",
-        Path.home() / "venv-ai" / "bin" / "piper",
-        Path.home() / ".local" / "bin" / "piper",
+        user_home / "venv-ai" / "bin" / "piper",
+        user_home / ".local" / "bin" / "piper",
     ]
     for cand in candidates:
         if cand.is_file() and os.access(cand, os.X_OK):

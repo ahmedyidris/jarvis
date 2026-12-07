@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 from typing import Any
 
-from jarvis.config import get_path, load_config
+from jarvis.config import get_path, get_user_home, load_config
 from jarvis.safety import assert_not_stopped
 
 _BACKUP_RE = re.compile(r"\.bak(?:[-_.0-9A-Za-z]*)?$|\.tmp$")
@@ -107,9 +107,10 @@ def collect_file_intel(
     assert_not_stopped(config, "file_intel")
 
     root = Path(scan_root) if scan_root is not None else get_path(config, "jarvis_home")
+    user_home = get_user_home()
     targets = cache_paths if cache_paths is not None else [
-        ("pip cache", Path.home() / ".cache" / "pip"),
-        ("npm cache", Path.home() / ".npm"),
+        ("pip cache", user_home / ".cache" / "pip"),
+        ("npm cache", user_home / ".npm"),
     ]
     caches: dict[str, dict[str, Any]] = {}
     for label, path in targets:

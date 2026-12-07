@@ -15,7 +15,7 @@ from typing import Any
 
 from jarvis.approvals import mark_approved_executed, require_or_queue
 from jarvis.brain import GroqBrain
-from jarvis.config import ensure_runtime_dirs, get_path, load_config, setup_logger
+from jarvis.config import ensure_runtime_dirs, get_path, get_user_home, load_config, setup_logger
 from jarvis.safety import LowMemoryError, assert_not_stopped, read_meminfo
 
 CAPTION_MIN_LANGUAGE_PROB = 0.75
@@ -900,7 +900,7 @@ try:
     from jarvis.asr_groq import wrap as _wrap
 except Exception:
     _wrap = None
-if _wrap is not None and __import__("os").path.exists(str(Path.home() / "jarvis" / ".asr_groq")):
+if _wrap is not None and __import__("os").path.exists(str(get_user_home() / "jarvis" / ".asr_groq")):
     transcribe_video = _wrap(transcribe_video)
 
 
