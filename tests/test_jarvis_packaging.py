@@ -50,6 +50,7 @@ class PackagingTests(unittest.TestCase):
             ("jarvis", "jarvis.cli:main"),
             ("jarvis-diag", "jarvis.diagnostics:main"),
             ("jarvis-enroll", "jarvis.enroll:main"),
+            ("jarvis-heartbeat", "jarvis.heartbeat:main"),
             ("jarvis-propose", "jarvis.self_improve:main"),
             ("jarvis-sec-audit", "jarvis.security_audit:main"),
             ("jarvis-status", "jarvis.project_status:main"),

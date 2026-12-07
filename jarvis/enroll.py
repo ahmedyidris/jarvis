@@ -40,7 +40,17 @@ KEY_FILENAME = "agent.ed25519.key"
 STATE_FILENAME = "agent_identity.json"
 DEFAULT_ENROLL_TIMEOUT_S = 15.0
 _ENROLL_PATH = "/v1/agents/enroll"
-_PRIVATE_JSON_KEYS = frozenset({"private_key_b64", "private_key", "bootstrap_token", "access_token", "refresh_token"})
+_PRIVATE_JSON_KEYS = frozenset(
+    {
+        "private_key_b64",
+        "private_key",
+        "bootstrap_token",
+        "access_token",
+        "refresh_token",
+        "session_token",
+        "authorization",
+    }
+)
 
 
 def _b64u_encode(data: bytes) -> str:
@@ -99,21 +109,19 @@ def _scrub_secrets(value: Any, secret_literals: tuple[str, ...] = ()) -> Any:
     """Apply shared secret redaction plus explicit removal of caller-supplied secrets."""
     cleaned = sanitize_record(value, preserve_home=True)
     tokens = tuple(s for s in secret_literals if isinstance(s, str) and s)
-    if not tokens:
-        return cleaned
 
     def _walk(node: Any) -> Any:
         if isinstance(node, dict):
             out: dict[str, Any] = {}
             for k, v in node.items():
-                if str(k) in _PRIVATE_JSON_KEYS:
+                if str(k).lower() in _PRIVATE_JSON_KEYS:
                     out[k] = "[REDACTED]"
                 else:
                     out[k] = _walk(v)
             return out
         if isinstance(node, list):
             return [_walk(item) for item in node]
-        if isinstance(node, str):
+        if isinstance(node, str) and tokens:
             text = node
             for secret_val in tokens:
                 if secret_val in text:
