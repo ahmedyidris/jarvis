@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import importlib
+import sys
 from typing import Any
 
 from jarvis import __version__
@@ -36,6 +37,14 @@ def resolve_entrypoint(target: str) -> Any:
 
 
 def main(argv: list[str] | None = None) -> int:
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    if raw_argv and raw_argv[0] in ENTRYPOINTS:
+        fn = resolve_entrypoint(ENTRYPOINTS[raw_argv[0]])
+        forwarded = raw_argv[1:]
+        if forwarded and forwarded[0] == "--":
+            forwarded = forwarded[1:]
+        return int(fn(forwarded) or 0)
+
     parser = argparse.ArgumentParser(
         prog="jarvis",
         description="Unified cross-platform CLI for Jarvis diagnostics, status, dashboard, proposals, and security.",
@@ -52,7 +61,7 @@ def main(argv: list[str] | None = None) -> int:
         help="Arguments forwarded to the selected subcommand",
     )
 
-    parsed = parser.parse_args(argv)
+    parsed = parser.parse_args(raw_argv)
     if not parsed.command:
         parser.print_help()
         return 0

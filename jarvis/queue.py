@@ -23,14 +23,11 @@ from typing import Any, Callable, Dict, Iterator, List
 import uuid
 
 from jarvis.config import ensure_runtime_dirs, get_path, load_config
-from jarvis.safety import is_pid_alive, sanitize_record
+from jarvis.safety import file_lock as _safety_file_lock, is_pid_alive, sanitize_record
 
 MAX_ATTEMPTS = 3
 _builtin_list = list
 _builtin_next = next
-_THREAD_LOCKS_GUARD = threading.Lock()
-_THREAD_LOCKS: Dict[Path, threading.RLock] = {}
-_THREAD_LOCK_STATE = threading.local()
 _LOCK_RETRY_ATTEMPTS = 200
 _LOCK_RETRY_SLEEP_SECONDS = 0.05
 
@@ -65,80 +62,18 @@ def resolve_queue_path(
     return get_path(config, "data_dir") / "queue.json"
 
 
-def _get_thread_lock(lock_path: Path) -> threading.RLock:
-    key = lock_path.resolve(strict=False)
-    with _THREAD_LOCKS_GUARD:
-        lock = _THREAD_LOCKS.get(key)
-        if lock is None:
-            lock = threading.RLock()
-            _THREAD_LOCKS[key] = lock
-        return lock
-
-
-def _unlock_queue_handle(lock_file: Any) -> None:
-    """Release POSIX flock or Windows msvcrt byte lock without raising on close."""
-    if fcntl is not None:
-        try:
-            fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
-        except OSError:
-            pass
-    elif msvcrt is not None:
-        try:
-            lock_file.seek(0)
-            msvcrt.locking(lock_file.fileno(), msvcrt.LK_UNLCK, 1)
-        except OSError:
-            pass
-
-
 @contextmanager
 def _queue_lock(path: Path) -> Iterator[None]:
     """Acquire an in-process RLock and cross-process OS lock, releasing handles cleanly."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    lock_path = path.with_suffix(".queue.lock")
-    lock_key = lock_path.resolve(strict=False)
-    with _get_thread_lock(lock_key):
-        held_counts = getattr(_THREAD_LOCK_STATE, "counts", None)
-        if held_counts is None:
-            held_counts = {}
-            _THREAD_LOCK_STATE.counts = held_counts
-        depth = held_counts.get(lock_key, 0)
-        held_counts[lock_key] = depth + 1
-        try:
-            if depth > 0:
-                yield
-                return
-            with open(lock_path, "a+b") as lock_file:
-                locked = False
-                try:
-                    if fcntl is not None:
-                        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
-                        locked = True
-                    elif msvcrt is not None:
-                        lock_file.seek(0, os.SEEK_END)
-                        if lock_file.tell() == 0:
-                            lock_file.write(b"\0")
-                            lock_file.flush()
-                        nb_mode = getattr(msvcrt, "LK_NBLCK", getattr(msvcrt, "LK_LOCK", 2))
-                        for _ in range(_LOCK_RETRY_ATTEMPTS):
-                            try:
-                                lock_file.seek(0)
-                                msvcrt.locking(lock_file.fileno(), nb_mode, 1)
-                                locked = True
-                                break
-                            except OSError:
-                                time.sleep(_LOCK_RETRY_SLEEP_SECONDS)
-                        if not locked:
-                            raise TimeoutError(f"Timed out waiting for queue lock: {lock_path}")
-                    yield
-                finally:
-                    if locked:
-                        _unlock_queue_handle(lock_file)
-        finally:
-            remaining = held_counts.get(lock_key, 1) - 1
-            if remaining <= 0:
-                held_counts.pop(lock_key, None)
-            else:
-                held_counts[lock_key] = remaining
+    with _safety_file_lock(
+        path,
+        lock_suffix=".queue.lock",
+        fcntl_mod=fcntl,
+        msvcrt_mod=msvcrt,
+        retry_attempts=_LOCK_RETRY_ATTEMPTS,
+        retry_sleep=_LOCK_RETRY_SLEEP_SECONDS,
+    ):
+        yield
 
 
 def _normalize_task(item: Dict[str, Any]) -> Dict[str, Any]:

@@ -31,6 +31,8 @@ from jarvis.safety import (
     KillSwitchActiveError,
     append_action,
     assert_not_stopped,
+    atomic_write_json,
+    file_lock,
     redact_text,
     sanitize_record,
 )
@@ -49,6 +51,12 @@ _PRIVATE_JSON_KEYS = frozenset(
         "refresh_token",
         "session_token",
         "authorization",
+        "proxy-authorization",
+        "x-api-key",
+        "cookie",
+        "set-cookie",
+        "signing_key",
+        "bearer_token",
     }
 )
 
@@ -86,23 +94,7 @@ def _agent_id_from_fingerprint(fingerprint: str) -> str:
 
 
 def _atomic_write_json(path: Path, payload: dict[str, Any], *, secret_mode: bool = False) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    raw = (json.dumps(payload, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
-    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
-    tmp_path = Path(tmp_name)
-    try:
-        with os.fdopen(fd, "wb") as fh:
-            fh.write(raw)
-            fh.flush()
-            os.fsync(fh.fileno())
-        if secret_mode and os.name != "nt":
-            os.chmod(tmp_path, 0o600)
-        os.replace(tmp_path, path)
-        if secret_mode and os.name != "nt":
-            os.chmod(path, 0o600)
-    except Exception:
-        tmp_path.unlink(missing_ok=True)
-        raise
+    atomic_write_json(path, payload, secret_mode=secret_mode)
 
 
 def _scrub_secrets(value: Any, secret_literals: tuple[str, ...] = ()) -> Any:
@@ -271,18 +263,19 @@ def _load_or_create_key_material(
 ) -> tuple[dict[str, Any], dict[str, Path], bool]:
     paths = resolve_enroll_paths(cfg, state_dir=state_dir)
     key_file = paths["key_file"]
-    if key_file.is_file():
-        if os.name != "nt":
-            try:
-                if (key_file.stat().st_mode & 0o777) != 0o600:
-                    os.chmod(key_file, 0o600)
-            except OSError:
-                pass
-        return _load_existing_key_material(key_file), paths, False
+    with file_lock(key_file):
+        if key_file.is_file():
+            if os.name != "nt":
+                try:
+                    if (key_file.stat().st_mode & 0o777) != 0o600:
+                        os.chmod(key_file, 0o600)
+                except OSError:
+                    pass
+            return _load_existing_key_material(key_file), paths, False
 
-    material = _generate_key_material()
-    _atomic_write_json(key_file, material, secret_mode=True)
-    return material, paths, True
+        material = _generate_key_material()
+        _atomic_write_json(key_file, material, secret_mode=True)
+        return material, paths, True
 
 
 def load_or_create_identity(
@@ -318,6 +311,8 @@ def normalize_enroll_endpoint(endpoint: str | None) -> str | None:
     parsed = urllib.parse.urlparse(raw)
     if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
         raise ValueError(f"Invalid control-plane URL (expected http/https with host): {redact_text(raw, preserve_home=True)}")
+    if parsed.username or parsed.password:
+        raise ValueError("Control-plane URL must not embed username or password credentials.")
     path = parsed.path.rstrip("/")
     if not path:
         new_path = _ENROLL_PATH
@@ -511,7 +506,10 @@ def enroll_agent(
         },
         secret_literals,
     )
-    _atomic_write_json(paths["state_file"], safe_state, secret_mode=False)
+    assert_not_stopped(config, context="agent enrollment state commit")
+    with file_lock(paths["state_file"]):
+        assert_not_stopped(config, context="agent enrollment state commit")
+        _atomic_write_json(paths["state_file"], safe_state, secret_mode=False)
 
     try:
         append_action(
@@ -608,16 +606,20 @@ def main(argv: list[str] | None = None) -> int:
 
     cfg = load_config()
     want_json = bool(args.json)
-    secret_literals = tuple(s for s in (args.token or "",) if s)
+    resolved_env_tok = _resolve_token(None, args.token_env) or ""
+    secret_literals = tuple(s for s in (args.token or "", resolved_env_tok) if s)
 
     try:
+        timeout_val = float(args.timeout)
+        if timeout_val <= 0:
+            raise ValueError("--timeout must be greater than 0.")
         res = enroll_agent(
             endpoint=args.endpoint,
             tenant=args.tenant,
             token=args.token,
             token_env=args.token_env,
             dry_run=bool(args.dry_run),
-            timeout_seconds=float(args.timeout),
+            timeout_seconds=timeout_val,
             cfg=cfg,
             state_dir=args.state_dir,
         )

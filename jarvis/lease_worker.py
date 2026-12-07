@@ -31,7 +31,7 @@ from jarvis.heartbeat import (
     _signed_post,
     poll_lease,
 )
-from jarvis.safety import append_action, get_stop_file, is_stopped, redact_text, verify_audit_chain
+from jarvis.safety import append_action, file_lock, get_stop_file, is_stopped, redact_text, verify_audit_chain
 
 LEASE_STATE_FILENAME = "lease_state.json"
 DEFAULT_LEASE_TIMEOUT_S = DEFAULT_HEARTBEAT_TIMEOUT_S
@@ -125,18 +125,29 @@ def _save_lease_ledger(
     _atomic_write_json(ledger_path, sanitized, secret_mode=False)
 
 
+def _token_secrets(token: str | None, token_env: str | None) -> tuple[str, ...]:
+    resolved = _resolve_session_token(token, token_env) or ""
+    return tuple(dict.fromkeys(s for s in (token or "", resolved) if s))
+
+
 def _update_ledger_entry(
     ledger_path: Path,
     lease_id: str,
     updates: dict[str, Any],
     *,
+    preserve_if_truthy: tuple[str, ...] = (),
     secret_literals: tuple[str, ...] = (),
 ) -> None:
-    ledger = _load_lease_ledger(ledger_path)
-    entry = dict(ledger["leases"].get(lease_id) or {})
-    entry.update(updates)
-    ledger["leases"][lease_id] = entry
-    _save_lease_ledger(ledger_path, ledger, secret_literals=secret_literals)
+    with file_lock(ledger_path):
+        ledger = _load_lease_ledger(ledger_path)
+        entry = dict(ledger["leases"].get(lease_id) or {})
+        merged = dict(updates)
+        for key in preserve_if_truthy:
+            if entry.get(key) and not merged.get(key):
+                merged[key] = entry[key]
+        entry.update(merged)
+        ledger["leases"][lease_id] = entry
+        _save_lease_ledger(ledger_path, ledger, secret_literals=secret_literals)
 
 
 def _stopped_response(cfg: dict[str, Any], operation: str, secret_literals: tuple[str, ...] = ()) -> dict[str, Any]:
@@ -188,10 +199,19 @@ def _lease_post_with_state(
     state_dir: str | Path | None = None,
 ) -> dict[str, Any]:
     config = cfg or load_config()
-    pre = _preflight_enrolled(config, operation=operation, state_dir=state_dir, endpoint=endpoint)
+    session_token = _resolve_session_token(token, token_env)
+    secret_literals = tuple(s for s in (token or "", session_token or "") if s)
+    pre = _preflight_enrolled(
+        config,
+        operation=operation,
+        state_dir=state_dir,
+        endpoint=endpoint,
+        secret_literals=secret_literals,
+    )
     if isinstance(pre, dict):
         return pre
     state_data, material, paths = pre
+    all_secrets = tuple(s for s in (*secret_literals, str(material.get("private_key_b64") or "")) if s)
 
     try:
         clean_id = _clean_lease_id(lease_id)
@@ -203,7 +223,8 @@ def _lease_post_with_state(
                 "status": "invalid_request",
                 "operation": operation,
                 "error": str(exc),
-            }
+            },
+            all_secrets,
         )
 
     idem_key = idempotency_key or derive_idempotency_key(
@@ -212,7 +233,7 @@ def _lease_post_with_state(
         attempt=attempt_num,
         operation=action_name,
     )
-    outbound = _scrub_secrets(dict(payload))
+    outbound = _scrub_secrets(dict(payload), all_secrets)
     outbound.update(
         {
             "lease_id": clean_id,
@@ -239,7 +260,7 @@ def _lease_post_with_state(
     res["attempt"] = attempt_num
     res["idempotency_key"] = idem_key
     res["ledger_path"] = str(paths["state_dir"] / LEASE_STATE_FILENAME)
-    return _scrub_secrets(res)
+    return _scrub_secrets(res, all_secrets)
 
 
 def renew_lease(
@@ -257,6 +278,7 @@ def renew_lease(
 ) -> dict[str, Any]:
     """Extend an active task lease heartbeat via `POST /v1/agents/leases/{lease_id}/renew`."""
     config = cfg or load_config()
+    secrets_tuple = _token_secrets(token, token_env)
     ext_s = max(15, int(extend_seconds))
     res = _lease_post_with_state(
         operation="lease_renew",
@@ -273,13 +295,14 @@ def renew_lease(
         state_dir=state_dir,
     )
     if not res.get("ok") or dry_run:
-        return res
+        return _scrub_secrets(res, secrets_tuple)
+    if is_stopped(config):
+        return _stopped_response(config, "lease_renew", secrets_tuple)
 
     sdata = res.pop("server_data", {}) or {}
     res.pop("state_data", None)
     now_utc = datetime.now(timezone.utc).isoformat(timespec="seconds")
     ledger_path = Path(res["ledger_path"])
-    prev = dict(_load_lease_ledger(ledger_path)["leases"].get(res["lease_id"]) or {})
     _update_ledger_entry(
         ledger_path,
         res["lease_id"],
@@ -288,9 +311,11 @@ def renew_lease(
             "attempt": res["attempt"],
             "last_renewed_at": now_utc,
             "renew_idempotency_key": res["idempotency_key"],
-            "expires_at": sdata.get("expires_at") or prev.get("expires_at"),
+            "expires_at": sdata.get("expires_at"),
             "updated_at": now_utc,
         },
+        preserve_if_truthy=("expires_at",),
+        secret_literals=secrets_tuple,
     )
 
     res.update(
@@ -301,7 +326,7 @@ def renew_lease(
             "expires_at": sdata.get("expires_at"),
         }
     )
-    return _scrub_secrets(res)
+    return _scrub_secrets(res, secrets_tuple)
 
 
 def release_lease(
@@ -319,7 +344,8 @@ def release_lease(
 ) -> dict[str, Any]:
     """Release/abandon a claimed lease cleanly via `POST /v1/agents/leases/{lease_id}/release`."""
     config = cfg or load_config()
-    clean_reason = redact_text(str(reason or "worker_release").strip()[:200], preserve_home=True) or "worker_release"
+    secrets_tuple = _token_secrets(token, token_env)
+    clean_reason = str(_scrub_secrets(redact_text(str(reason or "worker_release").strip()[:200], preserve_home=True), secrets_tuple)) or "worker_release"
     res = _lease_post_with_state(
         operation="lease_release",
         lease_id=lease_id,
@@ -335,7 +361,9 @@ def release_lease(
         state_dir=state_dir,
     )
     if not res.get("ok") or dry_run:
-        return res
+        return _scrub_secrets(res, secrets_tuple)
+    if is_stopped(config):
+        return _stopped_response(config, "lease_release", secrets_tuple)
 
     res.pop("server_data", None)
     res.pop("state_data", None)
@@ -352,6 +380,7 @@ def release_lease(
             "lease_state": "released",
             "updated_at": now_utc,
         },
+        secret_literals=secrets_tuple,
     )
 
     res.update(
@@ -361,7 +390,7 @@ def release_lease(
             "reason": clean_reason,
         }
     )
-    return _scrub_secrets(res)
+    return _scrub_secrets(res, secrets_tuple)
 
 
 def report_lease_result(
@@ -382,8 +411,9 @@ def report_lease_result(
 ) -> dict[str, Any]:
     """Report bounded lease execution results to `POST /v1/agents/leases/{lease_id}/result`."""
     config = cfg or load_config()
+    secrets_tuple = _token_secrets(token, token_env)
     norm_status = str(task_status or "").strip() or "failed"
-    scrubbed_result = _scrub_secrets(dict(result_payload or {}))
+    scrubbed_result = _scrub_secrets(dict(result_payload or {}), secrets_tuple)
     body_payload: dict[str, Any] = {
         "status": norm_status,
         "result_status": norm_status,
@@ -408,13 +438,14 @@ def report_lease_result(
         state_dir=state_dir,
     )
     if dry_run:
-        return res
+        return _scrub_secrets(res, secrets_tuple)
+    if is_stopped(config):
+        return _stopped_response(config, "lease_result", secrets_tuple)
 
     now_utc = datetime.now(timezone.utc).isoformat(timespec="seconds")
     clean_id = res.get("lease_id")
     if clean_id and res.get("ledger_path"):
         ledger_path = Path(res["ledger_path"])
-        prev = dict(_load_lease_ledger(ledger_path)["leases"].get(clean_id) or {})
         updates: dict[str, Any] = {
             "lease_id": clean_id,
             "attempt": res.get("attempt", attempt),
@@ -434,16 +465,22 @@ def report_lease_result(
         else:
             updates.update(
                 {
-                    "reported": bool(prev.get("reported", False)),
+                    "reported": False,
                     "last_report_error": redact_text(str(res.get("error") or ""), preserve_home=True),
                     "last_report_status": res.get("status"),
                     "last_report_http_status": res.get("http_status"),
                 }
             )
-        _update_ledger_entry(ledger_path, clean_id, updates)
+        _update_ledger_entry(
+            ledger_path,
+            clean_id,
+            updates,
+            preserve_if_truthy=("reported",),
+            secret_literals=secrets_tuple,
+        )
 
     if not res.get("ok"):
-        return res
+        return _scrub_secrets(res, secrets_tuple)
 
     sdata = res.pop("server_data", {}) or {}
     res.pop("state_data", None)
@@ -454,7 +491,7 @@ def report_lease_result(
             "recorded_status": sdata.get("recorded_status") or norm_status,
         }
     )
-    return _scrub_secrets(res)
+    return _scrub_secrets(res, secrets_tuple)
 
 
 def _find_approved_for_lease(
@@ -625,7 +662,8 @@ def execute_lease(
         operation="execute",
     )
     ledger_path = paths["state_dir"] / LEASE_STATE_FILENAME
-    ledger = _load_lease_ledger(ledger_path)
+    with file_lock(ledger_path):
+        ledger = _load_lease_ledger(ledger_path)
     existing = ledger["leases"].get(clean_id)
     if isinstance(existing, dict):
         same_attempt = int(existing.get("attempt") or 0) == attempt_num
@@ -772,9 +810,13 @@ def process_lease_cycle(
                     "dry_run": False,
                     "status": "no_work",
                     "poll": poll_res,
-                }
+                },
+                secrets_tuple,
             )
         active_lease = dict(poll_res["lease"])
+
+    if is_stopped(config):
+        return _stopped_response(config, "lease_cycle", secrets_tuple)
 
     try:
         clean_id = _clean_lease_id(str(active_lease.get("lease_id") or active_lease.get("task_id") or ""))
@@ -804,8 +846,11 @@ def process_lease_cycle(
                     "attempt": attempt_num,
                     "poll": poll_res,
                     "renew": renew_res,
-                }
+                },
+                secrets_tuple,
             )
+        if is_stopped(config):
+            return _stopped_response(config, "lease_cycle", secrets_tuple)
 
     if dry_run:
         res_idem = derive_idempotency_key(agent_id, clean_id, attempt=attempt_num, operation="result")
@@ -937,14 +982,18 @@ def run_worker(
 ) -> dict[str, Any]:
     """Run bounded lease worker actions/cycles safely under STOP & enrollment controls."""
     config = cfg or load_config()
+    secrets_tuple = _token_secrets(token, token_env)
     norm_action = str(action or "run").strip().lower()
     if norm_action not in ("run", "renew", "release", "report"):
         raise ValueError(f"Unsupported lease worker action: {norm_action}")
 
     if norm_action in ("renew", "release", "report"):
+        if is_stopped(config):
+            return _stopped_response(config, f"lease_{norm_action}", secrets_tuple)
         if not lease_id:
             return _scrub_secrets(
-                {"ok": False, "status": "invalid_request", "action": norm_action, "error": f"--lease-id is required for action={norm_action}"}
+                {"ok": False, "status": "invalid_request", "action": norm_action, "error": f"--lease-id is required for action={norm_action}"},
+                secrets_tuple,
             )
         if norm_action == "renew":
             res = renew_lease(
@@ -984,7 +1033,7 @@ def run_worker(
                 state_dir=state_dir,
             )
         res["action"] = norm_action
-        return _scrub_secrets(res)
+        return _scrub_secrets(res, secrets_tuple)
 
     total_cycles = max(1, int(max_cycles))
     sleeper = sleep_fn or time.sleep
@@ -1020,6 +1069,10 @@ def run_worker(
                 break
         if lease_id is not None:
             break
+        if is_stopped(config):
+            overall_ok = False
+            final_status = "stopped"
+            break
         if idx < total_cycles and float(interval_seconds) > 0:
             sleeper(float(interval_seconds))
 
@@ -1033,7 +1086,8 @@ def run_worker(
             "cycles_completed": len(history),
             "last_cycle": history[-1]["result"] if history else None,
             "cycles": history,
-        }
+        },
+        secrets_tuple,
     )
 
 
@@ -1103,26 +1157,50 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     cfg = load_config()
-    cycles = 1 if args.once else max(1, int(args.max_cycles))
-    res = run_worker(
-        action=args.action,
-        lease_id=args.lease_id,
-        max_cycles=cycles,
-        interval_seconds=float(args.interval),
-        reason=args.reason,
-        extend_seconds=int(args.extend_seconds),
-        renew_before_exec=bool(args.renew_before_exec),
-        release_on_failure=bool(args.release_on_failure),
-        endpoint=args.endpoint,
-        token=args.token,
-        token_env=args.token_env,
-        dry_run=bool(args.dry_run),
-        timeout_seconds=float(args.timeout),
-        cfg=cfg,
-        state_dir=args.state_dir,
-    )
+    want_json = bool(args.json)
+    resolved_tok = _resolve_session_token(args.token, args.token_env) or ""
+    secret_literals = tuple(s for s in (args.token or "", resolved_tok) if s)
 
-    if args.json:
+    try:
+        cycles = 1 if args.once else int(args.max_cycles)
+        if cycles < 1:
+            raise ValueError("--max-cycles must be >= 1.")
+        timeout_val = float(args.timeout)
+        if timeout_val <= 0:
+            raise ValueError("--timeout must be greater than 0.")
+        extend_val = int(args.extend_seconds)
+        if extend_val < 1:
+            raise ValueError("--extend-seconds must be >= 1.")
+        interval_val = float(args.interval)
+        if interval_val < 0:
+            raise ValueError("--interval must be >= 0.")
+
+        res = run_worker(
+            action=args.action,
+            lease_id=args.lease_id,
+            max_cycles=cycles,
+            interval_seconds=interval_val,
+            reason=args.reason,
+            extend_seconds=extend_val,
+            renew_before_exec=bool(args.renew_before_exec),
+            release_on_failure=bool(args.release_on_failure),
+            endpoint=args.endpoint,
+            token=args.token,
+            token_env=args.token_env,
+            dry_run=bool(args.dry_run),
+            timeout_seconds=timeout_val,
+            cfg=cfg,
+            state_dir=args.state_dir,
+        )
+    except ValueError as exc:
+        err = _scrub_secrets(
+            {"ok": False, "status": "invalid_request", "error": str(exc)},
+            secret_literals,
+        )
+        print(json.dumps(err, indent=2, ensure_ascii=False) if want_json else f"ERROR: {err['error']}")
+        return 1
+
+    if want_json:
         print(json.dumps(res, indent=2, ensure_ascii=False))
     else:
         print(format_worker_summary(res))
