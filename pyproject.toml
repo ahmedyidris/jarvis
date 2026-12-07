@@ -53,6 +53,7 @@ jarvis-propose = "jarvis.self_improve:main"
 jarvis-sec-audit = "jarvis.security_audit:main"
 jarvis-status = "jarvis.project_status:main"
 jarvis-dashboard = "jarvis.web_dashboard:main"
+jarvis-worker = "jarvis.lease_worker:main"
 
 [tool.setuptools.packages.find]
 where = ["."]
