@@ -537,6 +537,49 @@ def daily_money_line(
     return format_daily_line(get_daily_summary(cfg, db_path=db_path, now_dt=now_dt))
 
 
+def get_proof_ladder(cfg: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Read pipeline runs, campaign clips, posts, submissions, views, and payouts from ledgers."""
+    from .campaign import resolve_campaigns_root
+    from .posts import list_posts
+
+    config = cfg or load_config()
+    data_dir = get_path(config, "data_dir")
+    campaigns_root = resolve_campaigns_root(config)
+    batch_runs = sum(1 for p in data_dir.glob("clip_batch_manifest_*.json") if p.name != "clip_batch_manifest_latest.json")
+    camp_files = list(campaigns_root.glob("*/clips.json")) if campaigns_root.is_dir() else []
+    campaign_clips = 0
+    for cf in camp_files:
+        try:
+            d = json.loads(cf.read_text(encoding="utf-8"))
+            if isinstance(d, dict):
+                campaign_clips += int(d.get("ready_count") or sum(1 for c in (d.get("clips") or []) if isinstance(c, dict) and c.get("passed_rules")))
+        except (OSError, json.JSONDecodeError, TypeError, ValueError):
+            pass
+
+    db_camp_clips = submitted = paid = 0
+    db_file = resolve_db_path(config)
+    if db_file.is_file():
+        with sqlite3.connect(f"file:{db_file}?mode=ro", uri=True) as conn:
+            row = conn.execute(
+                "SELECT COALESCE(SUM(campaign_id IS NOT NULL OR clip_path LIKE '%/campaigns/%'),0),"
+                " COALESCE(SUM(status IN ('submitted','paid')),0), COALESCE(SUM(status='paid'),0) FROM clips"
+            ).fetchone()
+            db_camp_clips, submitted, paid = int(row[0]), int(row[1]), int(row[2])
+
+    posts_info = list_posts(config)
+    posted = sum(1 for p in posts_info["posts"] if str(p.get("status") or "posted") != "not_posted")
+    views_counted = int(posts_info.get("total_views", 0))
+    actions = ((posted, "post one clip"), (submitted, "submit one posted clip"), (views_counted, "record views on one posted clip"), (paid, "mark one submitted clip paid"))
+    next_action = next((msg for val, msg in actions if val == 0), "post and submit next campaign clip")
+    return {"pipeline_runs": batch_runs + len(camp_files), "real_campaign_clip_made": max(campaign_clips, db_camp_clips) > 0, "posted": posted, "submitted": submitted, "views_counted": views_counted, "paid": paid, "next_human_action": next_action}
+
+
+def format_proof_ladder(ladder: dict[str, Any]) -> str:
+    """Format the two-block Proof Ladder and NEXT HUMAN ACTION summary."""
+    rows = [("pipeline runs", int(ladder.get("pipeline_runs", 0))), ("real campaign clip made", "yes" if ladder.get("real_campaign_clip_made") else "no"), ("posted", int(ladder.get("posted", 0))), ("submitted", int(ladder.get("submitted", 0))), ("views counted", int(ladder.get("views_counted", 0))), ("paid", int(ladder.get("paid", 0)))]
+    return "\n".join(["Proof Ladder:", *(f"  - {k}: {v}" for k, v in rows), f"NEXT HUMAN ACTION: {ladder.get('next_human_action', 'post one clip')}"])
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Jarvis SQLite campaign, clip, and submission ledger")
     sub = parser.add_subparsers(dest="cmd")

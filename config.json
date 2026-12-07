@@ -21,10 +21,18 @@
     "max_retries": 3,
     "backoff_base_seconds": 1.5,
     "temperature": 0.2,
-    "max_tokens": 512
+    "max_tokens": 512,
+    "circuit_breaker": {
+      "failure_threshold": 3,
+      "cooldown_seconds": 300,
+      "daily_caps": {
+        "gemini": 200,
+        "groq": 500
+      }
+    }
   },
   "clips": {
-    "whisper_model": "base",
+    "whisper_model": "base.en",
     "whisper_fallback_model": "tiny",
     "whisper_compute_type": "int8",
     "whisper_device": "cpu",
@@ -100,6 +108,17 @@
           "jarvis.digest"
         ],
         "enabled": true
+      },
+      {
+        "name": "weekly_posts_summary",
+        "interval_minutes": 10080,
+        "command": [
+          "{python}",
+          "-m",
+          "jarvis.posts",
+          "--weekly"
+        ],
+        "enabled": false
       }
     ]
   },
@@ -145,7 +164,16 @@
     "piper_arabic_voice": "ar_JO-kareem-medium",
     "piper_voices_dir": "~/.local/share/piper-tts/voices",
     "record_seconds": 6,
-    "sample_rate": 16000
+    "sample_rate": 16000,
+    "enabled": false,
+    "stt_provider": "groq",
+    "groq_stt_model": "whisper-large-v3",
+    "wake_word": "",
+    "accent": "",
+    "gender": ""
+  },
+  "weather": {
+    "city": "Cairo"
   },
   "autonomy": {
     "daily_max_proposals": 3,

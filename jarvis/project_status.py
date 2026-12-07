@@ -15,9 +15,10 @@ from typing import Any, Callable
 import xml.etree.ElementTree as ET
 
 from jarvis import queue as task_queue
+from jarvis.brain import format_provider_health_line, get_provider_health_summary
 from jarvis.config import ensure_runtime_dirs, get_path, load_config
 from jarvis.health import read_disk_status
-from jarvis.money import format_daily_line, get_daily_summary
+from jarvis.money import format_daily_line, format_proof_ladder, get_daily_summary, get_proof_ladder
 from jarvis.providers.gemini import GeminiProvider, GeminiProviderError
 from jarvis.safety import is_stopped, read_meminfo, redact_text
 
@@ -371,11 +372,15 @@ def collect_project_status(
     failed_today = sum(1 for t in today_tasks if t.get("status") == "failed")
     waiting_approval = sum(1 for t in tasks if t.get("status") == "waiting_approval")
     money_summary = get_daily_summary(config)
+    proof_ladder = get_proof_ladder(config)
+    provider_health = get_provider_health_summary(config)
 
     return {
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "tests_verified": test_results is not None,
         "weighted_completion_pct": earned_pct,
+        "proof_ladder": proof_ladder,
+        "provider_health": provider_health,
         "phases": phases,
         "test_count": test_count,
         "git": git_info,
@@ -409,11 +414,14 @@ def format_project_status(status: dict[str, Any]) -> str:
     tests_line = str(t_count) if t_count is not None else "skipped inside test run"
 
     if status.get("tests_verified"):
-        header = f"=== JARVIS TEST-VERIFIED CHECKLIST ({status.get('weighted_completion_pct', 0)}% passing) ==="
+        header = "=== JARVIS TEST-VERIFIED CHECKLIST ==="
     else:
-        header = "=== JARVIS FILE CHECKLIST ONLY (tests not run; 0% verified) ==="
+        header = "=== JARVIS FILE CHECKLIST ONLY (tests not run) ==="
 
+    ladder_block = format_proof_ladder(status.get("proof_ladder") or {})
     lines = [
+        ladder_block,
+        "",
         header,
         f"Branch: {git.get('branch', 'unknown')} | Last commit: {git.get('last_commit', 'unknown')}",
         f"Tests: {tests_line} | jarvisd: {daemon_state} | STOP file: {'ACTIVE' if status.get('kill_switch_stopped') else 'clear'}",
@@ -425,11 +433,12 @@ def format_project_status(status: dict[str, Any]) -> str:
             f"waiting_approval={tasks.get('waiting_approval', 0)}"
         ),
         str(status.get("money_line") or format_daily_line(status.get("money") or {})),
+        format_provider_health_line(status.get("provider_health") or {}),
         "Phase Checklist:",
     ]
     for p in status.get("phases", []):
         lines.append(
-            f"  - [{p['status']}] {p['phase']} ({p['earned']}%/{p['weight']}%, {p.get('tests_passed', 0)}/{p.get('tests_total', 0)} tests)"
+            f"  - [{p['status']}] {p['phase']} ({p.get('tests_passed', 0)}/{p.get('tests_total', 0)} tests)"
         )
     return "\n".join(lines)
 

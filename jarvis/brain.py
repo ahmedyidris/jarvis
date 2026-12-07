@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import dataclass
+from datetime import datetime, timezone
 import json
 import logging
 import os
@@ -16,11 +17,12 @@ import re
 import socket
 import stat
 import time
-from typing import Any
+from typing import Any, Callable
 import urllib.error
 import urllib.request
 
 from jarvis.config import get_path, load_config, setup_logger
+from jarvis.safety import redact_text, sanitize_record
 from jarvis.providers.gemini import (
     GEMINI_MODEL,
     GeminiMissingKeyError,
@@ -215,15 +217,124 @@ def extract_json_payload(text: str) -> dict[str, Any] | list[Any] | None:
     return None
 
 
+DEFAULT_BREAKER_THRESHOLD = 3
+DEFAULT_BREAKER_COOLDOWN_SECONDS = 300.0
+DEFAULT_DAILY_CAPS = {"gemini": 200, "groq": 500}
+
+
+def resolve_provider_health_path(cfg: dict[str, Any] | None = None) -> Path:
+    config = cfg or load_config()
+    return get_path(config, "data_dir") / "provider_health.json"
+
+
+def _breaker_cfg(cfg: dict[str, Any]) -> tuple[int, float, dict[str, int]]:
+    cb = (cfg.get("brain") or {}).get("circuit_breaker") or {}
+    threshold = max(1, int(cb.get("failure_threshold", DEFAULT_BREAKER_THRESHOLD)))
+    cooldown = max(1.0, float(cb.get("cooldown_seconds", DEFAULT_BREAKER_COOLDOWN_SECONDS)))
+    raw_caps = cb.get("daily_caps") if isinstance(cb.get("daily_caps"), dict) else {}
+    caps = {k: int(raw_caps.get(k, v)) for k, v in DEFAULT_DAILY_CAPS.items()}
+    return threshold, cooldown, caps
+
+
+def _load_provider_health(cfg: dict[str, Any]) -> dict[str, Any]:
+    path = resolve_provider_health_path(cfg)
+    if not path.is_file():
+        return {}
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        return raw if isinstance(raw, dict) else {}
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def _save_provider_health(cfg: dict[str, Any], state: dict[str, Any]) -> None:
+    path = resolve_provider_health_path(cfg)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(sanitize_record(state, preserve_home=True), indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _normalize_provider_entry(entry: Any, today: str) -> dict[str, Any]:
+    rec = dict(entry) if isinstance(entry, dict) else {}
+    if rec.get("date") != today:
+        rec["date"] = today
+        rec["calls_today"] = 0
+    return {
+        "date": today,
+        "calls_today": int(rec.get("calls_today") or 0),
+        "consecutive_failures": int(rec.get("consecutive_failures") or 0),
+        "cooldown_until_epoch": float(rec.get("cooldown_until_epoch") or 0.0),
+        "cooldown_until_iso": rec.get("cooldown_until_iso"),
+        "last_status": rec.get("last_status") or "idle",
+        "last_error": rec.get("last_error"),
+    }
+
+
+def get_provider_health_summary(
+    cfg: dict[str, Any] | None = None,
+    *,
+    now_epoch: float | None = None,
+) -> dict[str, dict[str, Any]]:
+    """Return per-provider daily calls, caps, failures, and active cooldown remaining."""
+    config = cfg or load_config()
+    now = time.time() if now_epoch is None else float(now_epoch)
+    today = datetime.fromtimestamp(now, tz=timezone.utc).strftime("%Y-%m-%d")
+    _, _, caps = _breaker_cfg(config)
+    state = _load_provider_health(config)
+    summary: dict[str, dict[str, Any]] = {}
+    for pname in ("gemini", "groq"):
+        rec = _normalize_provider_entry(state.get(pname), today)
+        rem = max(0, int(round(rec["cooldown_until_epoch"] - now))) if rec["cooldown_until_epoch"] > now else 0
+        cap = int(caps.get(pname, 0))
+        summary[pname] = {
+            "date": today,
+            "calls_today": rec["calls_today"],
+            "daily_cap": cap,
+            "cap_reached": bool(cap > 0 and rec["calls_today"] >= cap),
+            "consecutive_failures": rec["consecutive_failures"],
+            "cooling_down": rem > 0,
+            "cooldown_remaining_s": rem,
+            "cooldown_until_iso": rec["cooldown_until_iso"] if rem > 0 else None,
+            "last_status": rec["last_status"],
+        }
+    return summary
+
+
+def format_provider_health_line(summary: dict[str, dict[str, Any]]) -> str:
+    """Format compact provider daily call counts and active cooldowns for ./jarvis-status."""
+    parts: list[str] = []
+    for pname in ("gemini", "groq"):
+        info = summary.get(pname) or {}
+        calls = int(info.get("calls_today", 0))
+        cap = int(info.get("daily_cap", 0))
+        cap_txt = f"{calls}/{cap}" if cap > 0 else str(calls)
+        if info.get("cooling_down"):
+            state_txt = f"cooldown {int(info.get('cooldown_remaining_s', 0))}s"
+        elif info.get("cap_reached"):
+            state_txt = "cap_hit"
+        else:
+            state_txt = "ok"
+        parts.append(f"{pname}={cap_txt} ({state_txt})")
+    return "Providers: " + ", ".join(parts)
+
+
 class GroqBrain:
     """Resilient brain client registered in order: gemini -> groq -> local fallback."""
 
-    def __init__(self, cfg: dict[str, Any] | None = None, logger: logging.Logger | None = None):
+    def __init__(
+        self,
+        cfg: dict[str, Any] | None = None,
+        logger: logging.Logger | None = None,
+        *,
+        clock_fn: Callable[[], float] | None = None,
+    ):
         self.cfg = cfg or load_config()
         self.logger = logger or setup_logger(
             "jarvis.brain",
             get_path(self.cfg, "logs_dir") / "brain.log",
         )
+        self.clock_fn = clock_fn or time.time
         brain_cfg = self.cfg.get("brain", {})
         self.endpoint = str(
             brain_cfg.get("endpoint", "https://api.groq.com/openai/v1/chat/completions")
@@ -483,6 +594,64 @@ class GroqBrain:
             latency_ms=last_latency_ms,
         )
 
+    def _provider_has_key(self, provider_name: str) -> bool:
+        if provider_name == "gemini":
+            return bool(load_gemini_api_key(self.cfg, logger=self.logger, create_template=False))
+        if provider_name == "groq":
+            return bool(load_groq_api_key(self.cfg, logger=self.logger, create_template=False))
+        return False
+
+    def _record_call_and_check_gate(self, provider_name: str, now: float) -> tuple[bool, str | None]:
+        today = datetime.fromtimestamp(now, tz=timezone.utc).strftime("%Y-%m-%d")
+        _, _, caps = _breaker_cfg(self.cfg)
+        state = _load_provider_health(self.cfg)
+        rec = _normalize_provider_entry(state.get(provider_name), today)
+        cap = int(caps.get(provider_name, 0))
+        if cap > 0 and rec["calls_today"] >= cap:
+            state[provider_name] = rec
+            _save_provider_health(self.cfg, state)
+            return False, f"{provider_name} skipped: daily cap reached ({rec['calls_today']}/{cap})"
+        if rec["cooldown_until_epoch"] > now:
+            rem = max(1, int(round(rec["cooldown_until_epoch"] - now)))
+            state[provider_name] = rec
+            _save_provider_health(self.cfg, state)
+            return False, f"{provider_name} skipped: cooling down ({rem}s remaining)"
+        if rec["cooldown_until_epoch"] and rec["cooldown_until_epoch"] <= now:
+            rec["cooldown_until_epoch"] = 0.0
+            rec["cooldown_until_iso"] = None
+        rec["calls_today"] += 1
+        state[provider_name] = rec
+        _save_provider_health(self.cfg, state)
+        return True, None
+
+    def _record_provider_outcome(self, provider_name: str, res: BrainResult, now: float) -> None:
+        today = datetime.fromtimestamp(now, tz=timezone.utc).strftime("%Y-%m-%d")
+        threshold, cooldown_s, _ = _breaker_cfg(self.cfg)
+        state = _load_provider_health(self.cfg)
+        rec = _normalize_provider_entry(state.get(provider_name), today)
+        if res.ok:
+            rec["consecutive_failures"] = 0
+            rec["cooldown_until_epoch"] = 0.0
+            rec["cooldown_until_iso"] = None
+            rec["last_status"] = "ok"
+            rec["last_error"] = None
+        else:
+            rec["consecutive_failures"] += 1
+            rec["last_status"] = "error"
+            rec["last_error"] = redact_text(str(res.error or ""))[:200]
+            if rec["consecutive_failures"] >= threshold:
+                until = now + cooldown_s
+                rec["cooldown_until_epoch"] = round(until, 3)
+                rec["cooldown_until_iso"] = datetime.fromtimestamp(until, tz=timezone.utc).isoformat()
+                self.logger.warning(
+                    "Provider %s tripped circuit breaker after %d failures; cooling down for %ds",
+                    provider_name,
+                    rec["consecutive_failures"],
+                    int(cooldown_s),
+                )
+        state[provider_name] = rec
+        _save_provider_health(self.cfg, state)
+
     def chat(
         self,
         messages: list[dict[str, str]],
@@ -498,15 +667,28 @@ class GroqBrain:
         total_attempts = 0
 
         for provider_name in self.provider_order:
-            if provider_name == "gemini":
-                res = self._chat_gemini(messages, json_mode=json_mode, temperature=temp, max_tokens=tokens)
-            elif provider_name == "groq":
-                res = self._chat_groq(messages, json_mode=json_mode, temperature=temp, max_tokens=tokens)
-            elif provider_name == "local":
+            if provider_name == "local":
                 break
-            else:
+            if provider_name not in ("gemini", "groq"):
+                continue
+            if not self._provider_has_key(provider_name):
+                errors.append(f"{provider_name.upper()}_API_KEY not configured.")
                 continue
 
+            now = self.clock_fn()
+            allowed, skip_reason = self._record_call_and_check_gate(provider_name, now)
+            if not allowed:
+                self.logger.info("%s; degrading to next provider.", skip_reason)
+                if skip_reason:
+                    errors.append(skip_reason)
+                continue
+
+            if provider_name == "gemini":
+                res = self._chat_gemini(messages, json_mode=json_mode, temperature=temp, max_tokens=tokens)
+            else:
+                res = self._chat_groq(messages, json_mode=json_mode, temperature=temp, max_tokens=tokens)
+
+            self._record_provider_outcome(provider_name, res, self.clock_fn())
             total_attempts += res.attempts
             if res.ok:
                 res.attempts = total_attempts
