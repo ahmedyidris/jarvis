@@ -15,9 +15,9 @@ from unittest import mock
 import urllib.error
 import urllib.request
 
-from jarvis import diagnostics, web_dashboard
+from jarvis import approvals, diagnostics, web_dashboard
 from jarvis.config import load_config, setup_logger
-from jarvis.safety import KillSwitchActiveError
+from jarvis.safety import KillSwitchActiveError, verify_audit_chain
 
 
 def _temp_cfg(base_dir: Path) -> dict:
@@ -351,6 +351,130 @@ class DiagnosticsEngineTests(unittest.TestCase):
         finally:
             srv_remote.shutdown()
             srv_remote.server_close()
+
+    def test_queue_clean_and_idempotent_post_approval_remediation_executor(self) -> None:
+        repo_root = Path(__file__).resolve().parents[1]
+        cli = repo_root / "jarvis-diag"
+        raw_cfg = json.loads((repo_root / "config.json").read_text(encoding="utf-8"))
+        isolated = copy.deepcopy(raw_cfg)
+        isolated["paths"] = {
+            "jarvis_home": str(self.tmp),
+            "clips_root": str(self.tmp / "clips_root"),
+            "clips_inbox": str(self.tmp / "inbox"),
+            "clips_drafts": str(self.tmp / "drafts"),
+            "clips_done": str(self.tmp / "done"),
+            "logs_dir": "logs",
+            "data_dir": "data",
+            "approvals_pending_dir": "approvals/pending",
+            "approvals_approved_dir": "approvals/approved",
+            "memory_dir": "data/memory",
+            "stop_file": "STOP",
+            "env_file": str(self.tmp / "config" / ".env"),
+        }
+        cfg_file = self.tmp / "config.json"
+        cfg_file.write_text(json.dumps(isolated, indent=2), encoding="utf-8")
+
+        tmp_file = self.tmp / "scratch" / "clean_me.tmp"
+        tmp_file.parent.mkdir(parents=True, exist_ok=True)
+        tmp_file.write_bytes(b"x" * 100)
+        pycache_dir = self.tmp / "pkg" / "__pycache__"
+        pycache_dir.mkdir(parents=True, exist_ok=True)
+        pyc_file = pycache_dir / "mod.pyc"
+        pyc_file.write_bytes(b"y" * 50)
+        keep_db = self.tmp / "data" / "money.db"
+        keep_db.write_bytes(b"z" * 40)
+
+        env = dict(os.environ)
+        env["JARVIS_CONFIG"] = str(cfg_file)
+        env["PYTHONPATH"] = str(repo_root)
+
+        # 1) ./jarvis-diag --queue-clean scans in dry-run mode and queues approval without deleting files
+        p_q = subprocess.run(
+            [str(cli), "--queue-clean", "--json"],
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=20,
+        )
+        self.assertEqual(p_q.returncode, 0, p_q.stderr)
+        q_data = json.loads(p_q.stdout)
+        self.assertTrue(q_data["ok"])
+        self.assertTrue(q_data["dry_run"])
+        self.assertEqual(q_data["deleted"], 0)
+        self.assertTrue(q_data["queued"])
+        self.assertEqual(q_data["candidate_count"], 2)
+        self.assertEqual(q_data["reclaimable_bytes"], 150)
+        req_id = q_data["approval_id"]
+        self.assertTrue(tmp_file.is_file())
+        self.assertTrue(pyc_file.is_file())
+
+        # 2) Explicit human approval deletes ONLY validated files, computes bytes, and hash-chains audit log
+        res1 = approvals.approve_request(req_id, cfg=self.cfg, actor="cli")
+        self.assertTrue(res1["ok"])
+        self.assertTrue(res1["executed"])
+        self.assertEqual(res1["result"]["deleted_count"], 2)
+        self.assertEqual(res1["result"]["reclaimed_bytes"], 150)
+        self.assertFalse(tmp_file.exists())
+        self.assertFalse(pyc_file.exists())
+        self.assertTrue(keep_db.is_file())
+
+        chain = verify_audit_chain(self.tmp / "logs" / "actions.jsonl")
+        self.assertTrue(chain["ok"])
+        self.assertEqual(chain["status"], "verified")
+
+        # 3) Re-approving same ID is strictly idempotent
+        res2 = approvals.approve_request(req_id, cfg=self.cfg, actor="cli")
+        self.assertTrue(res2["ok"])
+        self.assertFalse(res2["executed"])
+        self.assertTrue(res2["already_executed"])
+
+    def test_clean_safe_targets_blocks_stop_and_refuses_tampered_or_disallowed_paths(self) -> None:
+        valid_tmp = self.tmp / "scratch" / "valid_victim.tmp"
+        valid_tmp.parent.mkdir(parents=True, exist_ok=True)
+        valid_tmp.write_bytes(b"v" * 20)
+
+        # 1) STOP blocks both approval execution and --queue-clean
+        pending_stop = approvals.request_approval(
+            "clean_safe_targets",
+            "test",
+            "Clean valid temp under STOP",
+            {"paths": [str(valid_tmp)]},
+            cfg=self.cfg,
+        )
+        (self.tmp / "STOP").write_text("stop\n", encoding="utf-8")
+        with self.assertRaises(KillSwitchActiveError):
+            approvals.approve_request(pending_stop.stem, cfg=self.cfg, actor="cli")
+        self.assertTrue(valid_tmp.is_file())
+        (self.tmp / "STOP").unlink()
+
+        # 2) Tampered / disallowed / symlink / non-cleanable payloads are refused upfront WITHOUT deleting siblings
+        sym_tmp = self.tmp / "scratch" / "sym.tmp"
+        sym_tmp.symlink_to("/etc/passwd")
+        non_clean_db = self.tmp / "data" / "precious.db"
+        non_clean_db.write_bytes(b"db")
+
+        for bad_path in (
+            "/etc/passwd",
+            f"{self.tmp}/../../etc/hosts",
+            str(sym_tmp),
+            str(non_clean_db),
+            str(self.tmp / "approvals" / "pending" / "item.tmp"),
+        ):
+            with self.subTest(bad_path=bad_path):
+                tampered_req = approvals.request_approval(
+                    "clean_safe_targets",
+                    "test",
+                    "Tampered cleanup request",
+                    {"paths": [str(valid_tmp), bad_path]},
+                    cfg=self.cfg,
+                )
+                res = approvals.approve_request(tampered_req.stem, cfg=self.cfg, actor="cli")
+                self.assertFalse(res["ok"])
+                self.assertFalse(res["executed"])
+                self.assertEqual(res["status"], "failed")
+                # Even valid sibling file MUST remain untouched when any path in payload fails validation
+                self.assertTrue(valid_tmp.is_file())
+                self.assertTrue(non_clean_db.is_file())
 
 
 if __name__ == "__main__":
