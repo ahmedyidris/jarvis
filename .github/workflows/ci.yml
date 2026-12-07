@@ -1,0 +1,74 @@
+name: Jarvis CI
+
+on:
+  push:
+    branches: [main, autonomy-1206]
+  pull_request:
+
+jobs:
+  offline-security-and-tests:
+    name: Offline Tests & Secret Scan (Python 3.11)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install minimal CI test runner
+        run: python -m pip install --upgrade pip && pip install pytest==9.1.1
+
+      - name: Lightweight secret-pattern grep check
+        run: |
+          set -euo pipefail
+          # Scan tracked config/docs/workflows/scripts (excluding third-party skills and synthetic test suites)
+          TARGETS=$(git ls-files | grep -E '^(config\.json|config/|docs/|\.github/|tests/fixtures/|[^/]+\.(md|txt|yml|yaml|json|sh)$)' | grep -vE '^(skills/|tests/test_)' || true)
+          if [ -z "$TARGETS" ]; then
+            echo "No targets to scan"
+            exit 0
+          fi
+          FOUND=0
+          for f in $TARGETS; do
+            [ -f "$f" ] || continue
+            MATCHES=$(grep -nE '(gsk_[A-Za-z0-9_-]{8,}|AIza[A-Za-z0-9_-]{12,}|(^|[^A-Za-z0-9_-])sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{16,}|jdb_[A-Za-z0-9_-]{12,}|https?://api\.telegram\.org/bot[^/\s\"'\'']{10,}|Bearer[[:space:]]+[A-Za-z0-9._-]{16,})' "$f" \
+              | grep -vE '(\[REDACTED\]|your_real_key_here|your_groq_api_key_here|your_gemini_api_key_here|your_telegram_bot_token_here|your_dashboard_token_here|your_numeric_chat_id_here)' || true)
+            if [ -n "$MATCHES" ]; then
+              echo "::error file=$f::Potential raw secret pattern detected"
+              FOUND=1
+            fi
+          done
+          if [ "$FOUND" -ne 0 ]; then
+            exit 1
+          fi
+          echo "Secret grep scan passed cleanly."
+
+      - name: Shell syntax & self-audit check
+        run: |
+          set -euo pipefail
+          for script in jarvis-* *.sh; do
+            [ -f "$script" ] || continue
+            bash -n "$script"
+          done
+          ./jarvis-sec-audit --json >/dev/null
+          echo "Shell syntax and ./jarvis-sec-audit passed."
+
+      - name: Run offline stdlib test suites
+        run: |
+          python -m pytest -v \
+            tests/test_jarvis_autonomy.py \
+            tests/test_jarvis_breaker.py \
+            tests/test_jarvis_core.py \
+            tests/test_jarvis_dashboard.py \
+            tests/test_jarvis_diagnostics.py \
+            tests/test_jarvis_executors.py \
+            tests/test_jarvis_gate.py \
+            tests/test_jarvis_money.py \
+            tests/test_jarvis_rag.py \
+            tests/test_jarvis_resilience.py \
+            tests/test_jarvis_security.py \
+            tests/test_jarvis_self_improve.py \
+            tests/test_jarvis_telegram.py

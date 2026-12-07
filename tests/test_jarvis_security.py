@@ -264,6 +264,30 @@ class SecurityHardeningTests(unittest.TestCase):
         self.assertIn("[FAIL] env_permissions", p_fail.stdout)
         self.assertNotIn(secret_tok, p_fail.stdout)
 
+    def test_security_md_and_github_ci_workflow_present_and_clean(self) -> None:
+        repo_root = Path(__file__).resolve().parents[1]
+        sec_md = repo_root / "SECURITY.md"
+        ci_yml = repo_root / ".github" / "workflows" / "ci.yml"
+        self.assertTrue(sec_md.is_file())
+        self.assertTrue(ci_yml.is_file())
+
+        sec_txt = sec_md.read_text(encoding="utf-8")
+        for marker in ("Threat Model", "Trust Boundaries", "approvals.py", "Secret-Handling", "Reporting a Vulnerability"):
+            self.assertIn(marker, sec_txt)
+
+        ci_txt = ci_yml.read_text(encoding="utf-8")
+        self.assertIn('python-version: "3.11"', ci_txt)
+        self.assertIn("pull_request:", ci_txt)
+        self.assertIn("pytest", ci_txt)
+        self.assertIn("jarvis-sec-audit", ci_txt)
+
+        real_audit = security_audit.run_security_audit(
+            self.cfg,
+            repo_root=repo_root,
+        )
+        tracked_chk = {c["name"]: c for c in real_audit["checks"]}["tracked_config_docs_secrets"]
+        self.assertEqual(tracked_chk["status"], "pass", tracked_chk)
+
 
 if __name__ == "__main__":
     unittest.main()
