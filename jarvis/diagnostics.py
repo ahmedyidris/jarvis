@@ -18,7 +18,9 @@ import subprocess
 import sys
 import time
 from typing import Any
+import uuid
 
+from jarvis.approvals import require_or_queue
 from jarvis.config import get_path, load_config
 from jarvis.health import read_disk_status
 from jarvis.rag import get_rag_status
@@ -650,6 +652,101 @@ def _validate_clean_root(raw_root: str | Path, cfg: dict[str, Any]) -> Path:
     return resolved
 
 
+def _classify_cleanable_file(
+    fpath: Path,
+    *,
+    logs_dir_res: Path,
+    cutoff_ts: float,
+    require_existing_for_log_age: bool = True,
+) -> str | None:
+    """Classify a candidate file into 'pycache', 'temp_files', 'stale_logs', or None."""
+    if fpath.is_symlink():
+        return None
+    cur = fpath.parent
+    # Protected directory components never qualify
+    if any(part in _PROTECTED_DIR_NAMES or part == "config" for part in fpath.parts):
+        return None
+    if "__pycache__" in cur.parts:
+        return "pycache"
+
+    name = fpath.name
+    lower = name.lower()
+    if lower.endswith((".tmp", ".temp", ".bak", ".swp")) or name.endswith("~"):
+        return "temp_files"
+
+    in_logs_tree = cur.resolve(strict=False) == logs_dir_res or _is_within(cur, logs_dir_res) or cur.name == "logs"
+    if in_logs_tree and (lower.endswith(".log") or ".log." in lower):
+        if fpath.exists():
+            try:
+                mtime = fpath.lstat().st_mtime
+            except OSError:
+                return None
+            return "stale_logs" if mtime < cutoff_ts else None
+        return None if require_existing_for_log_age else "stale_logs"
+    return None
+
+
+def validate_cleanable_file(
+    raw_path: str | Path,
+    cfg: dict[str, Any] | None = None,
+    *,
+    max_age_days: int = 14,
+    now_ts: float | None = None,
+) -> Path:
+    """Re-validate a single file path against STOP, symlink, containment, and safe-target rules."""
+    config = cfg or load_config()
+    raw_expanded = Path(os.path.expanduser(str(raw_path)))
+    if ".." in raw_expanded.parts:
+        raise UnsafeRootError(
+            f"Refusing path traversal '..': {redact_text(str(raw_path), preserve_home=True)}"
+        )
+    if raw_expanded.is_symlink():
+        raise UnsafeRootError(
+            f"Refusing symlink target: {redact_text(str(raw_expanded), preserve_home=True)}"
+        )
+
+    resolved = _validate_clean_root(raw_expanded, config)
+
+    # Reject symlinked intermediate directories inside any allowed root
+    for base in _allowed_clean_roots(config):
+        rel: Path | None = None
+        for root_cand in (base, Path(os.path.expanduser(str(base)))):
+            try:
+                rel = raw_expanded.relative_to(root_cand)
+                base_start = root_cand
+                break
+            except ValueError:
+                continue
+        if rel is not None:
+            cur = base_start
+            for part in rel.parts:
+                cur = cur / part
+                if cur.is_symlink():
+                    raise UnsafeRootError(
+                        f"Refusing symlink path component: {redact_text(str(cur), preserve_home=True)}"
+                    )
+            break
+
+    if any(part in _PROTECTED_DIR_NAMES or part == "config" for part in resolved.parts):
+        raise UnsafeRootError(
+            f"Refusing protected directory target: {redact_text(str(resolved), preserve_home=True)}"
+        )
+
+    cutoff_ts = (now_ts if now_ts is not None else time.time()) - max(0, int(max_age_days)) * 86400
+    logs_dir_res = get_path(config, "logs_dir").resolve(strict=False)
+    category = _classify_cleanable_file(
+        resolved,
+        logs_dir_res=logs_dir_res,
+        cutoff_ts=cutoff_ts,
+        require_existing_for_log_age=False,
+    )
+    if category is None:
+        raise UnsafeRootError(
+            f"Refusing non-cleanable or unsafe file target: {redact_text(str(resolved), preserve_home=True)}"
+        )
+    return resolved
+
+
 def scan_cleanable_targets(
     cfg: dict[str, Any] | None = None,
     *,
@@ -755,23 +852,18 @@ def scan_cleanable_targets(
             if len(candidates) >= max_items:
                 break
 
-            in_logs_tree = cur.resolve(strict=False) == logs_dir_res or _is_within(cur, logs_dir_res) or cur.name == "logs"
             for fname in filenames:
                 if len(candidates) >= max_items:
                     break
                 fpath = cur / fname
-                if fpath.is_symlink():
-                    continue
-                lower = fname.lower()
-                if lower.endswith((".tmp", ".temp", ".bak", ".swp")) or fname.endswith("~"):
-                    _record_file(fpath, "temp_files")
-                elif in_logs_tree and (lower.endswith(".log") or ".log." in lower):
-                    try:
-                        mtime = fpath.lstat().st_mtime
-                    except OSError:
-                        continue
-                    if mtime < cutoff_ts:
-                        _record_file(fpath, "stale_logs")
+                category = _classify_cleanable_file(
+                    fpath,
+                    logs_dir_res=logs_dir_res,
+                    cutoff_ts=cutoff_ts,
+                    require_existing_for_log_age=True,
+                )
+                if category is not None:
+                    _record_file(fpath, category)
 
     result = {
         "ok": True,
@@ -788,6 +880,79 @@ def scan_cleanable_targets(
         "candidates": candidates,
     }
     return sanitize_record(result, preserve_home=True)
+
+
+def queue_clean_approval(
+    cfg: dict[str, Any] | None = None,
+    *,
+    roots: list[str | Path] | None = None,
+    max_age_days: int = 14,
+    max_items: int = 500,
+    now_ts: float | None = None,
+) -> dict[str, Any]:
+    """Run a dry-run clean scan and queue a fail-closed `clean_safe_targets` approval request."""
+    config = cfg or load_config()
+    scan = scan_cleanable_targets(
+        config,
+        roots=roots,
+        max_age_days=max_age_days,
+        max_items=max_items,
+        now_ts=now_ts,
+    )
+    candidate_paths = [
+        str(c["path"])
+        for c in (scan.get("candidates") or [])
+        if "[REDACTED]" not in str(c.get("path") or "")
+    ]
+    if not candidate_paths:
+        return sanitize_record(
+            {
+                "ok": True,
+                "dry_run": True,
+                "deleted": 0,
+                "queued": False,
+                "candidate_count": 0,
+                "reclaimable_bytes": 0,
+                "message": "No cleanable targets found; nothing queued.",
+            },
+            preserve_home=True,
+        )
+
+    scan_id = f"clean_{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}_{uuid.uuid4().hex[:6]}"
+    payload = {
+        "scan_id": scan_id,
+        "paths": candidate_paths,
+        "max_age_days": int(max_age_days),
+        "reclaimable_bytes": int(scan.get("reclaimable_bytes") or 0),
+        "by_category": scan.get("by_category") or {},
+        "roots_scanned": scan.get("roots_scanned") or [],
+    }
+    desc = (
+        f"Clean {len(candidate_paths)} validated cache/temp/stale-log file(s) "
+        f"({scan.get('reclaimable_bytes', 0)} bytes)"
+    )
+    decision = require_or_queue(
+        "clean_safe_targets",
+        "jarvis-diag",
+        desc,
+        payload,
+        match_key="scan_id",
+        cfg=config,
+    )
+    return sanitize_record(
+        {
+            "ok": True,
+            "dry_run": True,
+            "deleted": 0,
+            "queued": not decision.approved,
+            "approval_id": decision.pending_file.stem if decision.pending_file else None,
+            "pending_file": str(decision.pending_file) if decision.pending_file else None,
+            "candidate_count": len(candidate_paths),
+            "reclaimable_bytes": int(scan.get("reclaimable_bytes") or 0),
+            "by_category": scan.get("by_category") or {},
+        },
+        preserve_home=True,
+    )
 
 
 def format_scan_summary(report: dict[str, Any]) -> str:
@@ -874,10 +1039,18 @@ def main(argv: list[str] | None = None) -> int:
         prog="jarvis-diag",
         description="Read-only cross-platform system diagnostics & strict dry-run cleaner.",
     )
+    parser.add_argument(
+        "--queue-clean",
+        action="store_true",
+        help="Run a dry-run cleanable scan and queue a manual clean_safe_targets approval request",
+    )
+    parser.add_argument("--json", action="store_true", help="Output report as JSON")
+    parser.add_argument("--days", type=int, default=14, help="Age threshold in days for stale logs")
+    parser.add_argument("--root", action="append", default=None, help="Allowed user/Jarvis root to scan")
     sub = parser.add_subparsers(dest="cmd")
 
     p_scan = sub.add_parser("scan", help="Scan system hardware/OS/Jarvis runtime health")
-    p_scan.add_argument("--json", action="store_true", help="Output diagnostics report as JSON")
+    p_scan.add_argument("--json", dest="sub_json", action="store_true", help="Output diagnostics report as JSON")
     p_scan.add_argument("--no-procs", action="store_true", help="Skip process memory scan")
 
     p_clean = sub.add_parser("clean", help="Dry-run scan of reclaimable caches/temp/stale logs")
@@ -887,17 +1060,52 @@ def main(argv: list[str] | None = None) -> int:
         default=True,
         help="Strict dry-run mode (always enforced; never deletes files)",
     )
-    p_clean.add_argument("--json", action="store_true", help="Output dry-run report as JSON")
-    p_clean.add_argument("--days", type=int, default=14, help="Age threshold in days for stale logs")
-    p_clean.add_argument("--root", action="append", default=None, help="Allowed user/Jarvis root to scan")
+    p_clean.add_argument(
+        "--queue-clean",
+        dest="sub_queue_clean",
+        action="store_true",
+        help="Queue a manual clean_safe_targets approval request after dry-run scan",
+    )
+    p_clean.add_argument("--json", dest="sub_json", action="store_true", help="Output dry-run report as JSON")
+    p_clean.add_argument("--days", dest="sub_days", type=int, default=None, help="Age threshold in days for stale logs")
+    p_clean.add_argument("--root", dest="sub_root", action="append", default=None, help="Allowed user/Jarvis root to scan")
 
     args = parser.parse_args(argv)
     cfg = load_config()
+    want_json = bool(args.json or getattr(args, "sub_json", False))
+    want_queue = bool(args.queue_clean or getattr(args, "sub_queue_clean", False))
+    days = getattr(args, "sub_days", None) if getattr(args, "sub_days", None) is not None else args.days
+    roots = getattr(args, "sub_root", None) if getattr(args, "sub_root", None) is not None else args.root
+
+    if want_queue:
+        try:
+            qres = queue_clean_approval(cfg, roots=roots, max_age_days=days)
+        except KillSwitchActiveError as exc:
+            err_payload = {"ok": False, "status": "stopped", "error": redact_text(str(exc), preserve_home=True)}
+            print(json.dumps(err_payload, indent=2) if want_json else f"ABORTED (STOP): {err_payload['error']}")
+            return 2
+        except UnsafeRootError as exc:
+            err_payload = {"ok": False, "status": "unsafe_root", "error": redact_text(str(exc), preserve_home=True)}
+            print(json.dumps(err_payload, indent=2) if want_json else f"REFUSED: {err_payload['error']}")
+            return 1
+
+        if want_json:
+            print(json.dumps(qres, indent=2, ensure_ascii=False))
+        else:
+            if qres.get("queued"):
+                print(
+                    f"QUEUED APPROVAL {qres.get('approval_id')} (dry_run=True, deleted=0, "
+                    f"candidates={qres.get('candidate_count')}, reclaimable_bytes={qres.get('reclaimable_bytes')})"
+                )
+            else:
+                print(qres.get("message") or "No cleanable targets found; nothing queued.")
+        return 0
+
     cmd = args.cmd or "scan"
 
     if cmd == "scan":
         report = scan_system(cfg, include_processes=not getattr(args, "no_procs", False))
-        if getattr(args, "json", False):
+        if want_json:
             print(json.dumps(report, indent=2, ensure_ascii=False))
         else:
             print(format_scan_summary(report))
@@ -907,25 +1115,25 @@ def main(argv: list[str] | None = None) -> int:
         try:
             report = scan_cleanable_targets(
                 cfg,
-                roots=args.root,
-                max_age_days=args.days,
+                roots=roots,
+                max_age_days=days,
             )
         except KillSwitchActiveError as exc:
             err_payload = {"ok": False, "status": "stopped", "error": redact_text(str(exc), preserve_home=True)}
-            if args.json:
+            if want_json:
                 print(json.dumps(err_payload, indent=2))
             else:
                 print(f"ABORTED (STOP): {err_payload['error']}")
             return 2
         except UnsafeRootError as exc:
             err_payload = {"ok": False, "status": "unsafe_root", "error": redact_text(str(exc), preserve_home=True)}
-            if args.json:
+            if want_json:
                 print(json.dumps(err_payload, indent=2))
             else:
                 print(f"REFUSED: {err_payload['error']}")
             return 1
 
-        if args.json:
+        if want_json:
             print(json.dumps(report, indent=2, ensure_ascii=False))
         else:
             print(format_clean_summary(report))

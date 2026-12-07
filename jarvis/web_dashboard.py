@@ -105,12 +105,18 @@ def ensure_dashboard_token(cfg: dict[str, Any] | None = None, *, logger: logging
 
 def _pid_is_dashboard(pid: int) -> bool:
     proc_cmd = Path(f"/proc/{pid}/cmdline")
-    if not proc_cmd.is_file():
+    if proc_cmd.is_file():
+        try:
+            cmd = proc_cmd.read_bytes().replace(b"\x00", b" ").decode("utf-8", "replace")
+            return "jarvis.web_dashboard" in cmd
+        except OSError:
+            return False
+    if Path("/proc").is_dir():
         return False
     try:
-        cmd = proc_cmd.read_bytes().replace(b"\x00", b" ").decode("utf-8", "replace")
-        return "jarvis.web_dashboard" in cmd
-    except OSError:
+        os.kill(pid, 0)
+        return True
+    except (OSError, SystemError):
         return False
 
 
@@ -528,18 +534,19 @@ def serve_dashboard(
     server.logger.info("Jarvis web dashboard listening on http://%s:%d/", server.bind_host, server.server_port)
 
     prev_term = None
-    if threading.current_thread() is threading.main_thread():
+    sigterm = getattr(signal, "SIGTERM", None)
+    if sigterm is not None and threading.current_thread() is threading.main_thread():
         def _stop_on_signal(*_args: Any) -> None:
             threading.Thread(target=server.shutdown, daemon=True).start()
-        prev_term = signal.signal(signal.SIGTERM, _stop_on_signal)
+        prev_term = signal.signal(sigterm, _stop_on_signal)
 
     try:
         server.serve_forever(poll_interval=0.5)
     except KeyboardInterrupt:
         pass
     finally:
-        if prev_term is not None:
-            signal.signal(signal.SIGTERM, prev_term)
+        if prev_term is not None and sigterm is not None:
+            signal.signal(sigterm, prev_term)
         state_path.unlink(missing_ok=True)
         server.shutdown()
         server.server_close()

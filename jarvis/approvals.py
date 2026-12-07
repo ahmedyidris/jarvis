@@ -19,7 +19,13 @@ import uuid
 
 from jarvis.config import ensure_runtime_dirs, get_path, load_config, setup_logger
 
-ALLOWED_ACTION_TYPES = ("post_public", "spend_money", "send_message", "use_login")
+ALLOWED_ACTION_TYPES = (
+    "post_public",
+    "spend_money",
+    "send_message",
+    "use_login",
+    "clean_safe_targets",
+)
 REDACTED_KEY_FRAGMENTS = ("password", "secret", "token", "api_key", "apikey", "credential")
 
 

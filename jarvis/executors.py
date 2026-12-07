@@ -1,10 +1,11 @@
 """Post-approval action executors for Jarvis.
 
 Action types defined in jarvis/approvals.py:
-- post_public  : IMPLEMENTED (safe local kit staging + posts.json not_posted registration; no auto-upload).
-- spend_money  : UNIMPLEMENTED (no payment cards or billing connectors).
-- send_message : UNIMPLEMENTED (no SMTP/email/DM connectors).
-- use_login    : UNIMPLEMENTED (no credential store or portal login automation).
+- post_public        : IMPLEMENTED (safe local kit staging + posts.json not_posted registration; no auto-upload).
+- clean_safe_targets : IMPLEMENTED (strictly post-approval cleanup after STOP check + diagnostics re-validation).
+- spend_money        : UNIMPLEMENTED (no payment cards or billing connectors).
+- send_message       : UNIMPLEMENTED (no SMTP/email/DM connectors).
+- use_login          : UNIMPLEMENTED (no credential store or portal login automation).
 """
 from __future__ import annotations
 
@@ -15,6 +16,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from jarvis.config import ensure_runtime_dirs, get_path, load_config
+from jarvis.diagnostics import validate_cleanable_file
 from jarvis.posts import add_post, list_posts
 from jarvis.safety import append_action, assert_not_stopped, redact_text, sanitize_record
 
@@ -86,8 +88,79 @@ def _execute_post_public(record: dict[str, Any], cfg: dict[str, Any]) -> dict[st
     }
 
 
+def _execute_clean_safe_targets(record: dict[str, Any], cfg: dict[str, Any]) -> dict[str, Any]:
+    """Delete ONLY pre-validated safe cache/temp/stale-log files after STOP & containment checks."""
+    assert_not_stopped(cfg, "executor:clean_safe_targets")
+    payload = record.get("payload") if isinstance(record.get("payload"), dict) else {}
+    req_id = str(record.get("id") or "approved_clean")
+
+    raw_paths: list[str] = []
+    if isinstance(payload.get("paths"), list):
+        raw_paths = [str(p) for p in payload["paths"] if str(p or "").strip()]
+    elif isinstance(payload.get("candidates"), list):
+        raw_paths = [
+            str(item.get("path"))
+            for item in payload["candidates"]
+            if isinstance(item, dict) and str(item.get("path") or "").strip()
+        ]
+
+    if not raw_paths:
+        raise ValueError("Approval payload contains no candidate file paths to clean.")
+
+    max_age_days = int(payload.get("max_age_days", 14))
+
+    # Phase 1: Re-validate EVERY candidate path before touching disk.
+    validated_paths: list[Path] = []
+    seen: set[str] = set()
+    for raw_p in raw_paths:
+        checked = validate_cleanable_file(raw_p, cfg, max_age_days=max_age_days)
+        key = str(checked)
+        if key not in seen:
+            seen.add(key)
+            validated_paths.append(checked)
+
+    # Phase 2: Delete validated regular files idempotently.
+    deleted_files: list[str] = []
+    already_missing = 0
+    reclaimed_bytes = 0
+    for target in validated_paths:
+        assert_not_stopped(cfg, "executor:clean_safe_targets:unlink")
+        if target.is_symlink() or not target.exists():
+            already_missing += 1
+            continue
+        if not target.is_file():
+            already_missing += 1
+            continue
+        size_b = int(target.stat().st_size)
+        target.unlink()
+        reclaimed_bytes += size_b
+        deleted_files.append(redact_text(str(target), preserve_home=True))
+
+    append_action(
+        action="executor_clean_safe_targets",
+        risk_level="risky",
+        status="ok",
+        detail={
+            "approval_id": req_id,
+            "deleted_count": len(deleted_files),
+            "already_missing": already_missing,
+            "reclaimed_bytes": reclaimed_bytes,
+        },
+        cfg=cfg,
+    )
+    return {
+        "status": "cleaned",
+        "deleted_count": len(deleted_files),
+        "already_missing": already_missing,
+        "reclaimed_bytes": reclaimed_bytes,
+        "deleted_files": deleted_files,
+        "note": f"Deleted {len(deleted_files)} validated target(s), reclaimed {reclaimed_bytes} bytes.",
+    }
+
+
 EXECUTORS: dict[str, ExecutorFn] = {
     "post_public": _execute_post_public,
+    "clean_safe_targets": _execute_clean_safe_targets,
 }
 
 

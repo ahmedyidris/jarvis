@@ -42,7 +42,10 @@ class PostApprovalExecutorTests(unittest.TestCase):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def test_known_action_runs_executor_exactly_once_and_reapprove_is_idempotent(self) -> None:
-        self.assertEqual(approvals.ALLOWED_ACTION_TYPES, ("post_public", "spend_money", "send_message", "use_login"))
+        self.assertEqual(
+            approvals.ALLOWED_ACTION_TYPES,
+            ("post_public", "spend_money", "send_message", "use_login", "clean_safe_targets"),
+        )
         clip_file = self.tmp / "drafts" / "clip_ready.mp4"
         clip_file.parent.mkdir(parents=True, exist_ok=True)
         clip_file.write_bytes(b"mp4data")

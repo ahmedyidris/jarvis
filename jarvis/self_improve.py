@@ -601,7 +601,7 @@ def verify_proposal_in_sandbox(
         env = {
             "JARVIS_HOME_DIR": str(sandbox),
             "PYTHONPATH": str(sandbox),
-            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+            "PATH": os.environ.get("PATH", os.defpath),
         }
         proc = runner(
             cmd,

@@ -24,12 +24,30 @@ def load_config(config_path: str | Path | None = None) -> dict[str, Any]:
     """Load config.json and resolve configured directory paths."""
     env_cfg = os.environ.get("JARVIS_CONFIG", "").strip()
     selected = config_path or env_cfg or None
-    cfg_file = Path(selected).expanduser().resolve() if selected else DEFAULT_CONFIG_PATH
-    with cfg_file.open("r", encoding="utf-8") as fh:
-        cfg: dict[str, Any] = json.load(fh)
+    if selected is not None:
+        cfg_file = Path(selected).expanduser().resolve()
+        with cfg_file.open("r", encoding="utf-8") as fh:
+            cfg: dict[str, Any] = json.load(fh)
+        default_jarvis_home = cfg_file.parent
+    else:
+        candidates = [
+            DEFAULT_CONFIG_PATH,
+            Path.cwd() / "config.json",
+            Path.home() / ".config" / "jarvis" / "config.json",
+        ]
+        found = next((p.resolve() for p in candidates if p.is_file()), None)
+        if found is not None:
+            cfg_file = found
+            with cfg_file.open("r", encoding="utf-8") as fh:
+                cfg = json.load(fh)
+            default_jarvis_home = cfg_file.parent
+        else:
+            cfg_file = Path.cwd() / "config.json"
+            cfg = {}
+            default_jarvis_home = Path.cwd().resolve()
 
     paths = cfg.setdefault("paths", {})
-    jarvis_home = Path(os.path.expanduser(paths.get("jarvis_home", str(cfg_file.parent)))).resolve()
+    jarvis_home = Path(os.path.expanduser(paths.get("jarvis_home", str(default_jarvis_home)))).resolve()
     paths["jarvis_home"] = str(jarvis_home)
 
     resolved_paths = {
