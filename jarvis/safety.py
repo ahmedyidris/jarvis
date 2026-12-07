@@ -27,6 +27,7 @@ _SECRET_PATTERNS = (
     re.compile(r"AIza[A-Za-z0-9_-]{12,}"),
     re.compile(r"sk-[A-Za-z0-9_-]{12,}"),
     re.compile(r"ghp_[A-Za-z0-9]{12,}"),
+    re.compile(r"jdb_[A-Za-z0-9_-]{12,}"),
     re.compile(r"(Bearer\s+)[A-Za-z0-9._-]{8,}", re.IGNORECASE),
 )
 _SENSITIVE_KEY_WORDS = ("password", "secret", "token", "api_key", "apikey", "credential", "groq_api_key")

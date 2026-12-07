@@ -1,0 +1,257 @@
+"""Offline unit tests for Stage 4 Lightweight Local Web Dashboard HTTP API."""
+from __future__ import annotations
+
+import copy
+import json
+import os
+from pathlib import Path
+import shutil
+import tempfile
+import threading
+import unittest
+import urllib.error
+import urllib.request
+
+from jarvis import approvals, web_dashboard
+from jarvis.brain import TEMPLATE_ENV_CONTENT
+from jarvis.config import load_config, setup_logger
+from jarvis.memory import MemoryStore
+from jarvis.rag import RagIndex
+
+
+def _temp_cfg(base_dir: Path) -> dict:
+    cfg = copy.deepcopy(load_config())
+    cfg["paths"]["jarvis_home"] = str(base_dir)
+    cfg["_resolved_paths"] = {
+        "jarvis_home": base_dir,
+        "clips_root": base_dir / "clips_root",
+        "clips_inbox": base_dir / "inbox",
+        "clips_drafts": base_dir / "drafts",
+        "logs_dir": base_dir / "logs",
+        "data_dir": base_dir / "data",
+        "approvals_pending_dir": base_dir / "approvals" / "pending",
+        "approvals_approved_dir": base_dir / "approvals" / "approved",
+        "memory_dir": base_dir / "data" / "memory",
+        "stop_file": base_dir / "STOP",
+        "env_file": base_dir / "config" / ".env",
+    }
+    return cfg
+
+
+def _http_json(url: str, *, method: str = "GET", body: dict | None = None, headers: dict[str, str] | None = None) -> tuple[int, dict]:
+    data = None if body is None else json.dumps(body).encode("utf-8")
+    req_headers = {"User-Agent": "JarvisTest/1.0"}
+    if body is not None:
+        req_headers["Content-Type"] = "application/json"
+    if headers:
+        req_headers.update(headers)
+    req = urllib.request.Request(url, data=data, method=method, headers=req_headers)
+    try:
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            return resp.status, json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        raw = exc.read().decode("utf-8", errors="replace")
+        try:
+            payload = json.loads(raw)
+        except json.JSONDecodeError:
+            payload = {"raw": raw}
+        return exc.code, payload
+
+
+class WebDashboardApiTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="jarvis_dash_test_"))
+        self.cfg = _temp_cfg(self.tmp)
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_token_generation_permissions_and_env_template(self) -> None:
+        self.assertIn("JARVIS_DASHBOARD_TOKEN=", TEMPLATE_ENV_CONTENT)
+        self.assertFalse(self.cfg["dashboard"]["enabled"])
+        self.assertEqual(self.cfg["dashboard"]["host"], "127.0.0.1")
+
+        log_path = self.tmp / "logs" / "dash_tok.log"
+        logger = setup_logger("test.dash.token", log_path)
+        env_path = self.cfg["_resolved_paths"]["env_file"]
+        token = web_dashboard.ensure_dashboard_token(self.cfg, logger=logger)
+        self.assertTrue(token.startswith("jdb_"))
+        self.assertTrue(env_path.is_file())
+        self.assertEqual(env_path.stat().st_mode & 0o777, 0o600)
+        # Re-calling returns the same persisted token idempotently
+        self.assertEqual(web_dashboard.ensure_dashboard_token(self.cfg, logger=logger), token)
+        # Secret token must never appear in logs
+        self.assertNotIn(token, log_path.read_text(encoding="utf-8"))
+
+    def test_api_auth_status_memory_tasks_approvals_and_stop_toggle(self) -> None:
+        MemoryStore(self.cfg).remember(
+            title="Whop Campaign Guide",
+            content="Submit clean 1080x1920 vertical clips without watermarks.",
+            tags=["whop", "clips"],
+            category="Concepts",
+        )
+        RagIndex(self.cfg).index(embed=False)
+
+        pending_post = approvals.request_approval(
+            "post_public",
+            "dashboard_test",
+            "Stage highlight clip",
+            {"platform": "tiktok", "caption": "Clip ready"},
+            cfg=self.cfg,
+        )
+        pending_spend = approvals.request_approval(
+            "spend_money",
+            "dashboard_test",
+            "Spend $50",
+            {"amount": 50},
+            cfg=self.cfg,
+        )
+
+        token = "jdb_test_secret_dashboard_token_9876"
+        log_path = self.tmp / "logs" / "dash_api.log"
+        server = web_dashboard.create_dashboard_server(
+            self.cfg,
+            host="127.0.0.1",
+            port=0,
+            token=token,
+            logger=setup_logger("test.dash.api", log_path),
+        )
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+        thread.start()
+        base = f"http://127.0.0.1:{server.server_port}"
+
+        try:
+            auth_h = {"Authorization": f"Bearer {token}"}
+
+            # 1) Unauthenticated POST mutations must be rejected with 401
+            for route, payload in (
+                ("/api/tasks", {"text": "Should be blocked"}),
+                ("/api/approve", {"id": pending_post.stem}),
+                ("/api/reject", {"id": pending_spend.stem}),
+                ("/api/stop", {}),
+                ("/api/resume", {}),
+            ):
+                code, res = _http_json(base + route, method="POST", body=payload)
+                self.assertEqual(code, 401, (route, res))
+                self.assertFalse(res["ok"])
+
+            # Bad token also fails 401
+            code_bad, _ = _http_json(
+                base + "/api/tasks",
+                method="POST",
+                body={"text": "bad"},
+                headers={"Authorization": "Bearer wrong_token"},
+            )
+            self.assertEqual(code_bad, 401)
+
+            # 2) GET /api/status surfaces live runtime + provider health + RAG stats cleanly
+            code_st, st = _http_json(base + "/api/status")
+            self.assertEqual(code_st, 200)
+            self.assertTrue(st["ok"])
+            self.assertIn("ram", st)
+            self.assertIn("provider_health", st)
+            self.assertGreater(st["rag"]["chunks_total"], 0)
+            self.assertFalse(st["kill_switch_stopped"])
+
+            # 3) GET /api/memory?q=... retrieves relevant RAG chunks
+            code_mem, mem = _http_json(base + "/api/memory?q=Whop+Campaign")
+            self.assertEqual(code_mem, 200)
+            self.assertTrue(mem["ok"])
+            self.assertTrue(any(h.get("slug") == "whop-campaign-guide" for h in mem["hits"]))
+
+            # 4) Authenticated POST /api/tasks enqueues cleanly (and appears in GET /api/tasks)
+            code_add, added = _http_json(
+                base + "/api/tasks",
+                method="POST",
+                body={"text": "Inspect clip batch status"},
+                headers=auth_h,
+            )
+            self.assertEqual(code_add, 201)
+            self.assertTrue(added["ok"])
+            code_tasks, tasks_payload = _http_json(base + "/api/tasks")
+            self.assertEqual(code_tasks, 200)
+            self.assertEqual(len(tasks_payload["queued"]), 1)
+            self.assertEqual(len(tasks_payload["waiting_approvals"]), 2)
+
+            # 5) POST /api/approve executes known post_public cleanly and keeps spend_money fail-closed
+            code_app1, app1 = _http_json(
+                base + "/api/approve",
+                method="POST",
+                body={"id": pending_post.stem},
+                headers={"X-Jarvis-Token": token},
+            )
+            self.assertEqual(code_app1, 200)
+            self.assertTrue(app1["executed"])
+
+            code_app2, app2 = _http_json(
+                base + "/api/approve",
+                method="POST",
+                body={"id": pending_spend.stem},
+                headers=auth_h,
+            )
+            self.assertEqual(code_app2, 200)
+            self.assertFalse(app2["executed"])
+            self.assertEqual(app2["status"], "no_executor")
+            self.assertIn("no executor", app2["message"].lower())
+
+            # 6) POST /api/stop creates ~/jarvis/STOP, blocks approvals, and /api/resume clears it
+            code_stop, stop_res = _http_json(base + "/api/stop", method="POST", body={}, headers=auth_h)
+            self.assertEqual(code_stop, 200)
+            self.assertTrue(stop_res["stopped"])
+            self.assertTrue((self.tmp / "STOP").is_file())
+
+            pending_blocked = approvals.request_approval("post_public", "test", "Blocked by STOP", {}, cfg=self.cfg)
+            code_blk, blk = _http_json(
+                base + "/api/approve",
+                method="POST",
+                body={"id": pending_blocked.stem},
+                headers=auth_h,
+            )
+            self.assertEqual(code_blk, 409)
+            self.assertEqual(blk["status"], "stopped")
+
+            code_res, res_res = _http_json(base + "/api/resume", method="POST", body={}, headers=auth_h)
+            self.assertEqual(code_res, 200)
+            self.assertFalse(res_res["stopped"])
+            self.assertFalse((self.tmp / "STOP").exists())
+
+            code_rej, rej = _http_json(
+                base + "/api/reject",
+                method="POST",
+                body={"id": pending_blocked.stem},
+                headers=auth_h,
+            )
+            self.assertEqual(code_rej, 200)
+            self.assertEqual(rej["status"], "rejected")
+        finally:
+            server.shutdown()
+            server.server_close()
+
+        log_txt = log_path.read_text(encoding="utf-8")
+        self.assertNotIn(token, log_txt)
+
+    def test_non_loopback_bind_requires_token_on_get_endpoints(self) -> None:
+        token = "jdb_nonloop_secret_token_4444"
+        server = web_dashboard.create_dashboard_server(
+            self.cfg,
+            host="0.0.0.0",
+            port=0,
+            token=token,
+            logger=setup_logger("test.dash.nonloop", self.tmp / "logs" / "dash_nonloop.log"),
+        )
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+        thread.start()
+        base = f"http://127.0.0.1:{server.server_port}"
+        try:
+            code_unauth, _ = _http_json(base + "/api/status")
+            self.assertEqual(code_unauth, 401)
+            code_auth, st = _http_json(base + "/api/status", headers={"Authorization": f"Bearer {token}"})
+            self.assertEqual(code_auth, 200)
+            self.assertTrue(st["ok"])
+        finally:
+            server.shutdown()
+            server.server_close()
+
+
+if __name__ == "__main__":
+    unittest.main()

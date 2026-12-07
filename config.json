@@ -207,5 +207,11 @@
     "min_free_disk_mb": 1024,
     "process_memory_cap_mb": 1536,
     "heavy_job_min_available_ram_mb": 900
+  },
+  "dashboard": {
+    "enabled": false,
+    "host": "127.0.0.1",
+    "port": 8765,
+    "require_token_on_get_non_loopback": true
   }
 }

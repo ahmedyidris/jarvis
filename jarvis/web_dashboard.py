@@ -1,0 +1,497 @@
+"""Lightweight stdlib HTTP dashboard server & JSON control API for Jarvis.
+
+Uses Python stdlib http.server (ThreadingHTTPServer) binding to 127.0.0.1 by default.
+All mutating POST endpoints require a constant-time bearer/header token loaded from
+JARVIS_DASHBOARD_TOKEN in ~/.config/jarvis/.env (and non-loopback GET /api/* routes
+also enforce token auth by default). Never allows arbitrary shell execution.
+"""
+
+from __future__ import annotations
+
+import argparse
+from datetime import datetime, timezone
+import hmac
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import logging
+import os
+from pathlib import Path
+import secrets
+from typing import Any
+from urllib.parse import parse_qs, urlparse
+
+from jarvis import approvals, queue as task_queue
+from jarvis.brain import PLACEHOLDER_VALUES, _parse_env_var, ensure_env_template, load_api_key
+from jarvis.config import ensure_runtime_dirs, get_path, load_config, setup_logger
+from jarvis.project_status import collect_project_status
+from jarvis.rag import RagIndex, get_rag_status
+from jarvis.safety import (
+    KillSwitchActiveError,
+    append_action,
+    get_stop_file,
+    is_stopped,
+    redact_text,
+    sanitize_record,
+)
+
+DEFAULT_DASHBOARD_HOST = "127.0.0.1"
+DEFAULT_DASHBOARD_PORT = 8765
+MAX_REQUEST_BODY_BYTES = 65_536
+LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
+
+
+def _dashboard_cfg(cfg: dict[str, Any] | None = None) -> dict[str, Any]:
+    config = cfg or load_config()
+    raw = config.get("dashboard")
+    return dict(raw) if isinstance(raw, dict) else {}
+
+
+def _is_loopback(host: str) -> bool:
+    return str(host or "").strip().lower() in LOOPBACK_HOSTS
+
+
+def load_dashboard_token(cfg: dict[str, Any] | None = None, *, logger: logging.Logger | None = None) -> str | None:
+    """Return JARVIS_DASHBOARD_TOKEN from environment or ~/.config/jarvis/.env without mutating disk."""
+    return load_api_key("JARVIS_DASHBOARD_TOKEN", cfg=cfg, logger=logger, create_template=False)
+
+
+def ensure_dashboard_token(cfg: dict[str, Any] | None = None, *, logger: logging.Logger | None = None) -> str:
+    """Load JARVIS_DASHBOARD_TOKEN or generate and persist one atomically with mode 0600."""
+    config = cfg or load_config()
+    existing = load_dashboard_token(config, logger=logger)
+    if existing:
+        return existing
+
+    env_path = get_path(config, "env_file")
+    ensure_env_template(env_path)
+    token = f"jdb_{secrets.token_urlsafe(24)}"
+
+    lines: list[str] = []
+    if env_path.is_file():
+        lines = env_path.read_text(encoding="utf-8", errors="replace").splitlines()
+    filtered = [
+        ln
+        for ln in lines
+        if not ln.strip().startswith("JARVIS_DASHBOARD_TOKEN=")
+        and not ln.strip().startswith("# JARVIS_DASHBOARD_TOKEN=")
+    ]
+    filtered.append(f"JARVIS_DASHBOARD_TOKEN={token}")
+    content = "\n".join(filtered).rstrip() + "\n"
+
+    tmp = env_path.with_name(f".{env_path.name}.{os.getpid()}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.write(fd, content.encode("utf-8"))
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, env_path)
+    if logger:
+        logger.info("Initialized JARVIS_DASHBOARD_TOKEN in %s", env_path)
+    return token
+
+
+def _pid_is_dashboard(pid: int) -> bool:
+    proc_cmd = Path(f"/proc/{pid}/cmdline")
+    if not proc_cmd.is_file():
+        return False
+    try:
+        cmd = proc_cmd.read_bytes().replace(b"\x00", b" ").decode("utf-8", "replace")
+        return "jarvis.web_dashboard" in cmd
+    except OSError:
+        return False
+
+
+def get_dashboard_status(cfg: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Return non-secret runtime metadata for the local dashboard daemon."""
+    config = cfg or load_config()
+    dcfg = _dashboard_cfg(config)
+    host = str(dcfg.get("host") or DEFAULT_DASHBOARD_HOST).strip() or DEFAULT_DASHBOARD_HOST
+    port = int(dcfg.get("port") or DEFAULT_DASHBOARD_PORT)
+    pid_path = get_path(config, "data_dir") / "dashboard.pid"
+    state_path = get_path(config, "data_dir") / "dashboard_state.json"
+
+    running = False
+    pid: int | None = None
+    if pid_path.is_file():
+        raw = pid_path.read_text(encoding="utf-8", errors="replace").strip()
+        if raw.isdigit():
+            cand = int(raw)
+            if _pid_is_dashboard(cand):
+                running = True
+                pid = cand
+
+    if state_path.is_file() and running:
+        try:
+            meta = json.loads(state_path.read_text(encoding="utf-8"))
+            if isinstance(meta, dict):
+                host = str(meta.get("host") or host)
+                port = int(meta.get("port") or port)
+        except (OSError, json.JSONDecodeError, ValueError):
+            pass
+
+    display_host = "127.0.0.1" if host == "0.0.0.0" else host
+    return {
+        "enabled": bool(dcfg.get("enabled", False)),
+        "running": running,
+        "pid": pid,
+        "host": host,
+        "port": port,
+        "url": f"http://{display_host}:{port}/",
+        "token_configured": bool(load_dashboard_token(config)),
+    }
+
+
+def _collect_tasks_payload(cfg: dict[str, Any]) -> dict[str, Any]:
+    all_tasks = task_queue.list(cfg=cfg)
+    queued = [t for t in all_tasks if t.get("status") in ("queued", "running")]
+    recent = [t for t in all_tasks if t.get("status") in ("completed", "failed")][-20:]
+    recent.reverse()
+
+    pending_dir = get_path(cfg, "approvals_pending_dir")
+    approved_dir = get_path(cfg, "approvals_approved_dir")
+
+    waiting_approvals: list[dict[str, Any]] = []
+    for path, data in approvals.list_requests(pending_dir):
+        waiting_approvals.append(
+            {
+                "id": str(data.get("id") or path.stem),
+                "action_type": str(data.get("action_type") or "unknown"),
+                "source": str(data.get("source") or ""),
+                "description": str(data.get("description") or ""),
+                "created_at": str(data.get("created_at") or ""),
+                "status": str(data.get("status") or "pending"),
+                "payload": sanitize_record(data.get("payload") or {}, preserve_home=True),
+            }
+        )
+
+    recent_approved: list[dict[str, Any]] = []
+    for path, data in approvals.list_requests(approved_dir)[-10:]:
+        recent_approved.append(
+            {
+                "id": str(data.get("id") or path.stem),
+                "action_type": str(data.get("action_type") or "unknown"),
+                "status": str(data.get("status") or "approved"),
+                "approved_at": data.get("approved_at"),
+                "approved_by": data.get("approved_by"),
+                "execution_note": data.get("execution_note") or data.get("execution_error"),
+            }
+        )
+    recent_approved.reverse()
+
+    return sanitize_record(
+        {
+            "ok": True,
+            "queued": queued,
+            "recent": recent,
+            "waiting_approvals": waiting_approvals,
+            "recent_approved": recent_approved,
+        },
+        preserve_home=True,
+    )
+
+
+def _extract_token(headers: Any) -> str:
+    auth = str(headers.get("Authorization") or "").strip()
+    if auth.lower().startswith("bearer "):
+        return auth[7:].strip()
+    return str(headers.get("X-Jarvis-Token") or "").strip()
+
+
+class DashboardServer(ThreadingHTTPServer):
+    """Lightweight threaded HTTP server carrying Jarvis runtime config and token."""
+
+    daemon_threads = True
+    allow_reuse_address = True
+
+    def __init__(
+        self,
+        server_address: tuple[str, int],
+        *,
+        cfg: dict[str, Any],
+        token: str,
+        logger: logging.Logger,
+        require_get_auth_non_loopback: bool = True,
+    ) -> None:
+        self.cfg = cfg
+        self.dashboard_token = token
+        self.logger = logger
+        self.bind_host = server_address[0]
+        self.is_loopback = _is_loopback(self.bind_host)
+        self.require_get_auth_non_loopback = require_get_auth_non_loopback
+        self.started_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        super().__init__(server_address, DashboardRequestHandler)
+
+
+class DashboardRequestHandler(BaseHTTPRequestHandler):
+    """HTTP request handler for Jarvis dashboard JSON API."""
+
+    protocol_version = "HTTP/1.1"
+    server: DashboardServer
+
+    def log_message(self, format: str, *args: Any) -> None:
+        try:
+            rendered = format % args if args else str(format)
+        except Exception:
+            rendered = str(format)
+        self.server.logger.info("HTTP %s %s", self.client_address[0], redact_text(rendered))
+
+    def _send_json(self, code: int, payload: Any) -> None:
+        clean = sanitize_record(payload, preserve_home=True)
+        raw = (json.dumps(clean, ensure_ascii=False) + "\n").encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(raw)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def _is_authorized(self) -> bool:
+        expected = self.server.dashboard_token
+        if not expected or expected.lower() in PLACEHOLDER_VALUES:
+            return False
+        provided = _extract_token(self.headers)
+        if not provided:
+            return False
+        return hmac.compare_digest(provided, expected)
+
+    def _require_auth(self) -> bool:
+        if self._is_authorized():
+            return True
+        self.server.logger.warning("Rejected unauthorized %s %s", self.command, urlparse(self.path).path)
+        self._send_json(401, {"ok": False, "error": "unauthorized", "message": "Missing or invalid bearer token."})
+        return False
+
+    def _read_json_body(self) -> tuple[dict[str, Any] | None, int, str | None]:
+        raw_len = self.headers.get("Content-Length")
+        if not raw_len:
+            return {}, 200, None
+        try:
+            length = int(raw_len)
+        except ValueError:
+            return None, 400, "Invalid Content-Length header."
+        if length < 0 or length > MAX_REQUEST_BODY_BYTES:
+            return None, 413 if length > MAX_REQUEST_BODY_BYTES else 400, "Request body exceeds maximum size."
+        if length == 0:
+            return {}, 200, None
+        raw = self.rfile.read(length)
+        try:
+            parsed = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            return None, 400, "Malformed JSON request body."
+        if not isinstance(parsed, dict):
+            return None, 400, "JSON body must be an object."
+        return parsed, 200, None
+
+    def do_GET(self) -> None:
+        parsed = urlparse(self.path)
+        path = parsed.path
+
+        if path.startswith("/api/") and (not self.server.is_loopback and self.server.require_get_auth_non_loopback):
+            if not self._require_auth():
+                return
+
+        if path == "/api/status":
+            st = collect_project_status(
+                self.server.cfg,
+                skip_tests=True,
+                collect_tests_fn=lambda _r: None,
+            )
+            st["dashboard"] = get_dashboard_status(self.server.cfg)
+            st["dashboard"]["listening_port"] = self.server.server_port
+            st["ok"] = True
+            self._send_json(200, st)
+            return
+
+        if path == "/api/tasks":
+            self._send_json(200, _collect_tasks_payload(self.server.cfg))
+            return
+
+        if path == "/api/memory":
+            qs = parse_qs(parsed.query)
+            query = str((qs.get("q") or [""])[0] or "").strip()
+            raw_limit = (qs.get("limit") or ["5"])[0]
+            try:
+                limit = max(1, min(20, int(raw_limit)))
+            except ValueError:
+                limit = 5
+            idx = RagIndex(self.server.cfg)
+            if get_rag_status(self.server.cfg).get("chunks_total", 0) == 0:
+                idx.index(embed=False)
+            hits = idx.search(query, limit=limit, allow_ollama=bool(query), log_retrieval=True)
+            stats = idx.get_stats()
+            mode = hits[0].get("retrieval_mode") if hits else stats.get("mode", "fts5_only")
+            self._send_json(
+                200,
+                {
+                    "ok": True,
+                    "query": query,
+                    "mode": mode,
+                    "stats": stats,
+                    "hits": hits,
+                },
+            )
+            return
+
+        self._send_json(404, {"ok": False, "error": "not_found"})
+
+    def do_POST(self) -> None:
+        parsed = urlparse(self.path)
+        path = parsed.path
+
+        if not self._require_auth():
+            return
+
+        body, err_code, err_msg = self._read_json_body()
+        if body is None:
+            self._send_json(err_code, {"ok": False, "error": err_msg})
+            return
+
+        cfg = self.server.cfg
+
+        if path == "/api/tasks":
+            raw_text = str(body.get("text") or body.get("goal") or "").strip()
+            if not raw_text:
+                self._send_json(400, {"ok": False, "error": "Task text is required."})
+                return
+            if len(raw_text) > 1000:
+                self._send_json(400, {"ok": False, "error": "Task text exceeds 1000 characters."})
+                return
+            task = task_queue.add(raw_text, cfg=cfg)
+            append_action(
+                action="dashboard_enqueue",
+                risk_level="safe_local",
+                status="ok",
+                detail={"task_id": task["id"]},
+                cfg=cfg,
+            )
+            self._send_json(201, {"ok": True, "task": task})
+            return
+
+        if path == "/api/approve":
+            req_id = str(body.get("id") or "").strip()
+            if not req_id:
+                self._send_json(400, {"ok": False, "error": "Approval id is required."})
+                return
+            try:
+                res = approvals.approve_request(req_id, cfg=cfg, actor="dashboard")
+            except KillSwitchActiveError as exc:
+                self._send_json(409, {"ok": False, "executed": False, "status": "stopped", "error": redact_text(str(exc)), "message": redact_text(str(exc))})
+                return
+            status_tag = res.get("status")
+            code = 404 if status_tag == "not_found" else (400 if status_tag == "invalid_id" else 200)
+            self._send_json(code, res)
+            return
+
+        if path == "/api/reject":
+            req_id = str(body.get("id") or "").strip()
+            if not req_id:
+                self._send_json(400, {"ok": False, "error": "Approval id is required."})
+                return
+            res = approvals.reject_request(req_id, cfg=cfg, actor="dashboard")
+            status_tag = res.get("status")
+            code = 404 if status_tag == "not_found" else (400 if status_tag == "invalid_id" else 200)
+            self._send_json(code, res)
+            return
+
+        if path == "/api/stop":
+            stop_file = get_stop_file(cfg)
+            stop_file.parent.mkdir(parents=True, exist_ok=True)
+            stop_file.write_text(f"STOP requested via web dashboard at {datetime.now(timezone.utc).isoformat()}\n", encoding="utf-8")
+            append_action(action="dashboard_stop", risk_level="safe_local", status="ok", detail={"stop_file": str(stop_file)}, cfg=cfg)
+            self._send_json(200, {"ok": True, "stopped": is_stopped(cfg), "stop_file": str(stop_file)})
+            return
+
+        if path == "/api/resume":
+            stop_file = get_stop_file(cfg)
+            stop_file.unlink(missing_ok=True)
+            append_action(action="dashboard_resume", risk_level="safe_local", status="ok", detail={"stop_file": str(stop_file)}, cfg=cfg)
+            self._send_json(200, {"ok": True, "stopped": is_stopped(cfg), "stop_file": str(stop_file)})
+            return
+
+        self._send_json(404, {"ok": False, "error": "not_found"})
+
+
+def create_dashboard_server(
+    cfg: dict[str, Any] | None = None,
+    *,
+    host: str | None = None,
+    port: int | None = None,
+    token: str | None = None,
+    auto_generate_token: bool = False,
+    logger: logging.Logger | None = None,
+) -> DashboardServer:
+    """Create a configured stdlib ThreadedHTTPServer for Jarvis dashboard API."""
+    config = cfg or load_config()
+    ensure_runtime_dirs(config)
+    log = logger or setup_logger("jarvis.dashboard", get_path(config, "logs_dir") / "dashboard.log")
+    dcfg = _dashboard_cfg(config)
+    bind_host = str(host if host is not None else dcfg.get("host", DEFAULT_DASHBOARD_HOST)).strip() or DEFAULT_DASHBOARD_HOST
+    bind_port = int(port if port is not None else dcfg.get("port", DEFAULT_DASHBOARD_PORT))
+    require_get = bool(dcfg.get("require_token_on_get_non_loopback", True))
+
+    active_token = token
+    if not active_token:
+        active_token = ensure_dashboard_token(config, logger=log) if auto_generate_token else load_dashboard_token(config, logger=log)
+    if not active_token:
+        active_token = f"jdb_{secrets.token_urlsafe(24)}"
+
+    return DashboardServer(
+        (bind_host, bind_port),
+        cfg=config,
+        token=active_token,
+        logger=log,
+        require_get_auth_non_loopback=require_get,
+    )
+
+
+def serve_dashboard(
+    cfg: dict[str, Any] | None = None,
+    *,
+    host: str | None = None,
+    port: int | None = None,
+    auto_generate_token: bool = True,
+) -> int:
+    """Run the dashboard server forever until interrupted."""
+    config = cfg or load_config()
+    server = create_dashboard_server(
+        config,
+        host=host,
+        port=port,
+        auto_generate_token=auto_generate_token,
+    )
+    state_path = get_path(config, "data_dir") / "dashboard_state.json"
+    state_path.parent.mkdir(parents=True, exist_ok=True)
+    state_path.write_text(
+        json.dumps({"host": server.bind_host, "port": server.server_port, "started_at": server.started_at}, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    server.logger.info("Jarvis web dashboard listening on http://%s:%d/", server.bind_host, server.server_port)
+    try:
+        server.serve_forever(poll_interval=0.5)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.shutdown()
+        server.server_close()
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Jarvis Lightweight Local Web Dashboard")
+    parser.add_argument("--host", default=None, help="Bind host (default from config.json: 127.0.0.1)")
+    parser.add_argument("--port", type=int, default=None, help="Bind port (default from config.json: 8765)")
+    parser.add_argument("--status", action="store_true", help="Print dashboard runtime status JSON")
+    args = parser.parse_args(argv)
+
+    cfg = load_config()
+    if args.status:
+        print(json.dumps(get_dashboard_status(cfg), indent=2))
+        return 0
+    return serve_dashboard(cfg, host=args.host, port=args.port, auto_generate_token=True)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

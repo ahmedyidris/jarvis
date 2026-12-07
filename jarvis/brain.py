@@ -42,6 +42,8 @@ TEMPLATE_ENV_CONTENT = (
     "# Optional Telegram control bot (outbound HTTPS long-polling only):\n"
     "# TELEGRAM_BOT_TOKEN=your_telegram_bot_token_here\n"
     "# TELEGRAM_CHAT_ID=your_numeric_chat_id_here\n"
+    "# Optional Local Web Dashboard bearer token (auto-generated on CLI start):\n"
+    "# JARVIS_DASHBOARD_TOKEN=your_dashboard_token_here\n"
 )
 
 PLACEHOLDER_VALUES = {
@@ -50,6 +52,7 @@ PLACEHOLDER_VALUES = {
     "your_gemini_api_key_here",
     "your_telegram_bot_token_here",
     "your_numeric_chat_id_here",
+    "your_dashboard_token_here",
     "changeme",
     "none",
     "null",
