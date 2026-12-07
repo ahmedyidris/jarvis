@@ -32,6 +32,7 @@ from jarvis.safety import (
     _read_darwin_memory as _safety_read_darwin_memory,
     _read_windows_memory as _safety_read_windows_memory,
     assert_not_stopped,
+    is_pid_alive,
     is_stopped,
     redact_text,
     sanitize_record,
@@ -398,19 +399,20 @@ def _check_daemon_runtime(cfg: dict[str, Any]) -> dict[str, Any]:
         return {"running": False, "pid": None}
 
     pid = int(raw)
-    proc_cmd = Path(f"/proc/{pid}/cmdline")
-    if proc_cmd.is_file():
-        try:
-            cmd = proc_cmd.read_bytes().replace(b"\x00", b" ").decode("utf-8", "replace")
-            return {"running": "jarvis.runner" in cmd, "pid": pid if "jarvis.runner" in cmd else None}
-        except OSError:
+    if os.name != "nt":
+        proc_cmd = Path(f"/proc/{pid}/cmdline")
+        if proc_cmd.is_file():
+            try:
+                cmd = proc_cmd.read_bytes().replace(b"\x00", b" ").decode("utf-8", "replace")
+                return {"running": "jarvis.runner" in cmd, "pid": pid if "jarvis.runner" in cmd else None}
+            except OSError:
+                return {"running": False, "pid": None}
+        if Path("/proc").is_dir():
             return {"running": False, "pid": None}
-    # Non-Linux fallback: probe signal 0 when /proc is absent
-    try:
-        os.kill(pid, 0)
+    # Non-Linux fallback: check OS PID liveness without os.kill(..., 0) on Windows
+    if is_pid_alive(pid):
         return {"running": True, "pid": pid}
-    except OSError:
-        return {"running": False, "pid": None}
+    return {"running": False, "pid": None}
 
 
 def _check_dashboard_runtime(cfg: dict[str, Any]) -> dict[str, Any]:

@@ -482,6 +482,87 @@ def read_self_rss_mb() -> float:
     return 0.0
 
 
+_PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+_ERROR_ACCESS_DENIED = 5
+_STILL_ACTIVE = 259
+_WIN32_KERNEL32: Any = None
+
+
+def _windows_kernel32() -> tuple[Any, bool]:
+    """Return ``(kernel32_dll, use_last_error)`` cleanly for Windows and tests."""
+    global _WIN32_KERNEL32
+    windll = getattr(ctypes, "windll", None)
+    loader_type = getattr(ctypes, "LibraryLoader", None)
+    if hasattr(ctypes, "WinDLL") and loader_type is not None and isinstance(windll, loader_type):
+        if _WIN32_KERNEL32 is None:
+            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            k32.OpenProcess.argtypes = (ctypes.c_ulong, ctypes.c_int, ctypes.c_ulong)
+            k32.OpenProcess.restype = ctypes.c_void_p
+            k32.GetExitCodeProcess.argtypes = (ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong))
+            k32.GetExitCodeProcess.restype = ctypes.c_int
+            k32.CloseHandle.argtypes = (ctypes.c_void_p,)
+            k32.CloseHandle.restype = ctypes.c_int
+            _WIN32_KERNEL32 = k32
+        return _WIN32_KERNEL32, True
+    if windll is not None:
+        return getattr(windll, "kernel32", None), False
+    return None, False
+
+
+def _is_pid_alive_windows(pid_int: int) -> bool:
+    """Check Windows process liveness via Win32 OpenProcess without os.kill(..., 0)."""
+    if pid_int <= 0 or pid_int > 0xFFFFFFFF:
+        return False
+    kernel32, use_last_error = _windows_kernel32()
+    if kernel32 is None:
+        return False
+    try:
+        handle = kernel32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid_int)
+        if not handle:
+            if use_last_error and hasattr(ctypes, "get_last_error"):
+                err = int(ctypes.get_last_error())
+            else:
+                get_last_err = getattr(kernel32, "GetLastError", None)
+                err = int(get_last_err()) if callable(get_last_err) else 0
+            return err == _ERROR_ACCESS_DENIED
+        try:
+            exit_code = ctypes.c_ulong(0)
+            if not kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+                return False
+            return int(exit_code.value) == _STILL_ACTIVE
+        finally:
+            kernel32.CloseHandle(handle)
+    except Exception:
+        return False
+
+
+def is_pid_alive(pid: int | None) -> bool:
+    """Return True if *pid* refers to a live OS process on POSIX or Windows.
+
+    Never invokes ``os.kill(pid, 0)`` on Windows because Win32 maps signal 0
+    to ``CTRL_C_EVENT`` and can abort active processes with KeyboardInterrupt.
+    """
+    if pid is None or isinstance(pid, bool):
+        return False
+    try:
+        pid_int = int(pid)
+    except (TypeError, ValueError):
+        return False
+    if pid_int <= 0:
+        return False
+
+    if os.name == "nt":
+        return _is_pid_alive_windows(pid_int)
+
+    try:
+        os.kill(pid_int, 0)
+        return True
+    except PermissionError:
+        return True
+    except (OSError, SystemError):
+        return False
+
+
 def apply_process_memory_cap(
     max_mb: int | None = None,
     cfg: dict[str, Any] | None = None,

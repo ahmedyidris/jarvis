@@ -33,6 +33,7 @@ from jarvis.safety import (
     KillSwitchActiveError,
     append_action,
     get_stop_file,
+    is_pid_alive,
     is_stopped,
     redact_text,
     sanitize_record,
@@ -105,20 +106,17 @@ def ensure_dashboard_token(cfg: dict[str, Any] | None = None, *, logger: logging
 
 
 def _pid_is_dashboard(pid: int) -> bool:
-    proc_cmd = Path(f"/proc/{pid}/cmdline")
-    if proc_cmd.is_file():
-        try:
-            cmd = proc_cmd.read_bytes().replace(b"\x00", b" ").decode("utf-8", "replace")
-            return "jarvis.web_dashboard" in cmd
-        except OSError:
+    if os.name != "nt":
+        proc_cmd = Path(f"/proc/{pid}/cmdline")
+        if proc_cmd.is_file():
+            try:
+                cmd = proc_cmd.read_bytes().replace(b"\x00", b" ").decode("utf-8", "replace")
+                return "jarvis.web_dashboard" in cmd
+            except OSError:
+                return False
+        if Path("/proc").is_dir():
             return False
-    if Path("/proc").is_dir():
-        return False
-    try:
-        os.kill(pid, 0)
-        return True
-    except (OSError, SystemError):
-        return False
+    return is_pid_alive(pid)
 
 
 def get_dashboard_status(cfg: dict[str, Any] | None = None) -> dict[str, Any]:
