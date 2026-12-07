@@ -8,6 +8,7 @@ Reuses the proven patterns from:
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -16,9 +17,15 @@ import resource
 import sys
 from typing import Any
 
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - Windows fallback
+    fcntl = None  # type: ignore[assignment]
+
 from jarvis.config import get_path, load_config
 
 SCHEMA_VERSION = "jarvis.action.v1"
+AUDIT_GENESIS_HASH = "0" * 64
 
 _SECRET_PATTERNS = (
     re.compile(r"(https?://api\.telegram\.org/bot)[^/\s]+", re.IGNORECASE),
@@ -111,6 +118,31 @@ def _detect_origin_and_actor() -> tuple[str, str]:
     return origin, actor
 
 
+def compute_audit_entry_hash(entry: dict[str, Any]) -> str:
+    """Compute canonical SHA-256 hex digest of an audit record excluding 'entry_hash'."""
+    payload = {k: v for k, v in entry.items() if k != "entry_hash"}
+    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def _extract_prev_hash_from_file(fh: Any) -> str:
+    fh.seek(0)
+    last_line = ""
+    for raw in fh:
+        stripped = raw.strip()
+        if stripped:
+            last_line = stripped
+    if not last_line:
+        return AUDIT_GENESIS_HASH
+    try:
+        parsed = json.loads(last_line)
+        if isinstance(parsed, dict) and parsed.get("entry_hash"):
+            return str(parsed["entry_hash"])
+    except json.JSONDecodeError:
+        pass
+    return hashlib.sha256(last_line.encode("utf-8")).hexdigest()
+
+
 def append_action(
     *,
     action: str,
@@ -120,7 +152,7 @@ def append_action(
     duration_ms: float | None = None,
     cfg: dict[str, Any] | None = None,
 ) -> Path:
-    """Append one sanitized audit record to logs/actions.jsonl."""
+    """Append one sanitized, SHA-256 hash-chained audit record to logs/actions.jsonl."""
     config = cfg or load_config()
     logs_dir = get_path(config, "logs_dir")
     logs_dir.mkdir(parents=True, exist_ok=True)
@@ -141,9 +173,116 @@ def append_action(
     if duration_ms is not None:
         row["duration_ms"] = round(float(duration_ms), 2)
 
-    with actions_path.open("a", encoding="utf-8") as fh:
-        fh.write(json.dumps(row, sort_keys=True) + "\n")
+    with actions_path.open("a+", encoding="utf-8") as fh:
+        if fcntl is not None:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+        try:
+            row["prev_hash"] = _extract_prev_hash_from_file(fh)
+            row["entry_hash"] = compute_audit_entry_hash(row)
+            fh.seek(0, os.SEEK_END)
+            fh.write(json.dumps(row, sort_keys=True, ensure_ascii=False) + "\n")
+            fh.flush()
+        finally:
+            if fcntl is not None:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
     return actions_path
+
+
+def verify_audit_chain(
+    actions_path: Path | None = None,
+    *,
+    cfg: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Verify SHA-256 hash chaining on actions.jsonl while allowing leading legacy lines."""
+    config = cfg or load_config()
+    target = Path(actions_path) if actions_path is not None else (get_path(config, "logs_dir") / "actions.jsonl")
+    safe_path = redact_text(str(target), preserve_home=True)
+
+    if not target.is_file():
+        return {
+            "ok": True,
+            "status": "empty",
+            "path": safe_path,
+            "total_entries": 0,
+            "hashed_entries": 0,
+            "legacy_entries": 0,
+            "failures": [],
+        }
+
+    total = 0
+    hashed = 0
+    legacy = 0
+    seen_hashed = False
+    expected_prev = AUDIT_GENESIS_HASH
+    last_legacy_raw_hash: str | None = None
+    failures: list[dict[str, Any]] = []
+
+    raw_text = target.read_text(encoding="utf-8", errors="replace")
+    for line_no, raw in enumerate(raw_text.splitlines(), 1):
+        stripped = raw.strip()
+        if not stripped:
+            continue
+        total += 1
+        try:
+            entry = json.loads(stripped)
+        except json.JSONDecodeError:
+            failures.append({"line": line_no, "reason": "invalid_json"})
+            continue
+
+        if not isinstance(entry, dict):
+            failures.append({"line": line_no, "reason": "non_object_json"})
+            continue
+
+        has_prev = "prev_hash" in entry
+        has_hash = "entry_hash" in entry
+
+        if not has_prev and not has_hash:
+            if seen_hashed:
+                failures.append({"line": line_no, "reason": "unhashed_entry_after_chain_start"})
+            else:
+                legacy += 1
+                last_legacy_raw_hash = hashlib.sha256(stripped.encode("utf-8")).hexdigest()
+            continue
+
+        if has_prev != has_hash:
+            seen_hashed = True
+            failures.append({"line": line_no, "reason": "incomplete_hash_fields"})
+            continue
+
+        hashed += 1
+        expected_link = (
+            expected_prev
+            if seen_hashed
+            else (last_legacy_raw_hash if last_legacy_raw_hash is not None else AUDIT_GENESIS_HASH)
+        )
+        if str(entry.get("prev_hash") or "") != expected_link:
+            failures.append({"line": line_no, "reason": "prev_hash_mismatch"})
+
+        actual_digest = compute_audit_entry_hash(entry)
+        if str(entry.get("entry_hash") or "") != actual_digest:
+            failures.append({"line": line_no, "reason": "entry_hash_mismatch"})
+
+        seen_hashed = True
+        expected_prev = str(entry.get("entry_hash") or "")
+
+    if total == 0:
+        status = "empty"
+    elif failures:
+        status = "tampered"
+    elif hashed == 0:
+        status = "legacy_only"
+    else:
+        status = "verified"
+
+    return {
+        "ok": len(failures) == 0,
+        "status": status,
+        "path": safe_path,
+        "total_entries": total,
+        "hashed_entries": hashed,
+        "legacy_entries": legacy,
+        "failures": failures,
+    }
 
 
 def read_recent_actions(

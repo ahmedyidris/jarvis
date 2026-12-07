@@ -341,6 +341,18 @@ def _format_proposals_line(counts: dict[str, Any] | None) -> str:
     return format_proposals_status_line(counts)
 
 
+def _check_security_status(cfg: dict[str, Any], *, repo_root: Path | None = None) -> dict[str, Any]:
+    from jarvis.security_audit import run_security_audit
+
+    return run_security_audit(cfg, repo_root=repo_root)
+
+
+def _format_security_line(security_report: dict[str, Any] | None) -> str:
+    from jarvis.security_audit import format_security_status_line
+
+    return format_security_status_line(security_report)
+
+
 def collect_project_status(
     cfg: dict[str, Any] | None = None,
     *,
@@ -413,6 +425,7 @@ def collect_project_status(
     dashboard = _check_dashboard_status(config)
     voice_status = _check_voice_status(config)
     proposals_status = _check_proposals_status(config)
+    security_status = _check_security_status(config, repo_root=repo_root)
 
     return {
         "generated_at": datetime.now(timezone.utc).isoformat(),
@@ -424,6 +437,7 @@ def collect_project_status(
         "dashboard": dashboard,
         "voice": voice_status,
         "proposals": proposals_status,
+        "security": security_status,
         "phases": phases,
         "test_count": test_count,
         "git": git_info,
@@ -487,6 +501,7 @@ def format_project_status(status: dict[str, Any]) -> str:
         format_rag_status_line(status.get("rag") or {}),
         _format_voice_line(status.get("voice") or {}),
         _format_proposals_line(status.get("proposals") or {}),
+        _format_security_line(status.get("security") or {}),
         "Phase Checklist:",
     ]
     for p in status.get("phases", []):

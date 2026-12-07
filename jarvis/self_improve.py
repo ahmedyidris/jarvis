@@ -201,13 +201,17 @@ def _has_actionable_signals(signals: dict[str, Any]) -> bool:
 
 
 def _signal_fingerprint(signals: dict[str, Any]) -> str:
+    norm_providers = [
+        str(w).split(" (", 1)[0] if "cooling down (" in str(w) else str(w)
+        for w in (signals.get("provider_warnings") or [])
+    ]
     core = {
         "failed_tasks": [(f.get("goal"), f.get("reason")) for f in signals.get("failed_tasks") or []],
         "runner_errors": signals.get("runner_errors") or [],
         "daemon_errors": signals.get("daemon_errors") or [],
         "action_errors": [(a.get("action"), a.get("status")) for a in signals.get("action_errors") or []],
-        "provider_warnings": signals.get("provider_warnings") or [],
-        "low_ram_warning": signals.get("low_ram_warning"),
+        "provider_warnings": norm_providers,
+        "low_ram_warning": bool(signals.get("low_ram_warning")),
     }
     return hashlib.sha256(json.dumps(core, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()[:20]
 

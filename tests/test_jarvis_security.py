@@ -1,0 +1,269 @@
+"""Offline unit tests for Stage 8 audit-log hash chaining, security self-audit, and ./jarvis-sec-audit CLI."""
+from __future__ import annotations
+
+import copy
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import unittest
+from unittest import mock
+import urllib.request
+
+from jarvis import project_status, security_audit
+from jarvis.config import load_config
+from jarvis.safety import (
+    AUDIT_GENESIS_HASH,
+    append_action,
+    compute_audit_entry_hash,
+    verify_audit_chain,
+)
+
+
+def _temp_cfg(base_dir: Path) -> dict:
+    cfg = copy.deepcopy(load_config())
+    cfg["paths"]["jarvis_home"] = str(base_dir)
+    cfg["_resolved_paths"] = {
+        "jarvis_home": base_dir,
+        "clips_root": base_dir / "clips_root",
+        "clips_inbox": base_dir / "inbox",
+        "clips_drafts": base_dir / "drafts",
+        "clips_done": base_dir / "done",
+        "logs_dir": base_dir / "logs",
+        "data_dir": base_dir / "data",
+        "approvals_pending_dir": base_dir / "approvals" / "pending",
+        "approvals_approved_dir": base_dir / "approvals" / "approved",
+        "memory_dir": base_dir / "data" / "memory",
+        "stop_file": base_dir / "STOP",
+        "env_file": base_dir / "config" / ".env",
+    }
+    return cfg
+
+
+class SecurityHardeningTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="jarvis_sec_test_"))
+        self.cfg = _temp_cfg(self.tmp)
+        (self.tmp / "data").mkdir(parents=True, exist_ok=True)
+        (self.tmp / "logs").mkdir(parents=True, exist_ok=True)
+        (self.tmp / "config").mkdir(parents=True, exist_ok=True)
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_audit_hash_chain_creation_and_tamper_detection(self) -> None:
+        append_action(action="step_one", risk_level="safe_local", status="ok", detail={"x": 1}, cfg=self.cfg)
+        append_action(action="step_two", risk_level="safe_local", status="ok", detail={"x": 2}, cfg=self.cfg)
+        append_action(action="step_three", risk_level="read_only", status="ok", detail={"x": 3}, cfg=self.cfg)
+
+        actions_path = self.tmp / "logs" / "actions.jsonl"
+        lines = [json.loads(ln) for ln in actions_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+        self.assertEqual(len(lines), 3)
+        self.assertEqual(lines[0]["prev_hash"], AUDIT_GENESIS_HASH)
+        self.assertEqual(lines[1]["prev_hash"], lines[0]["entry_hash"])
+        self.assertEqual(lines[2]["prev_hash"], lines[1]["entry_hash"])
+        for row in lines:
+            self.assertEqual(row["entry_hash"], compute_audit_entry_hash(row))
+
+        ok_res = verify_audit_chain(actions_path)
+        self.assertTrue(ok_res["ok"])
+        self.assertEqual(ok_res["status"], "verified")
+        self.assertEqual(ok_res["hashed_entries"], 3)
+        self.assertEqual(ok_res["legacy_entries"], 0)
+
+        # Modify a middle line's payload -> entry_hash_mismatch detected
+        tampered = copy.deepcopy(lines)
+        tampered[1]["detail"]["x"] = 999
+        actions_path.write_text("\n".join(json.dumps(r, sort_keys=True) for r in tampered) + "\n", encoding="utf-8")
+        bad_payload = verify_audit_chain(actions_path)
+        self.assertFalse(bad_payload["ok"])
+        self.assertEqual(bad_payload["status"], "tampered")
+        self.assertEqual(bad_payload["failures"][0]["line"], 2)
+        self.assertEqual(bad_payload["failures"][0]["reason"], "entry_hash_mismatch")
+
+        # Delete middle line -> chain break (prev_hash_mismatch on remaining line 2)
+        deleted = [lines[0], lines[2]]
+        actions_path.write_text("\n".join(json.dumps(r, sort_keys=True) for r in deleted) + "\n", encoding="utf-8")
+        bad_chain = verify_audit_chain(actions_path)
+        self.assertFalse(bad_chain["ok"])
+        self.assertEqual(bad_chain["status"], "tampered")
+        self.assertEqual(bad_chain["failures"][0]["reason"], "prev_hash_mismatch")
+
+        # Append unhashed line after hashed chain started -> rejected
+        unhashed_tail = list(lines)
+        unhashed_tail.append({"action": "injected", "status": "ok"})
+        actions_path.write_text("\n".join(json.dumps(r, sort_keys=True) for r in unhashed_tail) + "\n", encoding="utf-8")
+        bad_inject = verify_audit_chain(actions_path)
+        self.assertFalse(bad_inject["ok"])
+        self.assertEqual(bad_inject["failures"][0]["line"], 4)
+        self.assertEqual(bad_inject["failures"][0]["reason"], "unhashed_entry_after_chain_start")
+
+    def test_audit_chain_supports_legacy_unhashed_lines_and_transition(self) -> None:
+        actions_path = self.tmp / "logs" / "actions.jsonl"
+        legacy_rows = [
+            {"timestamp": "2026-12-05T10:00:00+00:00", "action": "legacy_one", "status": "ok"},
+            {"timestamp": "2026-12-05T10:05:00+00:00", "action": "legacy_two", "status": "ok"},
+        ]
+        actions_path.write_text("\n".join(json.dumps(r) for r in legacy_rows) + "\n", encoding="utf-8")
+
+        legacy_only = verify_audit_chain(actions_path)
+        self.assertTrue(legacy_only["ok"])
+        self.assertEqual(legacy_only["status"], "legacy_only")
+        self.assertEqual(legacy_only["legacy_entries"], 2)
+        self.assertEqual(legacy_only["hashed_entries"], 0)
+
+        # Appending new hashed actions after legacy lines succeeds and links cleanly
+        append_action(action="new_chained_1", risk_level="safe_local", status="ok", cfg=self.cfg)
+        append_action(action="new_chained_2", risk_level="safe_local", status="ok", cfg=self.cfg)
+        mixed = verify_audit_chain(actions_path)
+        self.assertTrue(mixed["ok"])
+        self.assertEqual(mixed["status"], "verified")
+        self.assertEqual(mixed["legacy_entries"], 2)
+        self.assertEqual(mixed["hashed_entries"], 2)
+
+        # Mutating the legacy boundary line immediately before chain start is ALSO caught
+        raw_lines = actions_path.read_text(encoding="utf-8").splitlines()
+        raw_lines[1] = json.dumps({"timestamp": "2026-12-05T10:05:00+00:00", "action": "legacy_tampered", "status": "ok"})
+        actions_path.write_text("\n".join(raw_lines) + "\n", encoding="utf-8")
+        bad_boundary = verify_audit_chain(actions_path)
+        self.assertFalse(bad_boundary["ok"])
+        self.assertEqual(bad_boundary["failures"][0]["line"], 3)
+        self.assertEqual(bad_boundary["failures"][0]["reason"], "prev_hash_mismatch")
+
+    def test_security_audit_checks_permissions_dashboard_secrets_and_status(self) -> None:
+        env_path = self.tmp / "config" / ".env"
+        secret_tok = "gsk_super_secret_never_print_12345"
+        dash_tok = "jdb_dash_secret_never_print_98765"
+        env_path.write_text(
+            f"GROQ_API_KEY={secret_tok}\nJARVIS_DASHBOARD_TOKEN={dash_tok}\n",
+            encoding="utf-8",
+        )
+        os.chmod(env_path, 0o600)
+        append_action(action="sec_init", risk_level="read_only", status="ok", cfg=self.cfg)
+
+        # Clean isolated repo dir
+        clean_repo = self.tmp / "repo"
+        clean_repo.mkdir(parents=True, exist_ok=True)
+        (clean_repo / "config.json").write_text('{"dashboard": {"host": "127.0.0.1"}}\n', encoding="utf-8")
+        (clean_repo / "README.md").write_text("GROQ_API_KEY=gsk_your_real_key_here\n", encoding="utf-8")
+
+        ok_audit = security_audit.run_security_audit(self.cfg, repo_root=clean_repo)
+        self.assertTrue(ok_audit["ok"])
+        self.assertEqual(ok_audit["status"], "pass")
+        self.assertNotIn(secret_tok, json.dumps(ok_audit))
+        self.assertNotIn(dash_tok, json.dumps(ok_audit))
+
+        # ./jarvis-status surfaces Security: ok without network calls
+        with mock.patch.object(urllib.request, "urlopen", side_effect=AssertionError("no network")):
+            st_ok = project_status.collect_project_status(
+                self.cfg,
+                code_root=clean_repo,
+                skip_tests=True,
+                test_count_override=0,
+                meminfo_override={"total_mb": 14400, "free_mb": 3000, "available_mb": 4000},
+            )
+            txt_ok = project_status.format_project_status(st_ok)
+        self.assertIn("Security: ok", txt_ok)
+        self.assertNotIn(secret_tok, txt_ok)
+
+        # Unsafe .env permissions (0644) -> fail + Security: warn in status
+        os.chmod(env_path, 0o644)
+        bad_perm = security_audit.run_security_audit(self.cfg, repo_root=clean_repo)
+        self.assertFalse(bad_perm["ok"])
+        self.assertEqual(bad_perm["status"], "fail")
+        perm_chk = {c["name"]: c for c in bad_perm["checks"]}["env_permissions"]
+        self.assertEqual(perm_chk["status"], "fail")
+        self.assertNotIn(secret_tok, json.dumps(bad_perm))
+
+        with mock.patch.object(urllib.request, "urlopen", side_effect=AssertionError("no network")):
+            st_warn = project_status.collect_project_status(
+                self.cfg,
+                code_root=clean_repo,
+                skip_tests=True,
+                test_count_override=0,
+                meminfo_override={"total_mb": 14400, "free_mb": 3000, "available_mb": 4000},
+            )
+            txt_warn = project_status.format_project_status(st_warn)
+        self.assertIn("Security: warn", txt_warn)
+
+        # Restore 0600, check leaked secret in tracked config/doc triggers fail without printing the leak
+        os.chmod(env_path, 0o600)
+        (clean_repo / "README.md").write_text("Leaked key: AIzaRealLeakedKeyValue999999\n", encoding="utf-8")
+        leak_audit = security_audit.run_security_audit(self.cfg, repo_root=clean_repo)
+        self.assertFalse(leak_audit["ok"])
+        leak_chk = {c["name"]: c for c in leak_audit["checks"]}["tracked_config_docs_secrets"]
+        self.assertEqual(leak_chk["status"], "fail")
+        self.assertNotIn("AIzaRealLeakedKeyValue999999", json.dumps(leak_audit))
+
+        # Non-loopback bind without token enforcement fails
+        unsafe_cfg = copy.deepcopy(self.cfg)
+        unsafe_cfg["dashboard"]["host"] = "0.0.0.0"
+        unsafe_cfg["dashboard"]["require_token_on_get_non_loopback"] = False
+        (clean_repo / "README.md").write_text("# Clean\n", encoding="utf-8")
+        bad_dash = security_audit.run_security_audit(unsafe_cfg, repo_root=clean_repo)
+        dash_chk = {c["name"]: c for c in bad_dash["checks"]}["dashboard_auth"]
+        self.assertEqual(dash_chk["status"], "fail")
+
+    def test_cli_jarvis_sec_audit_outputs_and_exit_codes(self) -> None:
+        repo_root = Path(__file__).resolve().parents[1]
+        cli = repo_root / "jarvis-sec-audit"
+        self.assertTrue(cli.is_file())
+        self.assertTrue(os.access(cli, os.X_OK))
+        syn = subprocess.run(["bash", "-n", str(cli)], capture_output=True, text=True, check=False)
+        self.assertEqual(syn.returncode, 0, syn.stderr)
+
+        raw_cfg = json.loads((repo_root / "config.json").read_text(encoding="utf-8"))
+        isolated = copy.deepcopy(raw_cfg)
+        isolated["paths"] = {
+            "jarvis_home": str(self.tmp),
+            "clips_root": str(self.tmp / "clips_root"),
+            "clips_inbox": str(self.tmp / "inbox"),
+            "clips_drafts": str(self.tmp / "drafts"),
+            "clips_done": str(self.tmp / "done"),
+            "logs_dir": "logs",
+            "data_dir": "data",
+            "approvals_pending_dir": "approvals/pending",
+            "approvals_approved_dir": "approvals/approved",
+            "memory_dir": "data/memory",
+            "stop_file": "STOP",
+            "env_file": str(self.tmp / "config" / ".env"),
+        }
+        cfg_file = self.tmp / "config.json"
+        cfg_file.write_text(json.dumps(isolated, indent=2), encoding="utf-8")
+
+        secret_tok = "gsk_cli_secret_should_never_show_5555"
+        env_path = self.tmp / "config" / ".env"
+        env_path.write_text(f"GROQ_API_KEY={secret_tok}\n", encoding="utf-8")
+        os.chmod(env_path, 0o600)
+        append_action(action="cli_check", risk_level="safe_local", status="ok", cfg=self.cfg)
+
+        env = dict(os.environ)
+        env["JARVIS_CONFIG"] = str(cfg_file)
+        env["PYTHONPATH"] = str(repo_root)
+
+        p_pass = subprocess.run([str(cli)], capture_output=True, text=True, env=env, timeout=20)
+        self.assertEqual(p_pass.returncode, 0, p_pass.stdout + p_pass.stderr)
+        self.assertIn("JARVIS SECURITY AUDIT", p_pass.stdout)
+        self.assertIn("Overall: PASS", p_pass.stdout)
+        self.assertNotIn(secret_tok, p_pass.stdout)
+
+        p_json = subprocess.run([str(cli), "--json"], capture_output=True, text=True, env=env, timeout=20)
+        self.assertEqual(p_json.returncode, 0, p_json.stderr)
+        parsed = json.loads(p_json.stdout)
+        self.assertTrue(parsed["ok"])
+        self.assertEqual(parsed["status"], "pass")
+        self.assertNotIn(secret_tok, p_json.stdout)
+
+        # Tamper .env permissions -> CLI exits 1 with FAIL summary without leaking token
+        os.chmod(env_path, 0o644)
+        p_fail = subprocess.run([str(cli)], capture_output=True, text=True, env=env, timeout=20)
+        self.assertEqual(p_fail.returncode, 1)
+        self.assertIn("Overall: FAIL", p_fail.stdout)
+        self.assertIn("[FAIL] env_permissions", p_fail.stdout)
+        self.assertNotIn(secret_tok, p_fail.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()
