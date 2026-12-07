@@ -36,6 +36,7 @@ jobs:
           jarvis version
           jarvis-diag --help
           jarvis-enroll --help
+          jarvis-heartbeat --help
           jarvis-propose --help
           jarvis-sec-audit --help
           jarvis-status --help
@@ -72,4 +73,4 @@ jobs:
         run: python -m jarvis.security_audit --json
 
       - name: Run cross-platform offline stdlib pytest suite
-        run: python -m pytest -v tests/test_jarvis_autonomy.py tests/test_jarvis_breaker.py tests/test_jarvis_core.py tests/test_jarvis_dashboard.py tests/test_jarvis_diagnostics.py tests/test_jarvis_enroll.py tests/test_jarvis_executors.py tests/test_jarvis_gate.py tests/test_jarvis_money.py tests/test_jarvis_packaging.py tests/test_jarvis_rag.py tests/test_jarvis_resilience.py tests/test_jarvis_router.py tests/test_jarvis_security.py tests/test_jarvis_self_improve.py tests/test_jarvis_telegram.py
+        run: python -m pytest -v tests/test_jarvis_autonomy.py tests/test_jarvis_breaker.py tests/test_jarvis_core.py tests/test_jarvis_dashboard.py tests/test_jarvis_diagnostics.py tests/test_jarvis_enroll.py tests/test_jarvis_executors.py tests/test_jarvis_gate.py tests/test_jarvis_heartbeat.py tests/test_jarvis_money.py tests/test_jarvis_packaging.py tests/test_jarvis_rag.py tests/test_jarvis_resilience.py tests/test_jarvis_router.py tests/test_jarvis_security.py tests/test_jarvis_self_improve.py tests/test_jarvis_telegram.py
