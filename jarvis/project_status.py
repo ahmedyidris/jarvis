@@ -329,6 +329,18 @@ def _format_voice_line(voice_summary: dict[str, Any] | None) -> str:
     return format_voice_status_line(voice_summary)
 
 
+def _check_proposals_status(cfg: dict[str, Any]) -> dict[str, int]:
+    from jarvis.self_improve import get_proposal_counts
+
+    return get_proposal_counts(cfg)
+
+
+def _format_proposals_line(counts: dict[str, Any] | None) -> str:
+    from jarvis.self_improve import format_proposals_status_line
+
+    return format_proposals_status_line(counts)
+
+
 def collect_project_status(
     cfg: dict[str, Any] | None = None,
     *,
@@ -400,6 +412,7 @@ def collect_project_status(
     rag_status = get_rag_status(config)
     dashboard = _check_dashboard_status(config)
     voice_status = _check_voice_status(config)
+    proposals_status = _check_proposals_status(config)
 
     return {
         "generated_at": datetime.now(timezone.utc).isoformat(),
@@ -410,6 +423,7 @@ def collect_project_status(
         "rag": rag_status,
         "dashboard": dashboard,
         "voice": voice_status,
+        "proposals": proposals_status,
         "phases": phases,
         "test_count": test_count,
         "git": git_info,
@@ -472,6 +486,7 @@ def format_project_status(status: dict[str, Any]) -> str:
         format_provider_health_line(status.get("provider_health") or {}),
         format_rag_status_line(status.get("rag") or {}),
         _format_voice_line(status.get("voice") or {}),
+        _format_proposals_line(status.get("proposals") or {}),
         "Phase Checklist:",
     ]
     for p in status.get("phases", []):

@@ -131,6 +131,17 @@
           "--no-embed"
         ],
         "enabled": true
+      },
+      {
+        "name": "nightly_self_improve_proposals",
+        "time_of_day": "23:58",
+        "command": [
+          "{python}",
+          "-m",
+          "jarvis.self_improve",
+          "run"
+        ],
+        "enabled": false
       }
     ]
   },
@@ -214,5 +225,9 @@
     "host": "127.0.0.1",
     "port": 8765,
     "require_token_on_get_non_loopback": true
+  },
+  "self_improve": {
+    "enabled": false,
+    "max_proposals_per_day": 2
   }
 }

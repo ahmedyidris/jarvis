@@ -628,3 +628,59 @@ def verify_proposal_in_sandbox(
 
     log.info("Sandbox verified %s: ok=%s rc=%d", proposal_id, verified["ok"], verified["returncode"])
     return {"id": proposal_id, **verified}
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="jarvis-propose",
+        description="Inspect diagnostics and manage review-only Jarvis improvement proposals.",
+    )
+    sub = parser.add_subparsers(dest="cmd")
+
+    p_list = sub.add_parser("list", help="List saved improvement proposals")
+    p_list.add_argument("--status", default=None, help="Filter by status (e.g. pending_review)")
+
+    p_run = sub.add_parser("run", help="Draft one proposal from failed tasks/error logs without modifying live code")
+    p_run.add_argument("--no-llm", action="store_true", help="Force deterministic offline fallback summary")
+    p_run.add_argument("--force", action="store_true", help="Bypass daily cap and duplicate fingerprint checks")
+
+    p_show = sub.add_parser("show", help="Show proposal metadata, summary.md, and patch.diff")
+    p_show.add_argument("id", help="Proposal ID under data/proposals/")
+
+    p_ver = sub.add_parser("verify", help="Apply proposal patch in an isolated temp copy and run targeted pytest")
+    p_ver.add_argument("id", help="Proposal ID under data/proposals/")
+
+    args = parser.parse_args(argv)
+    cfg = load_config()
+    cmd = args.cmd or "list"
+
+    try:
+        if cmd == "list":
+            props = list_proposals(cfg, status=getattr(args, "status", None))
+            print(json.dumps({"counts": get_proposal_counts(cfg), "proposals": props}, indent=2, ensure_ascii=False))
+            return 0
+        if cmd == "run":
+            out = run_proposal_cycle(cfg, use_llm=not args.no_llm, force=bool(args.force))
+            print(json.dumps(out, indent=2, ensure_ascii=False))
+            return 0
+        if cmd == "show":
+            item = get_proposal(args.id, cfg)
+            if item is None:
+                print(json.dumps({"ok": False, "error": f"Proposal not found: {args.id}"}, indent=2))
+                return 1
+            print(json.dumps(item, indent=2, ensure_ascii=False))
+            return 0
+        if cmd == "verify":
+            res = verify_proposal_in_sandbox(args.id, cfg)
+            print(json.dumps(res, indent=2, ensure_ascii=False))
+            return 0 if res.get("ok") else 1
+    except KillSwitchActiveError as exc:
+        print(json.dumps({"ok": False, "status": "stopped", "error": redact_text(str(exc))}, indent=2))
+        return 2
+
+    parser.print_help()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

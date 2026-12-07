@@ -3,13 +3,16 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 from pathlib import Path
 import shutil
+import subprocess
 import tempfile
 import unittest
 from unittest import mock
+import urllib.request
 
-from jarvis import approvals, queue as task_queue, self_improve
+from jarvis import approvals, project_status, queue as task_queue, self_improve
 from jarvis.brain import resolve_provider_health_path
 from jarvis.config import load_config
 from jarvis.safety import KillSwitchActiveError, append_action
@@ -160,6 +163,125 @@ class SelfImproveTests(unittest.TestCase):
 
         loaded = self_improve.get_proposal(prop_id, self.cfg)
         self.assertTrue(loaded["sandbox_verified"]["ok"])
+
+    def test_cli_jarvis_propose_config_defaults_and_status_visibility(self) -> None:
+        repo_root = Path(__file__).resolve().parent.parent
+        raw_cfg = json.loads((repo_root / "config.json").read_text(encoding="utf-8"))
+        self.assertEqual(
+            raw_cfg.get("self_improve"),
+            {"enabled": False, "max_proposals_per_day": 2},
+        )
+        jobs = raw_cfg.get("scheduler", {}).get("jobs", [])
+        nightly = [
+            j
+            for j in jobs
+            if j.get("name") == "nightly_self_improve_proposals"
+            or j.get("id") == "nightly_self_improve_proposals"
+        ]
+        self.assertEqual(len(nightly), 1)
+        self.assertIs(nightly[0].get("enabled"), False)
+
+        # Write isolated temp config JSON for ./jarvis-propose subprocesses
+        isolated_cfg = copy.deepcopy(raw_cfg)
+        isolated_cfg["paths"] = {
+            "jarvis_home": str(self.tmp),
+            "clips_root": str(self.tmp / "clips_root"),
+            "clips_inbox": str(self.tmp / "inbox"),
+            "clips_drafts": str(self.tmp / "drafts"),
+            "clips_done": str(self.tmp / "done"),
+            "logs_dir": "logs",
+            "data_dir": "data",
+            "approvals_pending_dir": "approvals/pending",
+            "approvals_approved_dir": "approvals/approved",
+            "memory_dir": "data/memory",
+            "stop_file": "STOP",
+            "env_file": str(self.tmp / "config" / ".env"),
+        }
+        cfg_file = self.tmp / "config.json"
+        cfg_file.write_text(json.dumps(isolated_cfg, indent=2), encoding="utf-8")
+
+        # Seed one failed task signal so ./jarvis-propose run --no-llm creates 1 pending proposal
+        t = task_queue.add("Verify daily status summary", cfg=self.cfg)
+        claimed = task_queue.next(cfg=self.cfg)
+        self.assertIsNotNone(claimed)
+        task_queue.fail(claimed["id"], "Transient failure in runner step", cfg=self.cfg)
+
+        # Before running CLI, status should report 0 pending without network calls
+        with mock.patch.object(urllib.request, "urlopen", side_effect=AssertionError("no network")):
+            st_before = project_status.collect_project_status(
+                self.cfg,
+                skip_tests=True,
+                test_count_override=0,
+                meminfo_override={"total_mb": 14400, "free_mb": 3000, "available_mb": 4000},
+            )
+            txt_before = project_status.format_project_status(st_before)
+        self.assertEqual(st_before["proposals"]["pending"], 0)
+        self.assertIn("Proposals: 0 pending", txt_before)
+
+        env = dict(os.environ)
+        env["JARVIS_CONFIG"] = str(cfg_file)
+        cli = str(repo_root / "jarvis-propose")
+
+        run_proc = subprocess.run(
+            [cli, "run", "--no-llm"],
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=30,
+        )
+        self.assertEqual(run_proc.returncode, 0, run_proc.stderr)
+        run_data = json.loads(run_proc.stdout)
+        prop_id = (
+            run_data.get("proposal_id")
+            or run_data.get("id")
+            or (run_data.get("proposal") or {}).get("id")
+        )
+        self.assertTrue(prop_id, f"Missing proposal id in {run_data!r}")
+
+        list_proc = subprocess.run(
+            [cli, "list"],
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=30,
+        )
+        self.assertEqual(list_proc.returncode, 0, list_proc.stderr)
+        self.assertIn(prop_id, list_proc.stdout)
+
+        show_proc = subprocess.run(
+            [cli, "show", prop_id],
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=30,
+        )
+        self.assertEqual(show_proc.returncode, 0, show_proc.stderr)
+        self.assertIn(prop_id, show_proc.stdout)
+
+        # After proposal creation, ./jarvis-status helper shows 1 pending without network calls
+        with mock.patch.object(urllib.request, "urlopen", side_effect=AssertionError("no network")):
+            st_after = project_status.collect_project_status(
+                self.cfg,
+                skip_tests=True,
+                test_count_override=0,
+                meminfo_override={"total_mb": 14400, "free_mb": 3000, "available_mb": 4000},
+            )
+            txt_after = project_status.format_project_status(st_after)
+        self.assertEqual(st_after["proposals"]["pending"], 1)
+        self.assertIn("Proposals: 1 pending", txt_after)
+
+        # STOP kill switch forces exit code 2 and status == "stopped"
+        (self.tmp / "STOP").write_text("stop\n", encoding="utf-8")
+        stop_proc = subprocess.run(
+            [cli, "run", "--no-llm"],
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=30,
+        )
+        self.assertEqual(stop_proc.returncode, 2, stop_proc.stderr)
+        stop_out = json.loads((stop_proc.stdout or stop_proc.stderr).strip())
+        self.assertEqual(stop_out.get("status"), "stopped")
 
 
 if __name__ == "__main__":
