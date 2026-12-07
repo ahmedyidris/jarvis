@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import time
 from typing import Any, Callable
@@ -63,6 +64,7 @@ def normalize_control_plane_endpoint(endpoint: str | None, action_suffix: str) -
     if path.endswith(f"/{clean_suffix}"):
         new_path = path
     else:
+        path = re.sub(r"(?:/v1)?(?:/agents)?/leases/[^/]+/(?:renew|release|result)$", "", path)
         for known in _KNOWN_AGENT_SUFFIXES:
             if path.endswith(known):
                 path = path[: -len(known)]
@@ -240,6 +242,7 @@ def _signed_post(
     timeout_seconds: float = DEFAULT_HEARTBEAT_TIMEOUT_S,
     cfg: dict[str, Any] | None = None,
     state_dir: str | Path | None = None,
+    extra_headers: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     config = cfg or load_config()
     session_token = _resolve_session_token(token, token_env)
@@ -339,6 +342,11 @@ def _signed_post(
         "X-Jarvis-Timestamp": issued_at,
         "X-Jarvis-Signature": signature,
     }
+    if extra_headers:
+        for k, v in extra_headers.items():
+            key_str = str(k).strip()
+            if key_str and key_str.lower() != "authorization" and v is not None:
+                headers[key_str] = str(v)
     if session_token is not None:
         headers["Authorization"] = f"Bearer {session_token}"
 
@@ -366,6 +374,9 @@ def _signed_post(
             retryable = False
         elif code == 404:
             err_status = "not_found"
+            retryable = False
+        elif code == 409:
+            err_status = "conflict"
             retryable = False
         elif code == 429:
             err_status = "rate_limited"

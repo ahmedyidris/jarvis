@@ -55,6 +55,7 @@ class PackagingTests(unittest.TestCase):
             ("jarvis-sec-audit", "jarvis.security_audit:main"),
             ("jarvis-status", "jarvis.project_status:main"),
             ("jarvis-dashboard", "jarvis.web_dashboard:main"),
+            ("jarvis-worker", "jarvis.lease_worker:main"),
         ):
             self.assertEqual(scripts.get(expected_name), expected_target)
 

@@ -19,6 +19,7 @@ ENTRYPOINTS: dict[str, str] = {
     "sec-audit": "jarvis.security_audit:main",
     "status": "jarvis.project_status:main",
     "dashboard": "jarvis.web_dashboard:main",
+    "worker": "jarvis.lease_worker:main",
 }
 
 
@@ -43,7 +44,7 @@ def main(argv: list[str] | None = None) -> int:
         "command",
         nargs="?",
         choices=[*sorted(ENTRYPOINTS.keys()), "version"],
-        help="Subcommand to run (bundle, diag, enroll, heartbeat, lease, propose, route, sec-audit, status, dashboard, version)",
+        help="Subcommand to run (bundle, diag, enroll, heartbeat, lease, propose, route, sec-audit, status, dashboard, worker, version)",
     )
     parser.add_argument(
         "args",
