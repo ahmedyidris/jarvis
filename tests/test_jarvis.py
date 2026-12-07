@@ -99,8 +99,9 @@ class JarvisTestSuite(unittest.TestCase):
         env_path = self.cfg["_resolved_paths"]["env_file"]
         created = ensure_env_template(env_path)
         self.assertTrue(created)
-        self.assertEqual(env_path.parent.stat().st_mode & 0o777, 0o700)
-        self.assertEqual(env_path.stat().st_mode & 0o777, 0o600)
+        if os.name != "nt":
+            self.assertEqual(env_path.parent.stat().st_mode & 0o777, 0o700)
+            self.assertEqual(env_path.stat().st_mode & 0o777, 0o600)
 
         with mock.patch.dict(os.environ, {}, clear=True):
             self.assertIsNone(load_groq_api_key(self.cfg, create_template=False))
@@ -151,8 +152,9 @@ class JarvisTestSuite(unittest.TestCase):
 
         env_path = self.cfg["_resolved_paths"]["env_file"]
         ensure_env_template(env_path)
-        self.assertEqual(env_path.parent.stat().st_mode & 0o777, 0o700)
-        self.assertEqual(env_path.stat().st_mode & 0o777, 0o600)
+        if os.name != "nt":
+            self.assertEqual(env_path.parent.stat().st_mode & 0o777, 0o700)
+            self.assertEqual(env_path.stat().st_mode & 0o777, 0o600)
 
         with mock.patch.dict(os.environ, {}, clear=True):
             self.assertIsNone(load_gemini_api_key(self.cfg, create_template=False))

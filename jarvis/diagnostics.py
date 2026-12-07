@@ -16,6 +16,7 @@ import platform
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from typing import Any
 import uuid
@@ -412,10 +413,14 @@ def _collect_top_processes(limit: int = 8) -> dict[str, Any]:
 
         items: list[dict[str, Any]] = []
         for line in proc.stdout.splitlines()[1:]:
-            parts = line.strip().split(None, 3)
-            if len(parts) < 4:
+            right_parts = line.strip().rsplit(None, 2)
+            if len(right_parts) < 3:
                 continue
-            pid_raw, comm, mem_raw, rss_raw = parts[0], parts[1], parts[2], parts[3]
+            head, mem_raw, rss_raw = right_parts
+            head_parts = head.split(None, 1)
+            if len(head_parts) < 2:
+                continue
+            pid_raw, comm = head_parts
             if not pid_raw.isdigit():
                 continue
             try:
@@ -610,6 +615,12 @@ def _allowed_clean_roots(cfg: dict[str, Any]) -> list[Path]:
 def _validate_clean_root(raw_root: str | Path, cfg: dict[str, Any]) -> Path:
     raw_path = Path(os.path.expanduser(str(raw_root)))
     resolved = raw_path.resolve(strict=False)
+    allowed_bases = _allowed_clean_roots(cfg)
+    temp_res = Path(tempfile.gettempdir()).resolve(strict=False)
+    in_temp_allowed_base = any(
+        _is_within(base, temp_res) and (resolved == base or _is_within(resolved, base))
+        for base in allowed_bases
+    )
 
     # Reject root anchor ("/", "C:\\")
     if resolved == Path(resolved.anchor):
@@ -618,6 +629,10 @@ def _validate_clean_root(raw_root: str | Path, cfg: dict[str, Any]) -> Path:
     for sys_root in _SYSTEM_FORBIDDEN_UNIX:
         sys_res = sys_root.resolve(strict=False)
         if resolved == sys_res or _is_within(resolved, sys_res):
+            # On macOS, /var resolves to /private/var which hosts tempfile.gettempdir(); permit explicitly
+            # configured temp test roots under allowed_bases while still refusing /var, /var/log, etc.
+            if sys_root == Path("/var") and in_temp_allowed_base:
+                continue
             raise UnsafeRootError(
                 f"Refusing protected system path: {redact_text(str(resolved), preserve_home=True)}"
             )
@@ -644,7 +659,6 @@ def _validate_clean_root(raw_root: str | Path, cfg: dict[str, Any]) -> Path:
                 f"Refusing sensitive path component '{sensitive}': {redact_text(str(resolved), preserve_home=True)}"
             )
 
-    allowed_bases = _allowed_clean_roots(cfg)
     if not any(resolved == base or _is_within(resolved, base) for base in allowed_bases):
         raise UnsafeRootError(
             f"Path outside allowed Jarvis/user-cache roots: {redact_text(str(resolved), preserve_home=True)}"

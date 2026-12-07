@@ -115,8 +115,9 @@ class JarvisAutonomyTests(unittest.TestCase):
 
         queue_sh = Path(__file__).resolve().parents[1] / "jarvis-queue"
         self.assertTrue(queue_sh.is_file())
-        q_syn = subprocess.run(["bash", "-n", str(queue_sh)], capture_output=True, text=True, check=False)
-        self.assertEqual(q_syn.returncode, 0, q_syn.stderr)
+        if os.name != "nt":
+            q_syn = subprocess.run(["bash", "-n", str(queue_sh)], capture_output=True, text=True, check=False)
+            self.assertEqual(q_syn.returncode, 0, q_syn.stderr)
 
     def test_runner_safe_ops_log_and_approval_refusals(self) -> None:
         # Prepare a safe file inside temp jarvis_home to read
@@ -264,6 +265,7 @@ class JarvisAutonomyTests(unittest.TestCase):
         self.assertEqual(saved["status"], "failed")
         self.assertEqual(saved["attempts"], 3)
 
+    @unittest.skipIf(os.name == "nt", "bash daemon wrapper is POSIX-only; Windows uses jarvis.daemon CLI")
     def test_jarvis_daemon_single_instance_idempotent_start_stop_status(self) -> None:
         daemon_sh = Path(__file__).resolve().parents[1] / "jarvis-daemon"
         self.assertTrue(daemon_sh.is_file())
@@ -356,8 +358,9 @@ class JarvisAutonomyTests(unittest.TestCase):
         # CLI report script syntax check
         report_sh = Path(__file__).resolve().parents[1] / "jarvis-report"
         self.assertTrue(report_sh.is_file())
-        syn = subprocess.run(["bash", "-n", str(report_sh)], capture_output=True, text=True, check=False)
-        self.assertEqual(syn.returncode, 0, syn.stderr)
+        if os.name != "nt":
+            syn = subprocess.run(["bash", "-n", str(report_sh)], capture_output=True, text=True, check=False)
+            self.assertEqual(syn.returncode, 0, syn.stderr)
 
     def test_runner_path_expansion_containment_and_outside_refusal(self) -> None:
         fake_home = self.tmp / "fake_home"
@@ -367,7 +370,7 @@ class JarvisAutonomyTests(unittest.TestCase):
         (fake_home / "outside.txt").write_text("do not read", encoding="utf-8")
 
         home_cfg = _temp_cfg(fake_jarvis)
-        with mock.patch.dict(os.environ, {"HOME": str(fake_home)}, clear=False):
+        with mock.patch.dict(os.environ, {"HOME": str(fake_home), "USERPROFILE": str(fake_home)}, clear=False):
             # Shell command with leading ~/ inside ~/jarvis expands tilde cleanly
             ok, argv, msg, _ = task_runner.validate_read_only_shell("ls ~/jarvis/drafts", home_cfg)
             self.assertTrue(ok, msg)
@@ -536,8 +539,9 @@ class JarvisAutonomyTests(unittest.TestCase):
 
         status_sh = Path(__file__).resolve().parents[1] / "jarvis-status"
         self.assertTrue(status_sh.is_file())
-        syn = subprocess.run(["bash", "-n", str(status_sh)], capture_output=True, text=True, check=False)
-        self.assertEqual(syn.returncode, 0, syn.stderr)
+        if os.name != "nt":
+            syn = subprocess.run(["bash", "-n", str(status_sh)], capture_output=True, text=True, check=False)
+            self.assertEqual(syn.returncode, 0, syn.stderr)
         _ = c_done, c_fail
 
     def test_runner_build_context_missing_read_preflight_and_existing_read(self) -> None:
@@ -550,7 +554,7 @@ class JarvisAutonomyTests(unittest.TestCase):
         (fake_jarvis / "drafts" / "clip_a.mp4").write_bytes(b"mp4")
         (fake_jarvis / "data" / "drafts" / "note_a.md").write_text("do not leak contents", encoding="utf-8")
 
-        with mock.patch.dict(os.environ, {"HOME": str(fake_home)}, clear=False):
+        with mock.patch.dict(os.environ, {"HOME": str(fake_home), "USERPROFILE": str(fake_home)}, clear=False):
             ctx_no_cfg = task_runner.build_context()
         self.assertIn(str(fake_jarvis.resolve()), ctx_no_cfg)
         self.assertIn("queue.json", ctx_no_cfg)
@@ -563,7 +567,7 @@ class JarvisAutonomyTests(unittest.TestCase):
         # Verify >60 entries truncates strictly to <=60 lines ending with "[truncated]"
         for i in range(70):
             (fake_jarvis / "drafts" / f"extra_{i:02d}.mp4").write_bytes(b"x")
-        with mock.patch.dict(os.environ, {"HOME": str(fake_home)}, clear=False):
+        with mock.patch.dict(os.environ, {"HOME": str(fake_home), "USERPROFILE": str(fake_home)}, clear=False):
             ctx_capped = task_runner.build_context()
         cap_lines = ctx_capped.splitlines()
         self.assertEqual(len(cap_lines), 60)

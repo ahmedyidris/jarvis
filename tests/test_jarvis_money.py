@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 from datetime import datetime, timedelta, timezone
 import json
+import os
 from pathlib import Path
 import shutil
 import sqlite3
@@ -184,8 +185,9 @@ class JarvisMoneyTests(unittest.TestCase):
         # CLI ./jarvis-money syntax + end-to-end subcommand round-trip under isolated cfg
         money_sh = Path(__file__).resolve().parents[1] / "jarvis-money"
         self.assertTrue(money_sh.is_file())
-        syn = subprocess.run(["bash", "-n", str(money_sh)], capture_output=True, text=True, check=False)
-        self.assertEqual(syn.returncode, 0, syn.stderr)
+        if os.name != "nt":
+            syn = subprocess.run(["bash", "-n", str(money_sh)], capture_output=True, text=True, check=False)
+            self.assertEqual(syn.returncode, 0, syn.stderr)
 
         with mock.patch("jarvis.money.load_config", return_value=self.cfg):
             buf: list[str] = []

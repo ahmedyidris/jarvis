@@ -603,6 +603,9 @@ def verify_proposal_in_sandbox(
             "PYTHONPATH": str(sandbox),
             "PATH": os.environ.get("PATH", os.defpath),
         }
+        for win_key in ("SYSTEMROOT", "COMSPEC", "TEMP", "TMP"):
+            if win_key in os.environ:
+                env[win_key] = os.environ[win_key]
         proc = runner(
             cmd,
             cwd=str(sandbox),

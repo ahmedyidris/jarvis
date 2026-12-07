@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -117,9 +118,10 @@ class ClipBatchTests(unittest.TestCase):
         repo_root = Path(__file__).resolve().parent.parent
         wrapper = repo_root / "jarvis-clips-batch"
         self.assertTrue(wrapper.is_file())
-        self.assertTrue(wrapper.stat().st_mode & 0o111)
-        res = subprocess.run(["bash", "-n", str(wrapper)], capture_output=True, text=True)
-        self.assertEqual(res.returncode, 0, msg=res.stderr)
+        if os.name != "nt":
+            self.assertTrue(wrapper.stat().st_mode & 0o111)
+            res = subprocess.run(["bash", "-n", str(wrapper)], capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, msg=res.stderr)
 
     def test_batch_three_clips_middle_corrupt_moves_only_valid_to_done(self) -> None:
         inbox = self.cfg["_resolved_paths"]["clips_inbox"]

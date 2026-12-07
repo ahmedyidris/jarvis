@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -110,9 +111,17 @@ class PostApprovalExecutorTests(unittest.TestCase):
         isolated.pop("_resolved_paths", None)
         isolated.pop("_config_path", None)
         cfg_file.write_text(json.dumps(isolated, indent=2, default=str), encoding="utf-8")
+        sub_env = {
+            "JARVIS_CONFIG": str(cfg_file),
+            "PYTHONPATH": str(Path(__file__).resolve().parents[1]),
+            "PATH": os.environ.get("PATH", os.defpath),
+        }
+        for win_key in ("SYSTEMROOT", "COMSPEC", "TEMP", "TMP"):
+            if win_key in os.environ:
+                sub_env[win_key] = os.environ[win_key]
         proc = subprocess.run(
             [sys.executable, "-m", "jarvis.approvals", "--approve", pending_cli.stem],
-            env={"JARVIS_CONFIG": str(cfg_file), "PYTHONPATH": str(Path(__file__).resolve().parents[1]), "PATH": "/usr/bin:/bin"},
+            env=sub_env,
             capture_output=True,
             text=True,
             check=False,
