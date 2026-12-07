@@ -545,6 +545,27 @@ class MemoryStore:
             log_action=False,
         )
 
+    def consolidate(
+        self,
+        *,
+        max_records: int | None = None,
+        brain: Any = None,
+        use_llm: bool = True,
+        embed: bool = False,
+        now_dt: datetime | None = None,
+    ) -> dict[str, Any]:
+        """Consolidate recent unconsolidated facts/actions/logs into a dated wiki note."""
+        from jarvis.rag import consolidate_memory
+
+        return consolidate_memory(
+            self.cfg,
+            max_records=max_records,
+            brain=brain,
+            use_llm=use_llm,
+            embed=embed,
+            now_dt=now_dt,
+        )
+
     def get_stats(self) -> dict[str, Any]:
         with closing(self._connect()) as conn:
             row = conn.execute("SELECT COUNT(*) AS cnt FROM pages").fetchone()

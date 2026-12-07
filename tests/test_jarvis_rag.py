@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import copy
+from datetime import datetime, timezone
 import io
 import json
 import logging
+import os
 from pathlib import Path
 import shutil
 import tempfile
@@ -12,10 +14,11 @@ import unittest
 from unittest import mock
 import urllib.error
 
+from jarvis.brain import resolve_provider_health_path
 from jarvis.core import JarvisCore
 from jarvis.config import load_config, setup_logger
 from jarvis.memory import MemoryStore
-from jarvis.rag import RagIndex, chunk_markdown, rrf_fuse
+from jarvis.rag import RagIndex, chunk_markdown, consolidate_memory, rrf_fuse
 from jarvis.safety import append_action
 
 
@@ -246,6 +249,77 @@ class HybridRagTests(unittest.TestCase):
         core_log = core_log_file.read_text(encoding="utf-8")
         self.assertIn("RAG retrieval mode=fts5_only", core_log)
         self.assertIn(hits[0]["chunk_id"], core_log)
+
+    def test_nightly_consolidation_offline_bounded_and_idempotent(self) -> None:
+        store = MemoryStore(self.cfg)
+        store.remember(
+            title="Outlier Task Strategy",
+            content="Focus Arabic bilingual prompts in peak queue hours.",
+            tags=["outlier", "arabic"],
+            category="Learnings",
+        )
+        # Write 8 bounded actions including a synthetic token that must be redacted
+        for i in range(8):
+            append_action(
+                action=f"job_step_{i}",
+                risk_level="safe_local",
+                status="ok" if i % 2 == 0 else "failed",
+                detail={"step": i, "token": "gsk_supersecret_do_not_leak_12345"},
+                cfg=self.cfg,
+            )
+
+        # Simulate providers cooling down in provider_health.json so consolidation must work deterministically offline
+        now_dt = datetime(2026, 12, 7, 23, 50, 0, tzinfo=timezone.utc)
+        health_path = resolve_provider_health_path(self.cfg)
+        health_path.parent.mkdir(parents=True, exist_ok=True)
+        future = now_dt.timestamp() + 600
+        health_path.write_text(
+            json.dumps(
+                {
+                    "gemini": {"date": "2026-12-07", "calls_today": 10, "consecutive_failures": 3, "cooldown_until_epoch": future},
+                    "groq": {"date": "2026-12-07", "calls_today": 10, "consecutive_failures": 3, "cooldown_until_epoch": future},
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        # Bounded max_records=5 caps actions at 5 even though 8 exist
+        with mock.patch("urllib.request.urlopen", side_effect=AssertionError("must not call LLM when cooling down")):
+            res1 = consolidate_memory(self.cfg, max_records=5, now_dt=now_dt, embed=False)
+
+        self.assertTrue(res1["consolidated"])
+        self.assertEqual(res1["summary_mode"], "deterministic_fallback")
+        self.assertEqual(res1["actions_count"], 5)
+        note_path = Path(res1["note_path"])
+        self.assertTrue(note_path.is_file())
+        self.assertEqual(note_path.parent, self.tmp / "data" / "memory" / "wiki")
+        note_txt = note_path.read_text(encoding="utf-8")
+        self.assertIn("Memory Consolidation 2026-12-07", note_txt)
+        self.assertIn("## Overview", note_txt)
+        self.assertIn("## Consolidated Facts", note_txt)
+        self.assertIn("## Action Audit Summary", note_txt)
+        self.assertNotIn("gsk_supersecret_do_not_leak_12345", note_txt)
+
+        # Immediate re-run without new records must be a no-op (no duplicate re-processing)
+        res2 = store.consolidate(use_llm=False, now_dt=now_dt, embed=False)
+        self.assertFalse(res2["consolidated"])
+        self.assertEqual(res2["reason"], "no_new_records")
+
+        # Adding 1 new action triggers another pass that appends ONLY the 1 new record
+        append_action(
+            action="follow_up_clip",
+            risk_level="safe_local",
+            status="ok",
+            detail={"clip": "clip_final.mp4"},
+            cfg=self.cfg,
+        )
+        res3 = consolidate_memory(self.cfg, use_llm=False, now_dt=datetime(2026, 12, 7, 23, 55, 0, tzinfo=timezone.utc), embed=False)
+        self.assertTrue(res3["consolidated"])
+        self.assertEqual(res3["actions_count"], 1)
+        self.assertEqual(res3["facts_count"], 0)
+        note_txt2 = note_path.read_text(encoding="utf-8")
+        self.assertIn("follow_up_clip", note_txt2)
+        self.assertEqual(note_txt2.count("# Memory Consolidation 2026-12-07"), 1)
 
 
 if __name__ == "__main__":

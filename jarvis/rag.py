@@ -1007,16 +1007,303 @@ def format_rag_status_line(rag_status: dict[str, Any] | None) -> str:
     return f"RAG memory: {chunks} chunks ({embedded} embedded) | mode={mode} | consolidated={cons}"
 
 
+def _canonical_record_hash(kind: str, obj: Any) -> str:
+    raw = json.dumps({"kind": kind, "data": obj}, ensure_ascii=False, sort_keys=True)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+
+def _collect_unconsolidated_entries(
+    cfg: dict[str, Any],
+    *,
+    seen_hashes: set[str],
+    max_records: int,
+) -> tuple[
+    list[tuple[str, dict[str, Any]]],
+    list[tuple[str, dict[str, Any]]],
+    list[tuple[str, str]],
+    list[str],
+]:
+    memory_dir = get_path(cfg, "memory_dir")
+    data_dir = get_path(cfg, "data_dir")
+    logs_dir = get_path(cfg, "logs_dir")
+    scan_limit = max(20, max_records * 4)
+
+    facts: list[tuple[str, dict[str, Any]]] = []
+    seen_fact_files: set[Path] = set()
+    for cand in (memory_dir / "facts.jsonl", data_dir / "facts.jsonl"):
+        rp = cand.resolve()
+        if rp in seen_fact_files or not cand.is_file():
+            continue
+        seen_fact_files.add(rp)
+        for row in _read_jsonl_tail(cand, max_lines=scan_limit):
+            slug = str(row.get("slug") or "")
+            source = str(row.get("source") or "")
+            if slug.startswith("consolidation-") or "jarvis.rag:consolidat" in source:
+                continue
+            h = _canonical_record_hash("fact", row)
+            if h in seen_hashes:
+                continue
+            facts.append((h, row))
+
+    actions: list[tuple[str, dict[str, Any]]] = []
+    seen_action_files: set[Path] = set()
+    for cand in (logs_dir / "actions.jsonl", data_dir / "actions.jsonl"):
+        rp = cand.resolve()
+        if rp in seen_action_files or not cand.is_file():
+            continue
+        seen_action_files.add(rp)
+        for row in _read_jsonl_tail(cand, max_lines=scan_limit):
+            act = str(row.get("action") or "")
+            if act in ("memory_consolidation",):
+                continue
+            h = _canonical_record_hash("action", row)
+            if h in seen_hashes:
+                continue
+            actions.append((h, row))
+
+    log_entries: list[tuple[str, str]] = []
+    log_md = memory_dir / "log.md"
+    if log_md.is_file():
+        tail_lines: deque[str] = deque(maxlen=scan_limit)
+        with log_md.open("r", encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                if line.strip().startswith("## [") and "consolidat" not in line.lower():
+                    tail_lines.append(redact_text(line.strip(), preserve_home=True))
+        for entry in tail_lines:
+            h = _canonical_record_hash("log", entry)
+            if h in seen_hashes:
+                continue
+            log_entries.append((h, entry))
+
+    selected_facts = facts[-max_records:]
+    selected_actions = actions[-max_records:]
+    selected_logs = log_entries[-max_records:]
+    overflow_hashes = (
+        [h for h, _ in facts[:-max_records]]
+        + [h for h, _ in actions[:-max_records]]
+        + [h for h, _ in log_entries[:-max_records]]
+    )
+    return selected_facts, selected_actions, selected_logs, overflow_hashes
+
+
+def _build_deterministic_consolidation_markdown(
+    date_str: str,
+    facts: list[dict[str, Any]],
+    actions: list[dict[str, Any]],
+    log_entries: list[str],
+) -> str:
+    lines = [
+        f"Nightly memory consolidation run for {date_str} (deterministic offline summary).",
+        "",
+        "## Overview",
+        f"- New facts recorded: {len(facts)}",
+        f"- New action audit records: {len(actions)}",
+        f"- New memory log entries: {len(log_entries)}",
+    ]
+
+    if facts:
+        lines.extend(["", "## Consolidated Facts"])
+        for row in facts:
+            title = redact_text(str(row.get("title") or row.get("slug") or "fact"), preserve_home=True)
+            summary = redact_text(str(row.get("summary") or ""), preserve_home=True)
+            vol = str(row.get("volatility") or "unknown")
+            lines.append(f"- **{title}** (`{vol}`): {summary}")
+
+    if actions:
+        counts: dict[tuple[str, str], int] = {}
+        notable: list[str] = []
+        for row in actions:
+            act = str(row.get("action") or "unknown")
+            st = str(row.get("status") or "unknown")
+            counts[(act, st)] = counts.get((act, st), 0) + 1
+            if st not in ("ok", "completed") and len(notable) < 8:
+                detail = redact_text(json.dumps(row.get("detail") or {}, ensure_ascii=False), preserve_home=True)[:160]
+                notable.append(f"- `{act}` ({st}): {detail}")
+        lines.extend(["", "## Action Audit Summary"])
+        for (act, st), cnt in sorted(counts.items()):
+            lines.append(f"- `{act}` [{st}]: {cnt}")
+        if notable:
+            lines.extend(["", "### Non-OK / Notable Events", *notable])
+
+    if log_entries:
+        lines.extend(["", "## Recent Wiki Log Highlights"])
+        for entry in log_entries[-10:]:
+            lines.append(f"- {entry.lstrip('# ').strip()}")
+
+    return "\n".join(lines).strip()
+
+
+def consolidate_memory(
+    cfg: dict[str, Any] | None = None,
+    *,
+    max_records: int | None = None,
+    brain: Any = None,
+    use_llm: bool = True,
+    embed: bool = False,
+    now_dt: datetime | None = None,
+    logger: logging.Logger | None = None,
+) -> dict[str, Any]:
+    """Bounded consolidation of unconsolidated facts, actions, and wiki log entries into wiki/."""
+    from jarvis.memory import MemoryStore
+
+    config = cfg or load_config()
+    ensure_runtime_dirs(config)
+    log = logger or _rag_logger(config)
+    rag_cfg = _rag_cfg(config)
+    cap = max(
+        1,
+        min(
+            200,
+            int(max_records if max_records is not None else rag_cfg.get("consolidation_max_records", DEFAULT_CONSOLIDATION_MAX_RECORDS)),
+        ),
+    )
+
+    now = now_dt or datetime.now(timezone.utc)
+    date_str = now.strftime("%Y-%m-%d")
+    now_iso = now.isoformat(timespec="seconds")
+
+    idx = RagIndex(config, logger=log)
+    with closing(idx._connect()) as conn:
+        raw_seen = idx._get_meta(conn, "consolidated_hashes_json", "[]")
+        try:
+            seen_list = [str(x) for x in json.loads(raw_seen) if x]
+        except json.JSONDecodeError:
+            seen_list = []
+    seen_hashes = set(seen_list)
+
+    fact_pairs, action_pairs, log_pairs, overflow_hashes = _collect_unconsolidated_entries(
+        config,
+        seen_hashes=seen_hashes,
+        max_records=cap,
+    )
+    if not fact_pairs and not action_pairs and not log_pairs:
+        return {
+            "consolidated": False,
+            "reason": "no_new_records",
+            "date": date_str,
+            "facts_count": 0,
+            "actions_count": 0,
+            "log_entries_count": 0,
+            "note_path": None,
+        }
+
+    facts = [r for _, r in fact_pairs]
+    actions = [r for _, r in action_pairs]
+    logs_txt = [t for _, t in log_pairs]
+    deterministic_md = _build_deterministic_consolidation_markdown(date_str, facts, actions, logs_txt)
+
+    summary_mode = "deterministic_fallback"
+    final_body = deterministic_md
+
+    if use_llm:
+        client = brain
+        if client is None:
+            try:
+                from jarvis.brain import GroqBrain, get_provider_health_summary
+
+                health = get_provider_health_summary(config, now_epoch=now.timestamp())
+                all_unavailable = all(
+                    bool((health.get(p) or {}).get("cooling_down") or (health.get(p) or {}).get("cap_reached"))
+                    for p in ("gemini", "groq")
+                )
+                if not all_unavailable:
+                    client = GroqBrain(config, logger=log)
+            except Exception:
+                client = None
+        if client is not None:
+            try:
+                prompt_text = redact_text(deterministic_md, preserve_home=True)[:2800]
+                res = client.chat(
+                    [
+                        {
+                            "role": "system",
+                            "content": (
+                                "Summarize Jarvis memory events concisely into 3-5 markdown bullet points "
+                                "(key learnings, completed work, failures/risks). Never include secrets or tokens."
+                            ),
+                        },
+                        {"role": "user", "content": prompt_text},
+                    ],
+                    json_mode=False,
+                    max_tokens=360,
+                )
+                if getattr(res, "ok", False) and str(getattr(res, "content", "")).strip():
+                    llm_bullets = redact_text(str(res.content).strip(), preserve_home=True)
+                    prov = str(getattr(res, "provider", "") or "llm")
+                    mod = str(getattr(res, "model", "") or "unknown")
+                    summary_mode = f"llm:{prov}:{mod}"
+                    final_body = f"## Synthesis ({prov}:{mod})\n\n{llm_bullets}\n\n{deterministic_md}"
+            except Exception as exc:
+                log.warning("Consolidation LLM summary unavailable (%s); using deterministic summary.", redact_text(str(exc)))
+
+    store = MemoryStore(config)
+    slug = f"consolidation-{date_str}"
+    title_str = f"Memory Consolidation {date_str}"
+    existing_note = store.wiki_dir / f"{slug}.md"
+    if existing_note.is_file():
+        _, prev_body = _parse_frontmatter(existing_note.read_text(encoding="utf-8", errors="replace"))
+        prev_lines = prev_body.strip().splitlines()
+        if prev_lines and prev_lines[0].strip() == f"# {title_str}":
+            prev_lines = prev_lines[1:]
+        prev_clean = "\n".join(prev_lines).strip()
+        if prev_clean:
+            final_body = f"{prev_clean}\n\n---\n\n### Pass at {now_iso}\n\n{final_body}"
+
+    saved = store.remember(
+        title=title_str,
+        content=final_body,
+        tags=["consolidation", "nightly", "memory"],
+        category="Learnings",
+        source="jarvis.rag:consolidate",
+        volatility="slow",
+        slug=slug,
+        log_action=False,
+    )
+
+    new_hashes = [h for h, _ in fact_pairs] + [h for h, _ in action_pairs] + [h for h, _ in log_pairs] + overflow_hashes
+    updated_seen = (seen_list + [h for h in new_hashes if h not in seen_hashes])[-600:]
+
+    idx.index(embed=embed)
+    with closing(idx._connect()) as conn:
+        with conn:
+            idx._set_meta(conn, "last_consolidation_at", now_iso)
+            idx._set_meta(conn, "consolidated_hashes_json", json.dumps(updated_seen))
+
+    log.info(
+        "Consolidated memory %s: facts=%d actions=%d logs=%d mode=%s note=%s",
+        date_str,
+        len(facts),
+        len(actions),
+        len(logs_txt),
+        summary_mode,
+        redact_text(str(saved["path"]), preserve_home=True),
+    )
+    return {
+        "consolidated": True,
+        "date": date_str,
+        "note_path": str(saved["path"]),
+        "slug": saved["slug"],
+        "facts_count": len(facts),
+        "actions_count": len(actions),
+        "log_entries_count": len(logs_txt),
+        "summary_mode": summary_mode,
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Jarvis Hybrid SQLite RAG Memory Index")
     parser.add_argument("--index", action="store_true", help="Rebuild/update RAG index chunks and Ollama embeddings")
     parser.add_argument("--no-embed", action="store_true", help="Skip Ollama embedding step (FTS5 index only)")
+    parser.add_argument("--consolidate", action="store_true", help="Consolidate recent facts/actions into a dated wiki note")
     parser.add_argument("--search", type=str, help="Query the hybrid RAG index")
     parser.add_argument("--limit", type=int, default=5, help="Max search hits")
     parser.add_argument("--stats", action="store_true", help="Show RAG index stats")
     args = parser.parse_args(argv)
 
     cfg = load_config()
+    if args.consolidate:
+        print(json.dumps(consolidate_memory(cfg, embed=not args.no_embed), indent=2))
+        return 0
     idx = RagIndex(cfg)
     if args.index:
         print(json.dumps(idx.index(embed=not args.no_embed), indent=2))

@@ -119,6 +119,18 @@
           "--weekly"
         ],
         "enabled": false
+      },
+      {
+        "name": "nightly_memory_consolidation",
+        "time_of_day": "23:50",
+        "command": [
+          "{python}",
+          "-m",
+          "jarvis.rag",
+          "--consolidate",
+          "--no-embed"
+        ],
+        "enabled": true
       }
     ]
   },
