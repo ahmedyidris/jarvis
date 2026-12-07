@@ -12,6 +12,7 @@ import argparse
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
+import os
 from pathlib import Path
 from typing import Any
 import uuid
@@ -166,13 +167,114 @@ def require_or_queue(
     return ApprovalDecision(approved=False, pending_file=pending_file)
 
 
+def _clean_approval_id(raw_id: str) -> str:
+    clean = str(raw_id or "").strip()
+    if clean.endswith(".json"):
+        clean = clean[:-5]
+    if not clean or "/" in clean or "\\" in clean or ".." in clean:
+        return ""
+    return clean
+
+
+def _find_by_id(directory: Path, clean_id: str) -> Path | None:
+    for path, data in list_requests(directory):
+        if path.stem == clean_id or str(data.get("id") or "") == clean_id:
+            return path
+    return None
+
+
+def approve_request(
+    req_id: str,
+    *,
+    cfg: dict[str, Any] | None = None,
+    actor: str = "cli",
+    registry: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Explicitly approve a pending request (human CLI or allowlisted bot), move it, and invoke any executor."""
+    from jarvis.executors import execute_approved_request
+    from jarvis.safety import assert_not_stopped
+
+    config = cfg or load_config()
+    ensure_runtime_dirs(config)
+    clean_id = _clean_approval_id(req_id)
+    if not clean_id:
+        return {"ok": False, "executed": False, "status": "invalid_id", "message": "Invalid approval id."}
+
+    pending_dir = get_path(config, "approvals_pending_dir")
+    approved_dir = get_path(config, "approvals_approved_dir")
+    approved_dir.mkdir(parents=True, exist_ok=True)
+
+    approved_path = _find_by_id(approved_dir, clean_id)
+    if approved_path is not None:
+        return execute_approved_request(approved_path, cfg=config, registry=registry)
+
+    pending_path = _find_by_id(pending_dir, clean_id)
+    if pending_path is None:
+        return {"ok": False, "executed": False, "status": "not_found", "message": f"Pending approval not found: {clean_id}"}
+
+    assert_not_stopped(config, f"approve {clean_id}")
+    data = json.loads(pending_path.read_text(encoding="utf-8"))
+    data["status"] = "approved"
+    data["approved_at"] = datetime.now(timezone.utc).isoformat()
+    data["approved_by"] = actor
+    dest = approved_dir / pending_path.name
+    tmp = approved_dir / f".{pending_path.name}.{os.getpid()}.tmp"
+    tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    os.replace(tmp, dest)
+    pending_path.unlink(missing_ok=True)
+    return execute_approved_request(dest, cfg=config, registry=registry)
+
+
+def reject_request(
+    req_id: str,
+    *,
+    cfg: dict[str, Any] | None = None,
+    actor: str = "cli",
+) -> dict[str, Any]:
+    """Explicitly reject a pending request and move it out of approvals/pending/."""
+    config = cfg or load_config()
+    ensure_runtime_dirs(config)
+    clean_id = _clean_approval_id(req_id)
+    if not clean_id:
+        return {"ok": False, "status": "invalid_id", "message": "Invalid approval id."}
+
+    pending_dir = get_path(config, "approvals_pending_dir")
+    pending_path = _find_by_id(pending_dir, clean_id)
+    if pending_path is None:
+        return {"ok": False, "status": "not_found", "message": f"Pending approval not found: {clean_id}"}
+
+    rejected_dir = pending_dir.parent / "rejected"
+    rejected_dir.mkdir(parents=True, exist_ok=True)
+    data = json.loads(pending_path.read_text(encoding="utf-8"))
+    data["status"] = "rejected"
+    data["rejected_at"] = datetime.now(timezone.utc).isoformat()
+    data["rejected_by"] = actor
+    dest = rejected_dir / pending_path.name
+    tmp = rejected_dir / f".{pending_path.name}.{os.getpid()}.tmp"
+    tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    os.replace(tmp, dest)
+    pending_path.unlink(missing_ok=True)
+    return {"ok": True, "status": "rejected", "id": clean_id, "action_type": data.get("action_type"), "message": f"Rejected {clean_id} ({data.get('action_type', 'unknown')})."}
+
+
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Inspect Jarvis approval queue.")
+    parser = argparse.ArgumentParser(description="Inspect or act on Jarvis approval queue.")
     parser.add_argument("--list", action="store_true", help="List pending and approved requests.")
+    parser.add_argument("--approve", metavar="ID", help="Approve a pending request ID and invoke its executor.")
+    parser.add_argument("--reject", metavar="ID", help="Reject a pending request ID.")
     args = parser.parse_args(argv)
 
     cfg = load_config()
     ensure_runtime_dirs(cfg)
+    if args.approve:
+        res = approve_request(args.approve, cfg=cfg, actor="cli")
+        print(json.dumps(res, indent=2))
+        return 0 if res.get("ok") else 1
+    if args.reject:
+        res = reject_request(args.reject, cfg=cfg, actor="cli")
+        print(json.dumps(res, indent=2))
+        return 0 if res.get("ok") else 1
+
     pending = list_requests(get_path(cfg, "approvals_pending_dir"))
     approved = list_requests(get_path(cfg, "approvals_approved_dir"))
     summary = {

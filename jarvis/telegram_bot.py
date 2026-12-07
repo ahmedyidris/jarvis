@@ -2,11 +2,8 @@
 from __future__ import annotations
 
 import argparse
-from datetime import datetime, timezone
 import json
 import logging
-import os
-from pathlib import Path
 import re
 import signal
 import time
@@ -14,7 +11,7 @@ from typing import Any, Callable
 import urllib.error
 import urllib.request
 
-from jarvis.approvals import list_requests
+from jarvis.approvals import approve_request, list_requests, reject_request
 from jarvis.brain import load_api_key
 from jarvis.config import ensure_runtime_dirs, get_path, load_config, setup_logger
 from jarvis.money import format_proof_ladder, get_proof_ladder
@@ -104,78 +101,32 @@ def telegram_api_call(
     return data.get("result")
 
 
-def _clean_request_id(raw_id: str) -> str:
-    clean = str(raw_id or "").strip()
-    if clean.endswith(".json"):
-        clean = clean[:-5]
-    if not clean or "/" in clean or "\\" in clean or ".." in clean:
-        return ""
-    return clean
-
-
-def _find_pending_file(pending_dir: Path, clean_id: str) -> Path | None:
-    for path, data in list_requests(pending_dir):
-        if path.stem == clean_id or str(data.get("id") or "") == clean_id:
-            return path
-    return None
-
-
 def _approve_pending(req_id: str, cfg: dict[str, Any], chat_id: str) -> str:
-    clean_id = _clean_request_id(req_id)
-    if not clean_id:
+    if not str(req_id or "").strip():
         return "Usage: /approve <id>"
-    pending_dir = get_path(cfg, "approvals_pending_dir")
-    approved_dir = get_path(cfg, "approvals_approved_dir")
-    approved_dir.mkdir(parents=True, exist_ok=True)
-    src = _find_pending_file(pending_dir, clean_id)
-    if src is None:
-        return f"Pending approval not found: {clean_id}"
-    data = json.loads(src.read_text(encoding="utf-8"))
-    data["status"] = "approved"
-    data["approved_at"] = datetime.now(timezone.utc).isoformat()
-    data["approved_by"] = f"telegram:{chat_id}"
-    dest = approved_dir / src.name
-    tmp = approved_dir / f".{src.name}.{os.getpid()}.tmp"
-    tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
-    os.replace(tmp, dest)
-    src.unlink(missing_ok=True)
+    res = approve_request(req_id, cfg=cfg, actor=f"telegram:{chat_id}")
     append_action(
         action="telegram_approve",
         risk_level="risky",
-        status="ok",
-        detail={"id": clean_id, "action_type": data.get("action_type"), "chat_id": chat_id},
+        status=str(res.get("status") or "error"),
+        detail={"id": req_id, "action_type": res.get("action_type"), "chat_id": chat_id, "executed": res.get("executed")},
         cfg=cfg,
     )
-    return f"Approved {clean_id} ({data.get('action_type', 'unknown')}) -> {dest.name}"
+    return str(res.get("message") or "Approval check completed.")
 
 
 def _reject_pending(req_id: str, cfg: dict[str, Any], chat_id: str) -> str:
-    clean_id = _clean_request_id(req_id)
-    if not clean_id:
+    if not str(req_id or "").strip():
         return "Usage: /reject <id>"
-    pending_dir = get_path(cfg, "approvals_pending_dir")
-    rejected_dir = pending_dir.parent / "rejected"
-    rejected_dir.mkdir(parents=True, exist_ok=True)
-    src = _find_pending_file(pending_dir, clean_id)
-    if src is None:
-        return f"Pending approval not found: {clean_id}"
-    data = json.loads(src.read_text(encoding="utf-8"))
-    data["status"] = "rejected"
-    data["rejected_at"] = datetime.now(timezone.utc).isoformat()
-    data["rejected_by"] = f"telegram:{chat_id}"
-    dest = rejected_dir / src.name
-    tmp = rejected_dir / f".{src.name}.{os.getpid()}.tmp"
-    tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
-    os.replace(tmp, dest)
-    src.unlink(missing_ok=True)
+    res = reject_request(req_id, cfg=cfg, actor=f"telegram:{chat_id}")
     append_action(
         action="telegram_reject",
         risk_level="safe_local",
-        status="ok",
-        detail={"id": clean_id, "action_type": data.get("action_type"), "chat_id": chat_id},
+        status=str(res.get("status") or "error"),
+        detail={"id": req_id, "action_type": res.get("action_type"), "chat_id": chat_id},
         cfg=cfg,
     )
-    return f"Rejected {clean_id} ({data.get('action_type', 'unknown')})."
+    return str(res.get("message") or "Rejection processed.")
 
 
 def dispatch_command(text: str, cfg: dict[str, Any], *, chat_id: str) -> str:
