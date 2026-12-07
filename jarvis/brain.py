@@ -37,9 +37,21 @@ TEMPLATE_ENV_CONTENT = (
     "GEMINI_API_KEY=\n"
     "# Uncomment the line below and paste your free Groq API key:\n"
     "# GROQ_API_KEY=your_groq_api_key_here\n"
+    "# Optional Telegram control bot (outbound HTTPS long-polling only):\n"
+    "# TELEGRAM_BOT_TOKEN=your_telegram_bot_token_here\n"
+    "# TELEGRAM_CHAT_ID=your_numeric_chat_id_here\n"
 )
 
-PLACEHOLDER_VALUES = {"", "your_groq_api_key_here", "your_gemini_api_key_here", "changeme", "none", "null"}
+PLACEHOLDER_VALUES = {
+    "",
+    "your_groq_api_key_here",
+    "your_gemini_api_key_here",
+    "your_telegram_bot_token_here",
+    "your_numeric_chat_id_here",
+    "changeme",
+    "none",
+    "null",
+}
 
 
 @dataclass
@@ -166,6 +178,17 @@ def load_gemini_api_key(
     return load_api_key("GEMINI_API_KEY", cfg=cfg, logger=logger, create_template=create_template)
 
 
+def extract_groq_content(data: dict[str, Any]) -> str:
+    """Extract assistant text content from a Groq/OpenAI chat completion JSON payload."""
+    choices = data.get("choices") or []
+    if not choices:
+        raise ValueError("Groq response contained no choices")
+    content = choices[0].get("message", {}).get("content", "")
+    if not isinstance(content, str) or not content.strip():
+        raise ValueError("Groq response message content was empty")
+    return content.strip()
+
+
 def extract_json_payload(text: str) -> dict[str, Any] | list[Any] | None:
     """Parse JSON from a raw model response, tolerating markdown code fences."""
     stripped = text.strip()
@@ -252,14 +275,7 @@ class GroqBrain:
         )
         with urllib.request.urlopen(req, timeout=self.timeout_seconds) as resp:
             raw = resp.read().decode("utf-8")
-        data = json.loads(raw)
-        choices = data.get("choices") or []
-        if not choices:
-            raise ValueError("Groq response contained no choices")
-        content = choices[0].get("message", {}).get("content", "")
-        if not isinstance(content, str) or not content.strip():
-            raise ValueError("Groq response message content was empty")
-        return content.strip()
+        return extract_groq_content(json.loads(raw))
 
     def _log_call_metrics(
         self,

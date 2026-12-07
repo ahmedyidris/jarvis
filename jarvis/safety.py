@@ -21,6 +21,8 @@ from jarvis.config import get_path, load_config
 SCHEMA_VERSION = "jarvis.action.v1"
 
 _SECRET_PATTERNS = (
+    re.compile(r"(https?://api\.telegram\.org/bot)[^/\s]+", re.IGNORECASE),
+    re.compile(r"\b\d{6,}:[A-Za-z0-9_-]{20,}\b"),
     re.compile(r"gsk_[A-Za-z0-9_-]{8,}"),
     re.compile(r"AIza[A-Za-z0-9_-]{12,}"),
     re.compile(r"sk-[A-Za-z0-9_-]{12,}"),
