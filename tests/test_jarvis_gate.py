@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import tempfile
 import unittest
 from unittest import mock
 
@@ -58,10 +59,21 @@ class JarvisGateContractTests(unittest.TestCase):
             raise OSError("gemini down")
 
         buf = io.StringIO()
-        with mock.patch.dict("os.environ", {"GEMINI_API_KEY": "AIza_fake_key", "GROQ_API_KEY": "gsk_fake_key"}, clear=True):
-            with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
-                with contextlib.redirect_stdout(buf):
-                    rc = gate.main(["smoke"])
+        with tempfile.TemporaryDirectory(prefix="jarvis_gate_home_") as tmp_home:
+            env = {
+                "GEMINI_API_KEY": "AIza_fake_key",
+                "GROQ_API_KEY": "gsk_fake_key",
+                "HOME": tmp_home,
+                "USERPROFILE": tmp_home,
+            }
+            drive, tail = os.path.splitdrive(tmp_home)
+            if drive:
+                env["HOMEDRIVE"] = drive
+                env["HOMEPATH"] = tail or "\\"
+            with mock.patch.dict("os.environ", env, clear=True):
+                with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
+                    with contextlib.redirect_stdout(buf):
+                        rc = gate.main(["smoke"])
         self.assertEqual(rc, 1)
         out = buf.getvalue()
         self.assertRegex(out, r"FAIL gemini \d+ms:")

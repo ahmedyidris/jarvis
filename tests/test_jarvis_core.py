@@ -315,7 +315,11 @@ class JarvisCorePhaseTests(unittest.TestCase):
 
     def test_phase_e_health_status_ram_cap_and_low_ram_cutoff(self) -> None:
         cap = apply_process_memory_cap(cfg=self.cfg)
-        self.assertTrue(cap.get("applied"))
+        if os.name == "nt":
+            self.assertFalse(cap.get("applied"))
+            self.assertEqual(cap.get("reason"), "resource_unavailable")
+        else:
+            self.assertTrue(cap.get("applied"))
 
         append_action(action="health_probe_action", risk_level="read_only", status="ok", cfg=self.cfg)
         self.cfg["paths"]["approvals_pending_dir"] = str(self.cfg["_resolved_paths"]["approvals_pending_dir"])

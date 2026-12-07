@@ -7,7 +7,6 @@ approval gates, and never deletes files during dry-run cleanup scans.
 from __future__ import annotations
 
 import argparse
-import ctypes
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -29,6 +28,9 @@ from jarvis.health import read_disk_status
 from jarvis.rag import get_rag_status
 from jarvis.safety import (
     KillSwitchActiveError,
+    _parse_proc_meminfo as _safety_parse_proc_meminfo,
+    _read_darwin_memory as _safety_read_darwin_memory,
+    _read_windows_memory as _safety_read_windows_memory,
     assert_not_stopped,
     is_stopped,
     redact_text,
@@ -138,131 +140,15 @@ def _read_cpu_info() -> dict[str, Any]:
 
 
 def _parse_proc_meminfo() -> dict[str, int] | None:
-    meminfo_path = Path("/proc/meminfo")
-    if not meminfo_path.is_file():
-        return None
-    try:
-        raw = meminfo_path.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return None
-
-    values_kb: dict[str, int] = {}
-    for line in raw.splitlines():
-        parts = line.split(":", 1)
-        if len(parts) != 2:
-            continue
-        key = parts[0].strip()
-        tokens = parts[1].strip().split()
-        if tokens and tokens[0].isdigit():
-            values_kb[key] = int(tokens[0])
-
-    if "MemTotal" not in values_kb:
-        return None
-    total_mb = values_kb["MemTotal"] // 1024
-    free_mb = values_kb.get("MemFree", 0) // 1024
-    avail_mb = values_kb.get("MemAvailable", free_mb * 1024) // 1024
-    swap_total_mb = values_kb.get("SwapTotal", 0) // 1024
-    swap_free_mb = values_kb.get("SwapFree", swap_total_mb * 1024) // 1024
-    return {
-        "total_mb": total_mb,
-        "free_mb": free_mb,
-        "available_mb": avail_mb,
-        "used_mb": max(0, total_mb - avail_mb),
-        "swap_total_mb": swap_total_mb,
-        "swap_free_mb": swap_free_mb,
-        "swap_used_mb": max(0, swap_total_mb - swap_free_mb),
-    }
+    return _safety_parse_proc_meminfo()
 
 
 def _read_darwin_memory() -> dict[str, int] | None:
-    try:
-        hw = subprocess.run(
-            ["sysctl", "-n", "hw.memsize"],
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=2,
-        )
-        if hw.returncode != 0 or not hw.stdout.strip().isdigit():
-            return None
-        total_mb = int(hw.stdout.strip()) // (1024 * 1024)
-
-        vm = subprocess.run(
-            ["vm_stat"],
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=2,
-        )
-        page_size = 4096
-        pages_free = 0
-        pages_inactive = 0
-        if vm.returncode == 0:
-            for ln in vm.stdout.splitlines():
-                if "page size of" in ln:
-                    for tok in ln.split():
-                        if tok.isdigit():
-                            page_size = int(tok)
-                            break
-                elif ln.startswith("Pages free:"):
-                    digits = "".join(ch for ch in ln if ch.isdigit())
-                    pages_free = int(digits) if digits else 0
-                elif ln.startswith("Pages inactive:"):
-                    digits = "".join(ch for ch in ln if ch.isdigit())
-                    pages_inactive = int(digits) if digits else 0
-        free_mb = (pages_free * page_size) // (1024 * 1024)
-        avail_mb = ((pages_free + pages_inactive) * page_size) // (1024 * 1024)
-        return {
-            "total_mb": total_mb,
-            "free_mb": free_mb,
-            "available_mb": min(total_mb, avail_mb) if avail_mb else free_mb,
-            "used_mb": max(0, total_mb - (min(total_mb, avail_mb) if avail_mb else free_mb)),
-            "swap_total_mb": 0,
-            "swap_free_mb": 0,
-            "swap_used_mb": 0,
-        }
-    except (subprocess.SubprocessError, OSError, ValueError):
-        return None
+    return _safety_read_darwin_memory()
 
 
 def _read_windows_memory() -> dict[str, int] | None:
-    if not hasattr(ctypes, "windll"):
-        return None
-    try:
-        class MEMORYSTATUSEX(ctypes.Structure):
-            _fields_ = [
-                ("dwLength", ctypes.c_ulong),
-                ("dwMemoryLoad", ctypes.c_ulong),
-                ("ullTotalPhys", ctypes.c_ulonglong),
-                ("ullAvailPhys", ctypes.c_ulonglong),
-                ("ullTotalPageFile", ctypes.c_ulonglong),
-                ("ullAvailPageFile", ctypes.c_ulonglong),
-                ("ullTotalVirtual", ctypes.c_ulonglong),
-                ("ullAvailVirtual", ctypes.c_ulonglong),
-                ("sullAvailExtendedVirtual", ctypes.c_ulonglong),
-            ]
-
-        stat = MEMORYSTATUSEX()
-        stat.dwLength = ctypes.sizeof(MEMORYSTATUSEX)
-        if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(stat)):
-            return None
-        total_mb = int(stat.ullTotalPhys // (1024 * 1024))
-        avail_mb = int(stat.ullAvailPhys // (1024 * 1024))
-        page_total_mb = int(stat.ullTotalPageFile // (1024 * 1024))
-        page_avail_mb = int(stat.ullAvailPageFile // (1024 * 1024))
-        swap_total_mb = max(0, page_total_mb - total_mb)
-        swap_free_mb = max(0, min(swap_total_mb, page_avail_mb))
-        return {
-            "total_mb": total_mb,
-            "free_mb": avail_mb,
-            "available_mb": avail_mb,
-            "used_mb": max(0, total_mb - avail_mb),
-            "swap_total_mb": swap_total_mb,
-            "swap_free_mb": swap_free_mb,
-            "swap_used_mb": max(0, swap_total_mb - swap_free_mb),
-        }
-    except Exception:
-        return None
+    return _safety_read_windows_memory()
 
 
 def _read_memory_info(meminfo_override: dict[str, int] | None = None) -> dict[str, Any]:

@@ -15,6 +15,7 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 from jarvis import clip_batch, posts, queue as task_queue, resilience, runner as task_runner, scheduler, status
+from jarvis.clipper import VideoInfo
 from jarvis.config import load_config
 
 
@@ -45,38 +46,6 @@ def _write_temp_config(cfg: dict, dest: Path) -> Path:
     isolated.pop("_config_path", None)
     dest.write_text(json.dumps(isolated, indent=2, default=str), encoding="utf-8")
     return dest
-
-
-def _make_tiny_mp4(dest: Path, duration: float = 4.0) -> None:
-    cmd = [
-        "ffmpeg",
-        "-y",
-        "-hide_banner",
-        "-loglevel",
-        "error",
-        "-f",
-        "lavfi",
-        "-i",
-        f"color=c=navy:s=160x120:r=5:d={duration}",
-        "-f",
-        "lavfi",
-        "-i",
-        "anullsrc=r=16000:cl=mono",
-        "-t",
-        f"{duration}",
-        "-c:v",
-        "libx264",
-        "-preset",
-        "ultrafast",
-        "-pix_fmt",
-        "yuv420p",
-        "-c:a",
-        "aac",
-        str(dest),
-    ]
-    res = subprocess.run(cmd, capture_output=True, text=True)
-    if res.returncode != 0:
-        raise RuntimeError(f"Failed creating tiny test mp4: {res.stderr}")
 
 
 class ResilienceTests(unittest.TestCase):
@@ -268,10 +237,21 @@ class ResilienceTests(unittest.TestCase):
         drafts = self.cfg["_resolved_paths"]["clips_drafts"]
         done = self.cfg["_resolved_paths"]["clips_done"]
 
+        inbox.mkdir(parents=True, exist_ok=True)
         clip_a = inbox / "clip_a.mp4"
         clip_b = inbox / "clip_b.mp4"
-        _make_tiny_mp4(clip_a, duration=3.0)
-        _make_tiny_mp4(clip_b, duration=4.0)
+        clip_a.write_bytes(b"fake-mp4-clip-a")
+        clip_b.write_bytes(b"fake-mp4-clip-b")
+
+        def _fake_probe(video_path: Path) -> VideoInfo:
+            dur = 3.0 if "clip_a" in Path(video_path).name else 4.0
+            return VideoInfo(duration=dur, has_video=True, has_audio=True, width=160, height=120)
+
+        def _fake_cut(src: Path, dest: Path, _start: float, _end: float, _has_audio: bool, _cfg: dict, _log) -> Path:
+            out = Path(dest)
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_bytes(b"staged-mp4-cut")
+            return out
 
         def _fake_transcribe(video_path: Path, cfg: dict, log, *, has_audio: bool, meta_out: dict):
             meta_out.update({"detected_language": "en", "language_probability": 0.99, "gate": "passed"})
@@ -307,12 +287,18 @@ class ResilienceTests(unittest.TestCase):
                 raise KeyboardInterrupt("Simulated sleep mid-clip_b window 2")
             return {"events": 1, "passed": True, "frame_check": {"passed": True}}
 
-        with patch.object(clip_batch, "transcribe_video", side_effect=_fake_transcribe):
+        ram_ok = {"total_mb": 14400, "free_mb": 3000, "available_mb": 4000}
+        with (
+            patch.object(clip_batch, "probe_video", side_effect=_fake_probe),
+            patch.object(clip_batch, "cut_vertical_highlight", side_effect=_fake_cut),
+            patch.object(clip_batch, "transcribe_video", side_effect=_fake_transcribe),
+        ):
             with self.assertRaises(KeyboardInterrupt):
                 clip_batch.run_clip_batch(
                     self.cfg,
                     segment_selector=_fake_windows,
                     caption_renderer=_interrupt_mid_clip_b,
+                    ram_override=ram_ok,
                 )
 
         # clip_a succeeded & moved to done; clip_b still in inbox; no partial clip_b in drafts!
@@ -333,12 +319,17 @@ class ResilienceTests(unittest.TestCase):
             render_calls_after.append(f"{stage_path.name}:{win['start']}")
             return {"events": 1, "passed": True, "frame_check": {"passed": True}}
 
-        with patch.object(clip_batch, "transcribe_video", side_effect=_track_transcribe):
+        with (
+            patch.object(clip_batch, "probe_video", side_effect=_fake_probe),
+            patch.object(clip_batch, "cut_vertical_highlight", side_effect=_fake_cut),
+            patch.object(clip_batch, "transcribe_video", side_effect=_track_transcribe),
+        ):
             resumed = clip_batch.resume_clip_batch(
                 self.cfg,
                 pid_checker=lambda _p: False,
                 segment_selector=_fake_windows,
                 caption_renderer=_finish_render,
+                ram_override=ram_ok,
             )
         self.assertTrue(resumed["resumed"])
         self.assertEqual(resumed["status"], "completed")
