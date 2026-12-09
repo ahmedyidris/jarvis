@@ -1477,3 +1477,43 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
+
+def run_db_task_cycle(
+    cfg: dict[str, Any] | None = None,
+    *,
+    db_path: Path | str | None = None,
+    step_fn: Any = None,
+    max_wall_clock_sec: float = 300.0,
+) -> dict[str, Any] | None:
+    """Pick up any in-flight (planning/acting) or queued task from data/tasks.db and step it."""
+    from jarvis.statemachine import DEFAULT_STEP_BUDGET, TaskStateMachine, call_tool_with_retry, run_task_from_db
+
+    config = cfg or load_config()
+    assert_not_stopped(config, "db runner cycle")
+    resolved_db = Path(db_path) if db_path is not None else (get_jarvis_home(config) / "data" / "tasks.db")
+    sm = TaskStateMachine(resolved_db)
+    task = sm.next_resumable_or_queued()
+    if task is None:
+        return None
+
+    def _default_step(cur_task: dict[str, Any], next_step: int) -> dict[str, Any]:
+        assert_not_stopped(config, f"db step {next_step}")
+        if step_fn is not None:
+            ok, out, err = call_tool_with_retry(
+                sm,
+                cur_task["id"],
+                f"step_{next_step}",
+                lambda: step_fn(cur_task, next_step),
+            )
+            if not ok:
+                return {"failed": True, "reason": err or f"tool_failed step={next_step}"}
+            return out or {"done": True, "reason": f"completed step={next_step}"}
+        return {"done": True, "reason": f"completed_goal step={next_step}"}
+
+    return run_task_from_db(
+        sm,
+        task["id"],
+        _default_step,
+        max_wall_clock_sec=max_wall_clock_sec,
+    )
