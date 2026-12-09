@@ -29,7 +29,7 @@ from jarvis.enroll import (
     resolve_enroll_paths,
     sign_claim,
 )
-from jarvis.safety import get_stop_file, is_stopped, read_meminfo, redact_text, verify_audit_chain
+from jarvis.safety import file_lock, get_stop_file, is_stopped, read_meminfo, redact_text, verify_audit_chain
 
 DEFAULT_HEARTBEAT_TIMEOUT_S = 15.0
 DEFAULT_HEARTBEAT_INTERVAL_S = 60.0
@@ -58,6 +58,8 @@ def normalize_control_plane_endpoint(endpoint: str | None, action_suffix: str) -
         raise ValueError(
             f"Invalid control-plane URL (expected http/https with host): {redact_text(raw, preserve_home=True)}"
         )
+    if parsed.username or parsed.password:
+        raise ValueError("Control-plane URL must not embed username or password credentials.")
     path = parsed.path.rstrip("/")
     clean_suffix = action_suffix.strip("/")
 
@@ -350,6 +352,19 @@ def _signed_post(
     if session_token is not None:
         headers["Authorization"] = f"Bearer {session_token}"
 
+    if is_stopped(config):
+        stop_path = redact_text(str(get_stop_file(config)), preserve_home=True)
+        return _scrub_secrets(
+            {
+                "ok": False,
+                "status": "stopped",
+                "stop_active": True,
+                "operation": operation,
+                "error": f"Kill switch active ({stop_path}); refusing outbound {operation}.",
+            },
+            secret_literals,
+        )
+
     req = urllib.request.Request(
         target_url,
         data=json.dumps(outbound, ensure_ascii=False).encode("utf-8"),
@@ -470,15 +485,32 @@ def send_heartbeat(
     if not res.get("ok") or dry_run:
         return res
 
+    if is_stopped(config):
+        return _scrub_secrets(
+            {
+                "ok": False,
+                "status": "stopped",
+                "stop_active": True,
+                "operation": "heartbeat",
+                "error": f"Kill switch active ({redact_text(str(get_stop_file(config)), preserve_home=True)}); halting heartbeat state update.",
+            }
+        )
+
     sdata = res.pop("server_data", {}) or {}
-    state_data = dict(res.pop("state_data", {}) or {})
+    fallback_state = dict(res.pop("state_data", {}) or {})
     state_path = Path(res["state_path"])
     now_utc = datetime.now(timezone.utc).isoformat(timespec="seconds")
 
-    hb_interval = int(sdata.get("heartbeat_interval_sec") or state_data.get("heartbeat_interval_sec") or DEFAULT_HEARTBEAT_INTERVAL_S)
-    state_data["last_heartbeat_at"] = now_utc
-    state_data["heartbeat_interval_sec"] = hb_interval
-    _atomic_write_json(state_path, _scrub_secrets(state_data), secret_mode=False)
+    with file_lock(state_path):
+        try:
+            fresh = json.loads(state_path.read_text(encoding="utf-8"))
+            state_data = dict(fresh) if isinstance(fresh, dict) else fallback_state
+        except (OSError, json.JSONDecodeError):
+            state_data = fallback_state
+        hb_interval = int(sdata.get("heartbeat_interval_sec") or state_data.get("heartbeat_interval_sec") or DEFAULT_HEARTBEAT_INTERVAL_S)
+        state_data["last_heartbeat_at"] = now_utc
+        state_data["heartbeat_interval_sec"] = hb_interval
+        _atomic_write_json(state_path, _scrub_secrets(state_data), secret_mode=False)
 
     res.update(
         {
@@ -525,9 +557,20 @@ def poll_lease(
     if not res.get("ok") or dry_run:
         return res
 
+    if is_stopped(config):
+        return _scrub_secrets(
+            {
+                "ok": False,
+                "status": "stopped",
+                "stop_active": True,
+                "operation": "lease",
+                "error": f"Kill switch active ({redact_text(str(get_stop_file(config)), preserve_home=True)}); halting lease state update.",
+            }
+        )
+
     http_status = int(res.get("http_status") or 200)
     sdata = res.pop("server_data", {}) or {}
-    state_data = dict(res.pop("state_data", {}) or {})
+    fallback_state = dict(res.pop("state_data", {}) or {})
     state_path = Path(res["state_path"])
     now_utc = datetime.now(timezone.utc).isoformat(timespec="seconds")
 
@@ -536,10 +579,16 @@ def poll_lease(
         raw_lease = sdata
 
     lease_granted = http_status != 204 and raw_lease is not None and str(sdata.get("status") or "").lower() not in ("no_work", "idle")
-    state_data["last_lease_poll_at"] = now_utc
-    if lease_granted and raw_lease is not None:
-        state_data["last_lease_id"] = raw_lease.get("lease_id") or raw_lease.get("task_id")
-    _atomic_write_json(state_path, _scrub_secrets(state_data), secret_mode=False)
+    with file_lock(state_path):
+        try:
+            fresh = json.loads(state_path.read_text(encoding="utf-8"))
+            state_data = dict(fresh) if isinstance(fresh, dict) else fallback_state
+        except (OSError, json.JSONDecodeError):
+            state_data = fallback_state
+        state_data["last_lease_poll_at"] = now_utc
+        if lease_granted and raw_lease is not None:
+            state_data["last_lease_id"] = raw_lease.get("lease_id") or raw_lease.get("task_id")
+        _atomic_write_json(state_path, _scrub_secrets(state_data), secret_mode=False)
 
     res.update(
         {
@@ -620,6 +669,22 @@ def run_loop(
                     break
 
         if norm_mode in ("lease", "both") and final_status not in ("stopped", "not_enrolled", "invalid_config", "auth_error"):
+            if is_stopped(config):
+                stop_path = redact_text(str(get_stop_file(config)), preserve_home=True)
+                stopped_mid = _scrub_secrets(
+                    {
+                        "ok": False,
+                        "status": "stopped",
+                        "stop_active": True,
+                        "error": f"Kill switch active ({stop_path}); halting before lease poll.",
+                    }
+                )
+                cycle_rec["lease"] = stopped_mid
+                last_lease = stopped_mid
+                overall_ok = False
+                final_status = "stopped"
+                history.append(cycle_rec)
+                break
             lease_res = poll_lease(
                 endpoint=endpoint,
                 token=token,
@@ -640,6 +705,12 @@ def run_loop(
         if hb_res is None or lease_res is None or final_status not in ("stopped", "not_enrolled"):
             if cycle_rec not in history:
                 history.append(cycle_rec)
+
+        if final_status in ("stopped", "not_enrolled", "invalid_config", "auth_error") or is_stopped(config):
+            if is_stopped(config) and final_status != "stopped":
+                overall_ok = False
+                final_status = "stopped"
+            break
 
         if idx < total_cycles:
             delay = float(
@@ -751,20 +822,38 @@ def main(argv: list[str] | None = None) -> int:
 
     cfg = load_config()
     want_json = bool(args.json)
-    cycles = 1 if args.once else max(1, int(args.max_cycles))
+    resolved_tok = _resolve_session_token(args.token, args.token_env) or ""
+    secret_literals = tuple(s for s in (args.token or "", resolved_tok) if s)
 
-    res = run_loop(
-        mode=args.mode,
-        max_cycles=cycles,
-        interval_seconds=args.interval,
-        endpoint=args.endpoint,
-        token=args.token,
-        token_env=args.token_env,
-        dry_run=bool(args.dry_run),
-        timeout_seconds=float(args.timeout),
-        cfg=cfg,
-        state_dir=args.state_dir,
-    )
+    try:
+        cycles = 1 if args.once else int(args.max_cycles)
+        if cycles < 1:
+            raise ValueError("--max-cycles must be >= 1.")
+        timeout_val = float(args.timeout)
+        if timeout_val <= 0:
+            raise ValueError("--timeout must be greater than 0.")
+        if args.interval is not None and float(args.interval) < 0:
+            raise ValueError("--interval must be >= 0.")
+
+        res = run_loop(
+            mode=args.mode,
+            max_cycles=cycles,
+            interval_seconds=args.interval,
+            endpoint=args.endpoint,
+            token=args.token,
+            token_env=args.token_env,
+            dry_run=bool(args.dry_run),
+            timeout_seconds=timeout_val,
+            cfg=cfg,
+            state_dir=args.state_dir,
+        )
+    except ValueError as exc:
+        err = _scrub_secrets(
+            {"ok": False, "status": "invalid_request", "error": str(exc)},
+            secret_literals,
+        )
+        print(json.dumps(err, indent=2, ensure_ascii=False) if want_json else f"ERROR: {err['error']}")
+        return 1
 
     if want_json:
         print(json.dumps(res, indent=2, ensure_ascii=False))

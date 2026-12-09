@@ -7,6 +7,7 @@ Reuses the proven patterns from:
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 import ctypes
 from datetime import datetime, timezone
 import hashlib
@@ -21,12 +22,19 @@ except ImportError:  # pragma: no cover - Windows fallback
     resource = None  # type: ignore[assignment]
 import subprocess
 import sys
-from typing import Any
+import tempfile
+import threading
+import time
+from typing import Any, Iterator
 
 try:
     import fcntl
 except ImportError:  # pragma: no cover - Windows fallback
     fcntl = None  # type: ignore[assignment]
+try:
+    import msvcrt
+except ImportError:  # pragma: no cover - POSIX hosts
+    msvcrt = None  # type: ignore[assignment]
 
 from jarvis.config import get_path, get_user_home, load_config
 
@@ -35,6 +43,7 @@ AUDIT_GENESIS_HASH = "0" * 64
 
 _SECRET_PATTERNS = (
     re.compile(r"(https?://api\.telegram\.org/bot)[^/\s]+", re.IGNORECASE),
+    re.compile(r"([a-z][a-z0-9+.-]*://[^/\s:@]+:)[^@\s/]+@", re.IGNORECASE),
     re.compile(r"\b\d{6,}:[A-Za-z0-9_-]{20,}\b"),
     re.compile(r"gsk_[A-Za-z0-9_-]{8,}"),
     re.compile(r"AIza[A-Za-z0-9_-]{12,}"),
@@ -43,7 +52,158 @@ _SECRET_PATTERNS = (
     re.compile(r"jdb_[A-Za-z0-9_-]{12,}"),
     re.compile(r"(Bearer\s+)[A-Za-z0-9._-]{8,}", re.IGNORECASE),
 )
-_SENSITIVE_KEY_WORDS = ("password", "secret", "token", "api_key", "apikey", "credential", "groq_api_key")
+_SENSITIVE_KEY_WORDS = (
+    "password",
+    "secret",
+    "token",
+    "api_key",
+    "apikey",
+    "credential",
+    "groq_api_key",
+    "authorization",
+    "proxy-authorization",
+    "x-api-key",
+    "cookie",
+    "signing_key",
+)
+
+_LOCK_UNSET = object()
+_FILE_LOCKS_GUARD = threading.Lock()
+_FILE_LOCKS: dict[Path, threading.RLock] = {}
+_FILE_LOCK_STATE = threading.local()
+_DEFAULT_LOCK_RETRY_ATTEMPTS = 200
+_DEFAULT_LOCK_RETRY_SLEEP_S = 0.05
+
+
+def _get_file_thread_lock(lock_path: Path) -> threading.RLock:
+    key = lock_path.resolve(strict=False)
+    with _FILE_LOCKS_GUARD:
+        lock = _FILE_LOCKS.get(key)
+        if lock is None:
+            lock = threading.RLock()
+            _FILE_LOCKS[key] = lock
+        return lock
+
+
+def _unlock_file_handle(lock_file: Any, fcntl_mod: Any, msvcrt_mod: Any) -> None:
+    if fcntl_mod is not None:
+        try:
+            fcntl_mod.flock(lock_file.fileno(), fcntl_mod.LOCK_UN)
+        except OSError:
+            pass
+    elif msvcrt_mod is not None:
+        try:
+            lock_file.seek(0)
+            msvcrt_mod.locking(lock_file.fileno(), msvcrt_mod.LK_UNLCK, 1)
+        except OSError:
+            pass
+
+
+@contextmanager
+def file_lock(
+    path: Path,
+    *,
+    lock_suffix: str = ".lock",
+    fcntl_mod: Any = _LOCK_UNSET,
+    msvcrt_mod: Any = _LOCK_UNSET,
+    retry_attempts: int = _DEFAULT_LOCK_RETRY_ATTEMPTS,
+    retry_sleep: float = _DEFAULT_LOCK_RETRY_SLEEP_S,
+) -> Iterator[None]:
+    """Cross-platform re-entrant thread + OS lock releasing file descriptors cleanly."""
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    lock_path = target.with_suffix(lock_suffix)
+    lock_key = lock_path.resolve(strict=False)
+    active_fcntl = fcntl if fcntl_mod is _LOCK_UNSET else fcntl_mod
+    active_msvcrt = msvcrt if msvcrt_mod is _LOCK_UNSET else msvcrt_mod
+
+    with _get_file_thread_lock(lock_key):
+        held_counts = getattr(_FILE_LOCK_STATE, "counts", None)
+        if held_counts is None:
+            held_counts = {}
+            _FILE_LOCK_STATE.counts = held_counts
+        depth = held_counts.get(lock_key, 0)
+        held_counts[lock_key] = depth + 1
+        try:
+            if depth > 0:
+                yield
+                return
+            with open(lock_path, "a+b") as lock_file:
+                locked = False
+                try:
+                    if active_fcntl is not None:
+                        active_fcntl.flock(lock_file.fileno(), active_fcntl.LOCK_EX)
+                        locked = True
+                    elif active_msvcrt is not None:
+                        lock_file.seek(0, os.SEEK_END)
+                        if lock_file.tell() == 0:
+                            lock_file.write(b"\0")
+                            lock_file.flush()
+                        nb_mode = getattr(active_msvcrt, "LK_NBLCK", getattr(active_msvcrt, "LK_LOCK", 2))
+                        for _ in range(max(1, int(retry_attempts))):
+                            try:
+                                lock_file.seek(0)
+                                active_msvcrt.locking(lock_file.fileno(), nb_mode, 1)
+                                locked = True
+                                break
+                            except OSError:
+                                time.sleep(max(0.0, float(retry_sleep)))
+                        if not locked:
+                            raise TimeoutError(f"Timed out waiting for file lock: {lock_path}")
+                    yield
+                finally:
+                    if locked:
+                        _unlock_file_handle(lock_file, active_fcntl, active_msvcrt)
+        finally:
+            remaining = held_counts.get(lock_key, 1) - 1
+            if remaining <= 0:
+                held_counts.pop(lock_key, None)
+            else:
+                held_counts[lock_key] = remaining
+
+
+def atomic_write_json(
+    path: Path,
+    payload: Any,
+    *,
+    secret_mode: bool = False,
+) -> None:
+    """Atomically persist JSON via mkstemp + fsync + os.replace without leaking FDs."""
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    raw = (json.dumps(payload, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=str(target.parent))
+    tmp_path = Path(tmp_name)
+    fd_open = True
+    try:
+        try:
+            fh = os.fdopen(fd, "wb")
+            fd_open = False
+            with fh:
+                fh.write(raw)
+                fh.flush()
+                os.fsync(fh.fileno())
+        finally:
+            if fd_open:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+        if secret_mode and os.name != "nt":
+            os.chmod(tmp_path, 0o600)
+        for attempt in range(5):
+            try:
+                os.replace(tmp_path, target)
+                break
+            except PermissionError:
+                if attempt >= 4:
+                    raise
+                time.sleep(0.02)
+        if secret_mode and os.name != "nt":
+            os.chmod(target, 0o600)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
 
 
 class KillSwitchActiveError(RuntimeError):
@@ -79,7 +239,7 @@ def redact_text(text: str, *, preserve_home: bool = False) -> str:
     cleaned = str(text)
     for pattern in _SECRET_PATTERNS:
         if pattern.groups:
-            cleaned = pattern.sub(r"\1[REDACTED]", cleaned)
+            cleaned = pattern.sub(lambda m: f"{m.group(1)}[REDACTED]" + ("@" if pattern.pattern.endswith("@") else ""), cleaned)
         else:
             cleaned = pattern.sub("[REDACTED]", cleaned)
     if not preserve_home:
