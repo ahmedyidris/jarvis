@@ -241,7 +241,7 @@ def _collect_disk_mounts(cfg: dict[str, Any]) -> list[dict[str, Any]]:
                 mount_pt, fs_type = parts[1].replace("\\040", " "), parts[2]
                 if fs_type in _VIRTUAL_FS_TYPES:
                     continue
-                if mount_pt.startswith(("/proc", "/sys", "/dev", "/run", "/snap")):
+                if mount_pt.startswith(("/proc", "/sys", "/dev", "/run", "/snap", "/opt/google/cros-containers", "/mnt/chromeos/fonts")):
                     continue
                 p = Path(mount_pt)
                 if p.exists():
@@ -460,7 +460,7 @@ def scan_system(
         "dashboard": _check_dashboard_runtime(config),
         "rag": {
             "chunks_total": rag.get("chunks_total", 0),
-            "embedded_count": rag.get("embedded_count", 0),
+            "embedded_chunks": rag.get("embedded_chunks", rag.get("embedded_count", 0)),
             "mode": rag.get("mode", "fts5-fallback"),
             "ollama_status": rag.get("ollama_status", "unknown"),
         },
@@ -1021,7 +1021,7 @@ def format_scan_summary(report: dict[str, Any]) -> str:
             f"Jarvis: STOP={'ACTIVE' if jarvis.get('stop_active') else 'clear'} | "
             f"jarvisd={'running' if daemon.get('running') else 'stopped'} | "
             f"dashboard={'running' if dash.get('running') else 'stopped'} | "
-            f"RAG={rag.get('embedded_count', 0)}/{rag.get('chunks_total', 0)} ({rag.get('mode', 'n/a')})"
+            f"RAG={rag.get('embedded_chunks', rag.get('embedded_count', 0))}/{rag.get('chunks_total', 0)} ({rag.get('mode', 'n/a')})"
         ),
     ]
 
