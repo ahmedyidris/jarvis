@@ -190,3 +190,9 @@
 ## 2026-12-10 — Wire DB State Machine in Runner with Queue Fallback & SIGKILL Test
 - **Change:** Wired `_run_task_cycle` in `jarvis/runner.py` (`run_loop` and `main`) behind `assert_not_stopped` and `check_ram_headroom` so active/queued `tasks.db` work runs via `run_db_task_cycle` and falls back to `run_once` (`data/queue.json`) otherwise; added `tests/test_jarvis_kill9_resume.py` with real `SIGKILL` child recovery and 2-fail-then-succeed / 3-fail retry tests.
 - **Why:** Closes the unwired `run_db_task_cycle` gap while keeping `data/queue.json` compatible and verifying crash recovery against a real `SIGKILL` signal rather than unit mocks alone.
+
+## 2026-12-10 — Step 1 Baseline Cleanup & Bounded Scope
+- Aligned `pyproject.toml` and `jarvis/__init__.py` to `1.2.0` with a test (`tests/test_version_sync.py`) enforcing consistency across package and CLI version output.
+- Routed wheel/sdist build artifacts to gitignored `~/jarvis/dist/` instead of `/tmp/`.
+- Added daemon-vs-`HEAD` staleness detection (`[STALE]`) in `jarvis/project_status.py` for `./jarvis-status`.
+- Kept `jarvis/approvals.py` untouched and moved to Step 2 (personal/portfolio tool use first before outside outreach).

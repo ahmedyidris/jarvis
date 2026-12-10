@@ -292,6 +292,49 @@ def _collect_test_count(home: Path) -> int | None:
     return None
 
 
+
+def _get_proc_start_epoch(pid: int) -> int | None:
+    """Best-effort Linux process start time in epoch seconds from /proc/<pid>/stat."""
+    stat_path = Path(f"/proc/{pid}/stat")
+    if not stat_path.is_file():
+        return None
+    try:
+        raw = stat_path.read_text(encoding="utf-8", errors="replace")
+        rparen = raw.rfind(")")
+        if rparen == -1:
+            return None
+        fields = raw[rparen + 2 :].split()
+        # starttime is field 22 in /proc/<pid>/stat (index 19 after comm)
+        starttime_ticks = int(fields[19])
+        clk_tck = os.sysconf(os.sysconf_names["SC_CLK_TCK"])
+        btime = None
+        stat_kernel = Path("/proc/stat")
+        if stat_kernel.is_file():
+            for line in stat_kernel.read_text(encoding="utf-8", errors="replace").splitlines():
+                if line.startswith("btime "):
+                    btime = int(line.split()[1])
+                    break
+        if btime is None or clk_tck <= 0:
+            return None
+        return btime + (starttime_ticks // clk_tck)
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def _get_head_commit_epoch(repo_dir: Path) -> int | None:
+    try:
+        res = subprocess.run(
+            ["git", "-C", str(repo_dir), "log", "-1", "--format=%ct", "HEAD"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        out = res.stdout.strip()
+        return int(out) if res.returncode == 0 and out.isdigit() else None
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+
 def _check_jarvisd(cfg: dict[str, Any]) -> dict[str, Any]:
     pid_path = get_path(cfg, "data_dir") / "jarvisd.pid"
     if not pid_path.is_file():
@@ -306,7 +349,15 @@ def _check_jarvisd(cfg: dict[str, Any]) -> dict[str, Any]:
             try:
                 cmd = proc_cmd.read_bytes().replace(b"\x00", b" ").decode("utf-8", "replace")
                 if "jarvis.runner" in cmd:
-                    return {"running": True, "pid": pid, "pid_file": str(pid_path)}
+                    start_ts = _get_proc_start_epoch(pid)
+                    head_ts = _get_head_commit_epoch(Path(__file__).resolve().parent.parent)
+                    stale = bool(start_ts is not None and head_ts is not None and start_ts < head_ts)
+                    return {
+                        "running": True,
+                        "pid": pid,
+                        "pid_file": str(pid_path),
+                        "stale": stale,
+                    }
             except OSError:
                 pass
         elif not Path("/proc").is_dir() and is_pid_alive(pid):
@@ -498,9 +549,11 @@ def format_project_status(status: dict[str, Any]) -> str:
     ram = status.get("ram", {})
     daemon = status.get("jarvisd", {})
     tasks = status.get("tasks_today", {})
-    daemon_state = (
-        f"running (PID {daemon.get('pid')})" if daemon.get("running") else "stopped"
-    )
+    if daemon.get("running"):
+        stale_suffix = " [STALE]" if daemon.get("stale") else ""
+        daemon_state = f"running (PID {daemon.get('pid')}){stale_suffix}"
+    else:
+        daemon_state = "stopped"
     t_count = status.get("test_count")
     tests_line = str(t_count) if t_count is not None else "skipped inside test run"
 
