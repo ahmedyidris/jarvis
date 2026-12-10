@@ -933,7 +933,7 @@ def export_diagnostic_bundle(
     encoded_files: list[tuple[str, bytes]] = []
     manifest_files: dict[str, dict[str, Any]] = {}
     for filename, payload in sections:
-        clean_payload = sanitize_record(payload, preserve_home=True)
+        clean_payload = sanitize_record(payload, preserve_home=False)
         raw_bytes = (json.dumps(clean_payload, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
         encoded_files.append((filename, raw_bytes))
         manifest_files[filename] = {

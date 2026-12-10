@@ -393,7 +393,14 @@ _WRITE_OR_READ_FILE_INTENT_RE = re.compile(
 )
 _WALK_SKIP_DIRS = frozenset({".git", "__pycache__", ".pytest_cache", ".aider.tags.cache.v4"})
 _CONTAINER_FILLER = frozenset({"the", "a", "an", "folder", "folders", "directory", "directories", "dir", "dirs"})
-_NO_PREP_FILLER = _CONTAINER_FILLER | frozenset({"all", "every", "me", "please", "now", "currently", "what", "is", "are"})
+_NON_FOLDER_SUBJECTS = frozenset({
+    "commit", "commits", "log", "logs", "task", "tasks",
+    "history", "status", "branch", "branches", "diff", "diffs",
+})
+_NO_PREP_FILLER = _CONTAINER_FILLER | frozenset({
+    "all", "every", "me", "please", "now", "currently",
+    "what", "is", "are", "recent", "latest", "last", "new",
+})
 
 
 def collect_workspace_dirs(jarvis_home: Path, *, max_depth: int = 3) -> list[Path]:
@@ -462,7 +469,9 @@ def extract_listing_folder_query(goal: str) -> str | None:
         return None
 
     folder_ref = tokens[0]
-    if folder_ref.lower() in {"everything", "anything", "something"}:
+    if folder_ref.lower() in {"everything", "anything", "something"} or folder_ref.lower() in _NON_FOLDER_SUBJECTS:
+        return None
+    if any(tok.lower() in _NON_FOLDER_SUBJECTS for tok in tokens[:2]):
         return None
     if folder_ref.startswith("~/jarvis/"):
         folder_ref = folder_ref[len("~/jarvis/") :]
