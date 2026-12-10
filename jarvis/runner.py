@@ -1342,6 +1342,43 @@ def run_task(
             return {"ok": False, "status": "failed", "task_id": task_id, "error": last_error, "attempts": current_attempt}
 
 
+def _has_db_work(cfg: dict[str, Any], db_path: Path | str | None = None) -> bool:
+    """Return True if tasks.db exists and has a queued, planning, or acting task."""
+    from jarvis.statemachine import TaskStateMachine
+
+    if db_path is not None:
+        resolved_db = Path(db_path)
+    else:
+        try:
+            resolved_db = get_path(cfg, "data_dir") / "tasks.db"
+        except Exception:
+            home = Path((cfg.get("paths") or {}).get("jarvis_home") or ".")
+            resolved_db = home / "data" / "tasks.db"
+    if not resolved_db.exists():
+        return False
+    try:
+        return TaskStateMachine(resolved_db).next_resumable_or_queued() is not None
+    except Exception:
+        return False
+
+
+def _run_task_cycle(cfg: dict[str, Any], *, brain: GroqBrain | None = None) -> dict[str, Any] | None:
+    """Check STOP and RAM headroom, run tasks.db cycle when work exists, else fall back to queue.json."""
+    assert_not_stopped(cfg, "runner task cycle")
+    try:
+        from jarvis.safety import check_ram_headroom
+
+        ok_ram, _ = check_ram_headroom(cfg)
+        if not ok_ram:
+            return None
+    except Exception:
+        pass
+
+    if _has_db_work(cfg):
+        return run_db_task_cycle(cfg)
+    return run_once(cfg)
+
+
 def run_once(cfg: dict[str, Any] | None = None, *, brain: GroqBrain | None = None) -> dict[str, Any] | None:
     """Claim and run at most one queued task."""
     config = cfg or load_config()
@@ -1444,7 +1481,7 @@ def run_loop(
                 pass
         failed_sig = _maybe_self_reload(config, repo_root, start_sig, failed_sig)
         try:
-            res = run_once(config)
+            res = _run_task_cycle(config)
         except KillSwitchActiveError:
             return 2
         if res is not None:
@@ -1466,7 +1503,7 @@ def main(argv: list[str] | None = None) -> int:
     cfg = load_config()
     try:
         if args.once:
-            out = run_once(cfg)
+            out = _run_task_cycle(cfg)
             print(json.dumps(out, indent=2, ensure_ascii=False))
             return 0
         return run_loop(cfg, poll_interval=args.poll_seconds, print_startup_report=not args.no_startup_report)
