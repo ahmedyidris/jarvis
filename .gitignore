@@ -47,3 +47,4 @@ data/campaigns/
 data/bundles/
 dist/
 jarvis_assistant.egg-info/
+data/provider_health.json
