@@ -48,3 +48,10 @@ data/bundles/
 dist/
 jarvis_assistant.egg-info/
 data/provider_health.json
+voices/ahmed/*.wav
+voices/ahmed/*.mp3
+voices/ahmed/*.m4a
+voices/ahmed/*.ogg
+voices/ahmed/*.flac
+voices/ahmed/*.webm
+voices/ahmed/*.aac
