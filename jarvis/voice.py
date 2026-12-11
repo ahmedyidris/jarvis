@@ -417,6 +417,55 @@ def transcribe_audio(
     }
 
 
+def normalize_tts_pronunciation(text: str) -> str:
+    """Normalize acronyms and brand names so TTS engines pronounce them naturally."""
+    import re
+    out = re.sub(r"\bJ\.?A\.?R\.?V\.?I\.?S\.?\b", "Jarvis", text, flags=re.IGNORECASE)
+    return out
+
+
+def synthesize_with_chatterbox(
+    text: str,
+    out_wav_path: Path,
+    cfg: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Synthesize cloned Egyptian Arabic via local Chatterbox worker (port 8001) if running."""
+    import json
+    import urllib.request
+
+    config = cfg or load_config()
+    voice_cfg = config.get("voice", {})
+    worker_url = str(voice_cfg.get("chatterbox_url", "http://127.0.0.1:8001")).rstrip("/")
+    timeout_sec = float(voice_cfg.get("chatterbox_timeout_sec", 90.0))
+    use_clone = bool(voice_cfg.get("chatterbox_clone", True))
+
+    try:
+        health_req = urllib.request.Request(f"{worker_url}/health", method="GET")
+        with urllib.request.urlopen(health_req, timeout=1.5) as hresp:
+            hdata = json.loads(hresp.read().decode("utf-8"))
+            if not hdata.get("loaded"):
+                return {"ok": False, "engine": "chatterbox", "wav_path": None, "reason": "Chatterbox worker warming up"}
+    except Exception as exc:
+        return {"ok": False, "engine": "chatterbox", "wav_path": None, "reason": f"Chatterbox worker offline: {exc}"}
+
+    try:
+        payload = json.dumps({"text": text, "clone": use_clone}).encode("utf-8")
+        req = urllib.request.Request(
+            f"{worker_url}/synthesize",
+            data=payload,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
+            wav_bytes = resp.read()
+        if wav_bytes and len(wav_bytes) > 44:
+            out_wav_path.write_bytes(wav_bytes)
+            return {"ok": True, "engine": "chatterbox", "voice": "ahmed-clone-ar", "wav_path": str(out_wav_path)}
+        return {"ok": False, "engine": "chatterbox", "wav_path": None, "reason": "Chatterbox returned empty WAV"}
+    except Exception as exc:
+        return {"ok": False, "engine": "chatterbox", "wav_path": None, "reason": str(exc)}
+
+
 def synthesize_with_kokoro(
     text: str,
     out_wav_path: Path,
@@ -440,7 +489,8 @@ def synthesize_with_kokoro(
 
     model_path, voices_path = paths
     k_voice = str(voice_override or voice_cfg.get("kokoro_voice", "af_heart"))
-    k_lang = str(lang_override or voice_cfg.get("kokoro_lang", "en-us"))
+    default_klang = "en-gb" if k_voice.startswith(("bm_", "bf_")) else str(voice_cfg.get("kokoro_lang", "en-us"))
+    k_lang = str(lang_override or default_klang)
     k_speed = float(voice_cfg.get("kokoro_speed", 1.0))
 
     try:
@@ -512,7 +562,7 @@ def synthesize_speech(
     config = cfg or load_config()
     assert_not_stopped(config, "voice synthesis")
     out_wav_path.parent.mkdir(parents=True, exist_ok=True)
-    clean_text = redact_text(text).strip()
+    clean_text = normalize_tts_pronunciation(redact_text(text)).strip()
     if not clean_text:
         return {"ok": False, "engine": "none", "wav_path": None, "reason": "empty text"}
 
@@ -556,6 +606,13 @@ def synthesize_speech(
         if kokoro_res.get("ok"):
             return kokoro_res
         kokoro_reason = str(kokoro_res.get("reason", "Kokoro failed"))
+
+    chatterbox_reason = ""
+    if is_ar and voice_cfg.get("chatterbox_enabled", True):
+        cb_res = synthesize_with_chatterbox(clean_text, out_wav_path, config)
+        if cb_res.get("ok"):
+            return cb_res
+        chatterbox_reason = str(cb_res.get("reason", "Chatterbox unavailable"))
 
     egtts_reason = ""
     if is_ar and voice_cfg.get("egtts_enabled", True):

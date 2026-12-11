@@ -114,11 +114,42 @@
     <div class="header">
       <div class="title">J.A.R.V.I.S.</div>
       <div style="display:flex;align-items:center;gap:10px;">
-        <select id="voiceAccent" aria-label="Voice Accent" style="background:#0d1320;color:var(--muted);border:1px solid var(--border);border-radius:10px;padding:6px 10px;font-size:0.85rem;">
-          <option value="bm_george" selected>UK Jarvis (George)</option>
-          <option value="bm_daniel">UK Male (Daniel)</option>
-          <option value="am_michael">US Male (Michael)</option>
-          <option value="am_adam">US Male (Adam)</option>
+        <select id="voiceAccent" aria-label="Voice Accent" style="background:#0d1320;color:var(--muted);border:1px solid var(--border);border-radius:10px;padding:6px 10px;font-size:0.85rem;max-width:230px;">
+          <optgroup label="British Male (Kokoro)">
+            <option value="bm_george" selected>British Male — George</option>
+            <option value="bm_daniel">British Male — Daniel</option>
+            <option value="bm_fable">British Male — Fable</option>
+            <option value="bm_lewis">British Male — Lewis</option>
+          </optgroup>
+          <optgroup label="British Female (Kokoro)">
+            <option value="bf_emma">British Female — Emma</option>
+            <option value="bf_isabella">British Female — Isabella</option>
+            <option value="bf_alice">British Female — Alice</option>
+            <option value="bf_lily">British Female — Lily</option>
+          </optgroup>
+          <optgroup label="US Male (Kokoro)">
+            <option value="am_michael">US Male — Michael</option>
+            <option value="am_adam">US Male — Adam</option>
+            <option value="am_echo">US Male — Echo</option>
+            <option value="am_eric">US Male — Eric</option>
+            <option value="am_fenrir">US Male — Fenrir</option>
+            <option value="am_liam">US Male — Liam</option>
+            <option value="am_onyx">US Male — Onyx</option>
+            <option value="am_puck">US Male — Puck</option>
+          </optgroup>
+          <optgroup label="US Female (Kokoro)">
+            <option value="af_heart">US Female — Heart</option>
+            <option value="af_bella">US Female — Bella</option>
+            <option value="af_nova">US Female — Nova</option>
+            <option value="af_sarah">US Female — Sarah</option>
+            <option value="af_sky">US Female — Sky</option>
+            <option value="af_alloy">US Female — Alloy</option>
+            <option value="af_aoede">US Female — Aoede</option>
+            <option value="af_jessica">US Female — Jessica</option>
+            <option value="af_kore">US Female — Kore</option>
+            <option value="af_nicole">US Female — Nicole</option>
+            <option value="af_river">US Female — River</option>
+          </optgroup>
         </select>
         <label class="voice-toggle">
           <input id="speakToggle" type="checkbox" checked />
