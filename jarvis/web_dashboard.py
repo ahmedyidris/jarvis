@@ -7,6 +7,7 @@ also enforce token auth by default). Never allows arbitrary shell execution.
 """
 
 from __future__ import annotations
+import base64
 
 import argparse
 from datetime import datetime, timezone
@@ -29,6 +30,7 @@ from jarvis.diagnostics import scan_cleanable_targets, scan_system
 from jarvis.model_router import select_model
 from jarvis.project_status import collect_project_status
 from jarvis.rag import RagIndex, get_rag_status
+from jarvis.voice import answer_query
 from jarvis.safety import (
     KillSwitchActiveError,
     append_action,
@@ -484,6 +486,47 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
             stop_file.unlink(missing_ok=True)
             append_action(action="dashboard_resume", risk_level="safe_local", status="ok", detail={"stop_file": str(stop_file)}, cfg=cfg)
             self._send_json(200, {"ok": True, "stopped": is_stopped(cfg), "stop_file": str(stop_file)})
+            return
+
+        if path == "/api/voice/ask":
+            raw_text = str(body.get("text") or body.get("query") or "").strip()
+            if not raw_text:
+                self._send_json(400, {"ok": False, "error": "Please say or type a message."})
+                return
+            if len(raw_text) > 1000:
+                self._send_json(400, {"ok": False, "error": "Message exceeds 1000 characters."})
+                return
+            lang = str(body.get("language") or "").strip() or None
+            voice_choice = str(body.get("voice") or "").strip()
+            want_tts = bool(body.get("speak", True))
+            req_cfg = cfg
+            if voice_choice:
+                req_cfg = {**cfg, "voice": {**(cfg.get("voice") or {}), "kokoro_voice": voice_choice}}
+            try:
+                res = answer_query(raw_text, cfg=req_cfg, speak=want_tts, play=False, language=lang)
+                wav_path = (res.get("tts") or {}).get("wav_path")
+                if want_tts and wav_path:
+                    p = Path(wav_path)
+                    if p.is_file():
+                        res["audio_b64"] = base64.b64encode(p.read_bytes()).decode("ascii")
+                        res["audio_mime"] = "audio/wav"
+                self._send_json(200 if res.get("ok") else 400, res)
+            except KillSwitchActiveError as exc:
+                self._send_json(409, {"ok": False, "status": "stopped", "error": redact_text(str(exc))})
+            except Exception as exc:
+                self._send_json(500, {"ok": False, "error": redact_text(str(exc))})
+            return
+            if len(raw_text) > 1000:
+                self._send_json(400, {"ok": False, "error": "Message exceeds 1000 characters."})
+                return
+            lang = str(body.get("language") or "").strip() or None
+            try:
+                res = answer_query(raw_text, cfg=cfg, speak=False, play=False, language=lang)
+                self._send_json(200 if res.get("ok") else 400, res)
+            except KillSwitchActiveError as exc:
+                self._send_json(409, {"ok": False, "status": "stopped", "error": redact_text(str(exc))})
+            except Exception as exc:
+                self._send_json(500, {"ok": False, "error": redact_text(str(exc))})
             return
 
         self._send_json(404, {"ok": False, "error": "not_found"})

@@ -370,5 +370,77 @@ class WebDashboardApiTests(unittest.TestCase):
             self.assertIn("stopped", p_after.stdout.lower())
 
 
+    def test_voice_ask_endpoint_handles_valid_empty_and_kill_switch(self) -> None:
+        token = "jdb_voice_test_token_9876"
+        server = web_dashboard.create_dashboard_server(
+            self.cfg,
+            host="127.0.0.1",
+            port=0,
+            token=token,
+            logger=setup_logger("test.dash.voice", self.tmp / "logs" / "dash_voice.log"),
+        )
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+        thread.start()
+        base = f"http://127.0.0.1:{server.server_port}"
+        headers = {
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {token}",
+        }
+        try:
+            # 1) Empty message -> 400
+            req_empty = urllib.request.Request(
+                base + "/api/voice/ask",
+                data=json.dumps({"text": "   "}).encode("utf-8"),
+                headers=headers,
+                method="POST",
+            )
+            with self.assertRaises(urllib.error.HTTPError) as ctx_empty:
+                urllib.request.urlopen(req_empty, timeout=5)
+            self.assertEqual(ctx_empty.exception.code, 400)
+
+            # 2) Valid query with voice override -> 200
+            fake_res = {
+                "ok": True,
+                "query": "hello",
+                "reply": "Systems nominal.",
+                "source": "mock",
+                "memory_used": True,
+                "tts": {"ok": False, "engine": "skipped", "wav_path": None},
+                "playback": {"played": False},
+            }
+            with mock.patch("jarvis.web_dashboard.answer_query", return_value=fake_res) as m_ask:
+                req_ok = urllib.request.Request(
+                    base + "/api/voice/ask",
+                    data=json.dumps({"text": "hello", "language": "en", "voice": "bm_george", "speak": False}).encode("utf-8"),
+                    headers=headers,
+                    method="POST",
+                )
+                with urllib.request.urlopen(req_ok, timeout=5) as resp:
+                    self.assertEqual(resp.status, 200)
+                    payload = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(payload["ok"])
+                self.assertEqual(payload["reply"], "Systems nominal.")
+                called_cfg = m_ask.call_args.kwargs["cfg"]
+                self.assertEqual(called_cfg["voice"]["kokoro_voice"], "bm_george")
+
+            # 3) Kill switch active -> 409
+            with mock.patch(
+                "jarvis.web_dashboard.answer_query",
+                side_effect=web_dashboard.KillSwitchActiveError("STOP file present"),
+            ):
+                req_stop = urllib.request.Request(
+                    base + "/api/voice/ask",
+                    data=json.dumps({"text": "hello", "speak": False}).encode("utf-8"),
+                    headers=headers,
+                    method="POST",
+                )
+                with self.assertRaises(urllib.error.HTTPError) as ctx_stop:
+                    urllib.request.urlopen(req_stop, timeout=5)
+                self.assertEqual(ctx_stop.exception.code, 409)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+
 if __name__ == "__main__":
     unittest.main()

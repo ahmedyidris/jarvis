@@ -835,7 +835,8 @@ def answer_query(
         else "Reply in 1 to 3 clear spoken sentences, no markdown bullets or code blocks."
     )
     sys_prompt = (
-        "You are Jarvis, an autonomous personal assistant helping the user earn money and manage their Chromebook. "
+        "You are J.A.R.V.I.S., a sharp, calm, and resourceful personal AI assistant. "
+        "Be direct, insightful, and practical across technical tasks, problem-solving, and daily life without sounding robotic. "
         + lang_rule
     )
     user_prompt = clean_query
