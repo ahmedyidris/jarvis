@@ -319,5 +319,22 @@
     }
     refreshAll();
   </script>
+
+    <section class="card">
+      <h2>Diagnostics</h2>
+      <button id="scanBtn" class="ghost" type="button">Run Diagnostic Scan</button>
+      <pre id="scanResult" class="meta" style="white-space:pre-wrap; margin-top:8px;"></pre>
+    </section>
+
+    <script>
+      document.getElementById("scanBtn").onclick = async () => {
+        const el = document.getElementById("scanResult");
+        el.textContent = "Scanning\u2026";
+        const { status, data } = await apiFetch("/api/diagnostics");
+        el.textContent = status === 200
+          ? JSON.stringify(data, null, 2).slice(0, 2000)
+          : ("Error " + status);
+      };
+    </script>
 </body>
 </html>
