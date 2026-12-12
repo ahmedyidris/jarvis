@@ -19,6 +19,7 @@ import os
 from pathlib import Path
 import secrets
 import signal
+import socket
 import threading
 from typing import Any
 from urllib.parse import parse_qs, urlparse
@@ -603,6 +604,17 @@ def serve_dashboard(
 ) -> int:
     """Run the dashboard server forever until interrupted."""
     config = cfg or load_config()
+    if port != 0:
+        _h, _p = host or "127.0.0.1", port or 8765
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as _s:
+                _s.settimeout(0.2)
+                if _s.connect_ex((_h, _p)) == 0:
+                    print(f"Dashboard already running on http://{_h}:{_p}/")
+                    return 1
+        except OSError:
+            pass
+
     server = create_dashboard_server(
         config,
         host=host,
