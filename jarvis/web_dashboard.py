@@ -604,8 +604,10 @@ def serve_dashboard(
 ) -> int:
     """Run the dashboard server forever until interrupted."""
     config = cfg or load_config()
-    if port != 0:
-        _h, _p = host or "127.0.0.1", port or 8765
+    _dcfg = (cfg or {}).get("dashboard") or {}
+    _h = host or str(_dcfg.get("host") or "127.0.0.1")
+    _p = int(_dcfg.get("port") or 8765) if port is None else int(port)
+    if _p != 0:
         try:
             with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as _s:
                 _s.settimeout(0.2)
