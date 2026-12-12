@@ -52,6 +52,7 @@ STATIC_ROUTES: dict[str, tuple[str, str, dict[str, str]]] = {
     "/manifest.webmanifest": ("manifest.webmanifest", "application/manifest+json; charset=utf-8", {"Cache-Control": "public, max-age=300"}),
     "/sw.js": ("sw.js", "application/javascript; charset=utf-8", {"Cache-Control": "no-cache", "Service-Worker-Allowed": "/"}),
     "/icon.svg": ("icon.svg", "image/svg+xml; charset=utf-8", {"Cache-Control": "public, max-age=3600"}),
+    "/companion": ("companion.html", "text/html; charset=utf-8", {"Cache-Control": "no-cache"}),
 }
 
 
