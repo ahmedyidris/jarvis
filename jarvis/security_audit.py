@@ -172,10 +172,16 @@ def _check_dashboard_security(cfg: dict[str, Any]) -> dict[str, Any]:
     token_configured = bool(load_api_key("JARVIS_DASHBOARD_TOKEN", cfg=cfg, create_template=False))
 
     if is_loopback:
+        status = "pass" if token_configured else "warn"
+        detail = (
+            f"loopback bind ({host}); POST mutations require token (token_configured=True)"
+            if token_configured
+            else f"loopback bind ({host}), but JARVIS_DASHBOARD_TOKEN is not configured (token_configured=False); restart dashboard to initialize"
+        )
         return {
             "name": "dashboard_auth",
-            "status": "pass",
-            "detail": f"loopback bind ({host}); POST mutations require token (token_configured={token_configured})",
+            "status": status,
+            "detail": detail,
             "host": host,
             "loopback": True,
             "require_token_on_get_non_loopback": require_get_non_loopback,

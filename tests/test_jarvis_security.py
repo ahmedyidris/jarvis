@@ -239,7 +239,11 @@ class SecurityHardeningTests(unittest.TestCase):
 
         secret_tok = "gsk_cli_secret_should_never_show_5555"
         env_path = self.tmp / "config" / ".env"
-        env_path.write_text(f"GROQ_API_KEY={secret_tok}\n", encoding="utf-8")
+        env_path.write_text(
+            f"GROQ_API_KEY={secret_tok}\n"
+            f"JARVIS_DASHBOARD_TOKEN=jdb_test_dashboard_token_12345\n",
+            encoding="utf-8",
+        )
         if os.name != "nt":
             os.chmod(env_path, 0o600)
         append_action(action="cli_check", risk_level="safe_local", status="ok", cfg=self.cfg)
@@ -427,7 +431,8 @@ class SecurityHardeningTests(unittest.TestCase):
             report = security_audit.run_security_audit()
 
         self.assertTrue(report["ok"], report)
-        self.assertEqual(report["status"], "pass", report)
+        self.assertEqual(report["counts"]["fail"], 0, report)
+        self.assertIn(report["status"], ("pass", "warn"), report)
         by_name = {c["name"]: c for c in report["checks"]}
         self.assertEqual(by_name["stop_kill_switch"]["status"], "pass")
         self.assertEqual(
@@ -467,7 +472,8 @@ class SecurityHardeningTests(unittest.TestCase):
             legacy_report = security_audit.run_security_audit(legacy_loaded, repo_root=legacy_ws)
 
         self.assertTrue(legacy_report["ok"], legacy_report)
-        self.assertEqual(legacy_report["status"], "pass", legacy_report)
+        self.assertEqual(legacy_report["counts"]["fail"], 0, legacy_report)
+        self.assertIn(legacy_report["status"], ("pass", "warn"), legacy_report)
 
 
 if __name__ == "__main__":
