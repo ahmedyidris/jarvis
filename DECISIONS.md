@@ -196,3 +196,8 @@
 - Routed wheel/sdist build artifacts to gitignored `~/jarvis/dist/` instead of `/tmp/`.
 - Added daemon-vs-`HEAD` staleness detection (`[STALE]`) in `jarvis/project_status.py` for `./jarvis-status`.
 - Kept `jarvis/approvals.py` untouched and moved to Step 2 (personal/portfolio tool use first before outside outreach).
+
+## 2026-12-12 — Interface priority
+Primary UI: Classic control dashboard at / (approvals, kill switch, memory, diagnostics); voice companion parked at companion.html (to be wired at /companion).
+Reason: Diagnostics and human-in-the-loop safety controls are the core product; voice cloning is parked due to Chromebook RAM limits.
+Implication: Review jarvis-diag output to define free vs. paid report tiers, then patch security_audit.py, jarvis-dashboard, /companion route, and the Scan button cleanly via file replacements.
