@@ -11,6 +11,7 @@ from jarvis import __version__
 
 ENTRYPOINTS: dict[str, str] = {
     "bundle": "jarvis.diagnostics:bundle_main",
+    "inspect": "jarvis.diagnostics:inspect_main",
     "diag": "jarvis.diagnostics:main",
     "enroll": "jarvis.enroll:main",
     "heartbeat": "jarvis.heartbeat:main",

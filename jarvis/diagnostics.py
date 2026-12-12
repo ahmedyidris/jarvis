@@ -861,6 +861,11 @@ def queue_clean_approval(
 
 BUNDLE_SCHEMA_VERSION = "jarvis.diag_bundle.v1"
 
+MAX_INSPECT_BUNDLE_BYTES = 25 * 1024 * 1024
+MAX_INSPECT_MEMBER_BYTES = 10 * 1024 * 1024
+MAX_INSPECT_ARCHIVE_ENTRIES = 32
+
+
 
 def _validate_bundle_output_path(
     output_path: str | Path | None,
@@ -1067,6 +1072,161 @@ def format_clean_summary(clean_report: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _read_bounded_zip_member(zf, info, max_bytes: int) -> bytes:
+    """Read a ZIP member with strict uncompressed size bounds (zip-bomb safe)."""
+    if info.file_size > max_bytes:
+        raise ValueError(f"Archive member exceeds size limit ({max_bytes}B): {info.filename}")
+    with zf.open(info, "r") as fp:
+        data = fp.read(max_bytes + 1)
+    if len(data) > max_bytes:
+        raise ValueError(f"Archive member stream exceeded limit: {info.filename}")
+    return data
+
+
+def _triage_bundle_sections(
+    sys_scan: dict, clean_scan: dict | None, sec_audit: dict | None
+) -> tuple[str, list[dict[str, str]]]:
+    """Evaluate RAM, swap, disk, top process, cleanable, and security posture."""
+    findings: list[dict[str, str]] = []
+    mem = sys_scan.get("memory", {}) if isinstance(sys_scan, dict) else {}
+    ram = mem.get("ram", {}) if isinstance(mem, dict) else {}
+    avail = ram.get("available_mb", 0)
+    total = ram.get("total_mb", 0)
+    if isinstance(total, (int, float)) and isinstance(avail, (int, float)) and total > 0:
+        pct = (avail / total) * 100
+        if pct < 10:
+            findings.append({"level": "warn", "area": "memory",
+                             "detail": f"RAM low: {int(avail)}/{int(total)} MB ({pct:.1f}%)"})
+        elif pct < 20:
+            findings.append({"level": "info", "area": "memory",
+                             "detail": f"RAM at {pct:.1f}% available"})
+    swap = mem.get("swap", {}) if isinstance(mem, dict) else {}
+    if isinstance(swap, dict) and isinstance(swap.get("total_mb"), (int, float)) and swap["total_mb"] == 0:
+        findings.append({"level": "info", "area": "swap", "detail": "Swap not configured"})
+    for d in (sys_scan.get("disks", []) if isinstance(sys_scan, dict) else []):
+        if not isinstance(d, dict):
+            continue
+        pct = d.get("used_pct", 0)
+        if isinstance(pct, (int, float)) and pct >= 80:
+            findings.append({"level": "warn" if pct >= 90 else "info", "area": "disk",
+                             "detail": f"{d.get('mount','?')} at {pct}%"})
+    procs = (sys_scan.get("top_processes", {}) or {}).get("items", []) if isinstance(sys_scan, dict) else []
+    if procs:
+        top = procs[0]
+        rss = top.get("rss_mb", 0)
+        if isinstance(rss, (int, float)) and rss > 500:
+            findings.append({"level": "info", "area": "process",
+                             "detail": f"{top.get('name')} {int(rss)} MB (PID {top.get('pid')})"})
+    if clean_scan and isinstance(clean_scan, dict):
+        reclaim = clean_scan.get("reclaimable_bytes", 0)
+        if isinstance(reclaim, (int, float)) and reclaim > 100 * 1024 * 1024:
+            findings.append({"level": "info", "area": "cleanable",
+                             "detail": f"{round(reclaim/1024/1024)} MB reclaimable"})
+    if sec_audit and isinstance(sec_audit, dict):
+        counts = sec_audit.get("counts", {})
+        if counts.get("fail", 0) > 0:
+            findings.append({"level": "warn", "area": "security",
+                             "detail": f"{counts['fail']} check(s) failed"})
+        elif counts.get("warn", 0) > 0:
+            findings.append({"level": "info", "area": "security",
+                             "detail": f"{counts['warn']} check(s) warned"})
+    status = "warn" if any(f["level"] == "warn" for f in findings) else "ok"
+    return status, findings
+
+
+def inspect_diagnostic_bundle(bundle_path, *, cfg=None) -> dict:
+    """Read an existing bundle, verify SHA-256, and produce a triage report."""
+    resolved = Path(bundle_path).expanduser().resolve()
+    if not resolved.is_file():
+        raise ValueError(f"Bundle not found: {redact_text(str(resolved), preserve_home=True)}")
+    if not resolved.name.lower().endswith(".zip"):
+        raise ValueError(f"Not a ZIP bundle: {resolved.name}")
+    if resolved.stat().st_size > MAX_INSPECT_BUNDLE_BYTES:
+        raise ValueError(f"Bundle exceeds size limit: {resolved.stat().st_size} bytes")
+    with zipfile.ZipFile(resolved, "r") as zf:
+        names = zf.namelist()
+        if len(names) > MAX_INSPECT_ARCHIVE_ENTRIES:
+            raise ValueError(f"Bundle has too many entries: {len(names)}")
+        for name in names:
+            if "/" in name or "\\" in name or ".." in name:
+                raise ValueError(f"Unsafe archive entry: {name}")
+        if "manifest.json" not in names:
+            raise ValueError("Bundle missing manifest.json")
+        manifest = json.loads(_read_bounded_zip_member(zf, zf.getinfo("manifest.json"), MAX_INSPECT_MEMBER_BYTES).decode("utf-8"))
+        verified, failed = [], []
+        for fname, meta in (manifest.get("files") or {}).items():
+            if fname not in names:
+                failed.append(fname); continue
+            raw = _read_bounded_zip_member(zf, zf.getinfo(fname), MAX_INSPECT_MEMBER_BYTES)
+            expected = meta.get("sha256") if isinstance(meta, dict) else str(meta)
+            (verified if expected and hashlib.sha256(raw).hexdigest() == expected else failed).append(fname)
+        def _read_opt(key):
+            if key not in names:
+                return None
+            return json.loads(_read_bounded_zip_member(zf, zf.getinfo(key), MAX_INSPECT_MEMBER_BYTES).decode("utf-8"))
+        sys_scan = _read_opt("system_scan.json") or {}
+        clean_scan = _read_opt("cleanable_dry_run.json")
+        sec_audit = _read_opt("security_audit.json")
+        router = _read_opt("router_state.json")
+    checksum_ok = len(failed) == 0
+    status, findings = _triage_bundle_sections(sys_scan, clean_scan, sec_audit)
+    return {
+        "ok": True, "bundle_path": str(resolved),
+        "schema_version": manifest.get("schema_version"),
+        "jarvis_version": manifest.get("jarvis_version"),
+        "generated_at": manifest.get("generated_at"),
+        "redacted": bool(manifest.get("redacted", False)),
+        "checksum_verified": checksum_ok,
+        "verified_files": verified, "failed_files": failed,
+        "triage_status": status, "findings": findings,
+        "system_scan": sys_scan, "cleanable_dry_run": clean_scan,
+        "security_audit": sec_audit, "router_state": router,
+    }
+
+
+def format_inspect_summary(report: dict) -> str:
+    lines = [
+        "=== JARVIS BUNDLE INSPECT ===",
+        f"Path: {report.get('bundle_path')}",
+        f"Schema: {report.get('schema_version')} | Jarvis: {report.get('jarvis_version')} | {report.get('generated_at')}",
+        f"Redacted: {report.get('redacted')} | Checksums: {'VERIFIED' if report.get('checksum_verified') else 'MISMATCH'}",
+    ]
+    if report.get("failed_files"):
+        lines.append(f"Failed: {', '.join(report['failed_files'])}")
+    lines.append(f"Triage: {report.get('triage_status', '?').upper()}")
+    for f in report.get("findings", []):
+        lines.append(f"  [{f['level'].upper()}] {f['area']}: {f['detail']}")
+    return "\n".join(lines)
+
+
+def format_tester_report(report: dict) -> str:
+    """Paste-back-friendly summary — no raw scan data, just triage."""
+    sys_scan = report.get("system_scan") or {}
+    os_i = sys_scan.get("os", {}) if isinstance(sys_scan, dict) else {}
+    cpu = sys_scan.get("cpu", {}) if isinstance(sys_scan, dict) else {}
+    mem = sys_scan.get("memory", {}) if isinstance(sys_scan, dict) else {}
+    ram = mem.get("ram", {}) if isinstance(mem, dict) else {}
+    lines = [
+        "# Jarvis diagnostic summary (paste this back, not the full zip)",
+        "",
+        f"- Jarvis: {report.get('jarvis_version')} | Generated: {report.get('generated_at')}",
+        f"- Checksums: {'VERIFIED' if report.get('checksum_verified') else 'MISMATCH'}",
+        f"- OS: {os_i.get('system')} {os_i.get('release')} ({os_i.get('arch')})",
+        f"- CPU: {cpu.get('cores')} cores | RAM: {ram.get('available_mb')}/{ram.get('total_mb')} MB",
+        f"- Triage: {report.get('triage_status', '?').upper()}",
+        "", "## Findings",
+    ]
+    for f in report.get("findings", []):
+        lines.append(f"- [{f['level'].upper()}] {f['area']}: {f['detail']}")
+    if not report.get("findings"):
+        lines.append("- (none)")
+    return "\n".join(lines)
+
+
+def inspect_main(argv=None) -> int:
+    return main(["inspect", *(argv or [])])
+
+
 def format_bundle_summary(bundle_report: dict[str, Any]) -> str:
     """Format a concise summary for an exported diagnostic bundle archive."""
     return "\n".join(
@@ -1133,6 +1293,11 @@ def main(argv: list[str] | None = None) -> int:
     p_bundle.add_argument("--out", default=None, help="Output ZIP file path (default: data/bundles/jarvis_diag_<timestamp>.zip)")
     p_bundle.add_argument("--json", dest="sub_json", action="store_true", help="Output bundle metadata as JSON")
     p_bundle.add_argument("--no-clean", action="store_true", help="Omit dry-run cleanable target scan from bundle")
+
+    p_inspect = sub.add_parser("inspect", help="Inspect an existing diagnostic bundle (verify + triage)")
+    p_inspect.add_argument("bundle", help="Path to the diagnostic ZIP bundle")
+    p_inspect.add_argument("--json", dest="sub_json", action="store_true", help="Output as JSON")
+    p_inspect.add_argument("--tester-report", dest="tester_report", action="store_true", help="Output short paste-back summary")
 
     args = parser.parse_args(argv)
     cfg = load_config()
@@ -1211,6 +1376,20 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(bundle_res, indent=2, ensure_ascii=False))
         else:
             print(format_bundle_summary(bundle_res))
+        return 0
+
+    if cmd == "inspect":
+        try:
+            inspect_res = inspect_diagnostic_bundle(args.bundle, cfg=cfg)
+        except (ValueError, OSError, zipfile.BadZipFile) as exc:
+            _emit_cli_error("error", "FAILED", exc, want_json=want_json)
+            return 1
+        if want_json:
+            print(json.dumps(inspect_res, indent=2, ensure_ascii=False, default=str))
+        elif getattr(args, "tester_report", False):
+            print(format_tester_report(inspect_res))
+        else:
+            print(format_inspect_summary(inspect_res))
         return 0
 
     parser.print_help()
