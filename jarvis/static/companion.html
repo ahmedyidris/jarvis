@@ -1,0 +1,317 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="theme-color" content="#0b0f17" />
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="icon" href="/icon.svg" type="image/svg+xml" />
+  <title>J.A.R.V.I.S. — Jarvis Control</title>
+  <style>
+    :root {
+      --bg: #0b0f17;
+      --panel: #121826;
+      --ink: #eef2f7;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --border: #1e293b;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background: radial-gradient(circle at top, #131c2e 0%, var(--bg) 65%);
+      color: var(--ink);
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+    }
+    .companion {
+      width: 100%;
+      max-width: 680px;
+      background: rgba(18, 24, 38, 0.92);
+      border: 1px solid var(--border);
+      border-radius: 20px;
+      padding: 28px;
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
+    }
+    .header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 18px;
+    }
+    .title {
+      font-size: 1.25rem;
+      font-weight: 600;
+      letter-spacing: 0.14em;
+      color: var(--accent);
+    }
+    .voice-toggle {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 0.9rem;
+      color: var(--muted);
+      cursor: pointer;
+    }
+    .stage {
+      min-height: 160px;
+      padding: 18px;
+      border-radius: 14px;
+      background: #0d1320;
+      border: 1px solid var(--border);
+      margin-bottom: 16px;
+      line-height: 1.6;
+      font-size: 1.05rem;
+      white-space: pre-wrap;
+    }
+    .controls {
+      display: flex;
+      gap: 10px;
+      align-items: center;
+    }
+    input[type="text"] {
+      flex: 1;
+      padding: 12px 14px;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      background: #0b0f17;
+      color: var(--ink);
+      font-size: 1rem;
+      outline: none;
+    }
+    input[type="text"]:focus {
+      border-color: var(--accent);
+    }
+    button {
+      padding: 12px 18px;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      background: #182236;
+      color: var(--ink);
+      font-size: 0.98rem;
+      cursor: pointer;
+    }
+    button.primary {
+      background: var(--accent);
+      color: #06101a;
+      font-weight: 600;
+      border-color: transparent;
+    }
+    .status {
+      margin-top: 10px;
+      font-size: 0.85rem;
+      color: var(--muted);
+      min-height: 1.2em;
+    }
+  </style>
+</head>
+<body>
+  <main class="companion">
+    <div class="header">
+      <div class="title">J.A.R.V.I.S.</div>
+      <div style="display:flex;align-items:center;gap:10px;">
+        <select id="voiceAccent" aria-label="Voice Accent" style="background:#0d1320;color:var(--muted);border:1px solid var(--border);border-radius:10px;padding:6px 10px;font-size:0.85rem;max-width:250px;">
+          <optgroup label="Arabic">
+            <option value="ahmed-clone-ar">Arabic — Egyptian Male (Ahmed)</option>
+            <option value="ar_JO-kareem-medium">Arabic — Kareem (Male)</option>
+            <option value="ar_JO-clartts-medium">Arabic — Clartts (Voice)</option>
+          </optgroup>
+          <optgroup label="British Male">
+            <option value="bm_george" selected>British Male — George</option>
+            <option value="bm_daniel">British Male — Daniel</option>
+            <option value="bm_fable">British Male — Fable</option>
+            <option value="bm_lewis">British Male — Lewis</option>
+          </optgroup>
+          <optgroup label="British Female">
+            <option value="bf_emma">British Female — Emma</option>
+            <option value="bf_isabella">British Female — Isabella</option>
+            <option value="bf_alice">British Female — Alice</option>
+            <option value="bf_lily">British Female — Lily</option>
+          </optgroup>
+          <optgroup label="US Male">
+            <option value="am_michael">US Male — Michael</option>
+            <option value="am_adam">US Male — Adam</option>
+            <option value="am_echo">US Male — Echo</option>
+            <option value="am_eric">US Male — Eric</option>
+            <option value="am_fenrir">US Male — Fenrir</option>
+            <option value="am_liam">US Male — Liam</option>
+            <option value="am_onyx">US Male — Onyx</option>
+            <option value="am_puck">US Male — Puck</option>
+          </optgroup>
+          <optgroup label="US Female">
+            <option value="af_heart">US Female — Heart</option>
+            <option value="af_bella">US Female — Bella</option>
+            <option value="af_nova">US Female — Nova</option>
+            <option value="af_sarah">US Female — Sarah</option>
+            <option value="af_sky">US Female — Sky</option>
+            <option value="af_alloy">US Female — Alloy</option>
+            <option value="af_aoede">US Female — Aoede</option>
+            <option value="af_jessica">US Female — Jessica</option>
+            <option value="af_kore">US Female — Kore</option>
+            <option value="af_nicole">US Female — Nicole</option>
+            <option value="af_river">US Female — River</option>
+          </optgroup>
+          <optgroup label="Other Languages">
+            <option value="ff_siwis">French Female — Siwis</option>
+            <option value="hf_alpha">Hindi Female — Alpha</option>
+            <option value="hm_omega">Hindi Male — Omega</option>
+            <option value="if_sara">Italian Female — Sara</option>
+            <option value="im_nicola">Italian Male — Nicola</option>
+            <option value="jf_alpha">Japanese Female — Alpha</option>
+            <option value="jm_kumo">Japanese Male — Kumo</option>
+            <option value="pf_dora">Portuguese Female — Dora</option>
+            <option value="pm_alex">Portuguese Male — Alex</option>
+            <option value="zf_xiaoxiao">Chinese Female — Xiaoxiao</option>
+            <option value="zm_yunxi">Chinese Male — Yunxi</option>
+          </optgroup>
+        </select>
+        <label class="voice-toggle">
+          <input id="speakToggle" type="checkbox" checked />
+          <span>Voice Reply</span>
+        </label>
+      </div>
+    </div>
+    <div id="replyStage" class="stage">Ready when you are. Speak or type below.</div>
+    <div class="controls">
+      <input id="promptInput" type="text" placeholder="Ask anything in English or Arabic..." autocomplete="off" />
+      <button id="micBtn" type="button" onclick="toggleMic()">Speak</button>
+      <button id="askBtn" class="primary" type="button" onclick="submitQuery()">Ask</button>
+    </div>
+    <div id="statusLine" class="status"></div>
+    <!-- endpoints kept accessible: /api/approve /api/stop /api/memory -->
+  </main>
+  <script>
+    let activeRec = null;
+
+    function detectLang(text) {
+      return /[\u0600-\u06FF]/.test(text || "") ? "ar" : "en";
+    }
+
+    let currentAudio = null;
+
+    function playReplyAudio(data) {
+      const toggle = document.getElementById("speakToggle");
+      if (!toggle || !toggle.checked || !data || !data.reply) return;
+      if (currentAudio) {
+        try { currentAudio.pause(); } catch (_) {}
+        currentAudio = null;
+      }
+      if (data.audio_b64) {
+        try {
+          const audio = new Audio("data:" + (data.audio_mime || "audio/wav") + ";base64," + data.audio_b64);
+          currentAudio = audio;
+          audio.play().catch(() => {});
+          return;
+        } catch (_) {}
+      }
+      if (!("speechSynthesis" in window)) return;
+      try {
+        window.speechSynthesis.cancel();
+        const utter = new SpeechSynthesisUtterance(data.reply);
+        if (detectLang(data.reply) === "ar") utter.lang = "ar-EG";
+        window.speechSynthesis.speak(utter);
+      } catch (_) {}
+    }
+
+    async function postAsk(text, tok) {
+      const toggle = document.getElementById("speakToggle");
+      const headers = { "Content-Type": "application/json" };
+      if (tok) headers["Authorization"] = "Bearer " + tok;
+      return fetch("/api/voice/ask", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          text,
+          language: detectLang(text),
+          voice: (document.getElementById("voiceAccent") || {}).value || "bm_george",
+          speak: Boolean(toggle && toggle.checked)
+        })
+      });
+    }
+
+    async function submitQuery(explicitText) {
+      const input = document.getElementById("promptInput");
+      const stage = document.getElementById("replyStage");
+      const status = document.getElementById("statusLine");
+      const text = (typeof explicitText === "string" ? explicitText : (input ? input.value : "")).trim();
+      if (!text) return;
+
+      let tok = (window.JARVIS_TOKEN || localStorage.getItem("jarvis_dashboard_token") || "").trim();
+      if (status) status.textContent = "Thinking...";
+      try {
+        let res = await postAsk(text, tok);
+        if (res.status === 401) {
+          const entered = window.prompt("Enter JARVIS_DASHBOARD_TOKEN (saved locally):");
+          if (entered && entered.trim()) {
+            tok = entered.trim();
+            localStorage.setItem("jarvis_dashboard_token", tok);
+            res = await postAsk(text, tok);
+          }
+        }
+        const data = await res.json();
+        const msg = data.reply || data.error || ("Response status " + res.status);
+        if (stage) stage.textContent = msg;
+        if (input && typeof explicitText !== "string") input.value = "";
+        if (status) status.textContent = data.ok ? "" : msg;
+        if (data.ok) playReplyAudio(data);
+      } catch (_) {
+        if (status) status.textContent = "Unable to reach Jarvis right now.";
+      }
+    }
+
+    function toggleMic() {
+      const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+      const micBtn = document.getElementById("micBtn");
+      const status = document.getElementById("statusLine");
+      if (!SR) {
+        if (status) status.textContent = "Browser speech input is unavailable here; type your message.";
+        return;
+      }
+      if (activeRec) {
+        try { activeRec.stop(); } catch (_) {}
+        activeRec = null;
+        if (micBtn) micBtn.textContent = "Speak";
+        return;
+      }
+      const rec = new SR();
+      rec.interimResults = false;
+      rec.maxAlternatives = 1;
+      rec.onstart = () => {
+        if (micBtn) micBtn.textContent = "Listening...";
+        if (status) status.textContent = "Speak now...";
+      };
+      rec.onend = () => {
+        activeRec = null;
+        if (micBtn) micBtn.textContent = "Speak";
+        if (status && status.textContent === "Speak now...") status.textContent = "";
+      };
+      rec.onerror = () => {
+        activeRec = null;
+        if (micBtn) micBtn.textContent = "Speak";
+        if (status) status.textContent = "Could not capture voice.";
+      };
+      rec.onresult = (ev) => {
+        const spoken = ev.results && ev.results[0] && ev.results[0][0] ? ev.results[0][0].transcript : "";
+        if (spoken) submitQuery(spoken);
+      };
+      activeRec = rec;
+      rec.start();
+    }
+
+    document.getElementById("promptInput").addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        submitQuery();
+      }
+    });
+
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker.register("/sw.js").catch(() => {});
+    }
+  </script>
+</body>
+</html>

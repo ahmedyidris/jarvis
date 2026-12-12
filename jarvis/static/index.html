@@ -1,317 +1,323 @@
 <!doctype html>
 <html lang="en">
 <head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <meta name="theme-color" content="#0b0f17" />
-  <link rel="manifest" href="/manifest.webmanifest" />
-  <link rel="icon" href="/icon.svg" type="image/svg+xml" />
-  <title>J.A.R.V.I.S. — Jarvis Control</title>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0f172a">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Jarvis">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" type="image/svg+xml" href="/icon.svg">
+  <link rel="apple-touch-icon" href="/icon.svg">
+  <title>Jarvis Control</title>
   <style>
     :root {
-      --bg: #0b0f17;
-      --panel: #121826;
-      --ink: #eef2f7;
+      --bg: #0b1220;
+      --card: #131c31;
+      --border: #253352;
+      --text: #e2e8f0;
       --muted: #94a3b8;
       --accent: #38bdf8;
-      --border: #1e293b;
+      --ok: #22c55e;
+      --warn: #f59e0b;
+      --danger: #ef4444;
     }
     * { box-sizing: border-box; }
     body {
       margin: 0;
-      min-height: 100vh;
-      background: radial-gradient(circle at top, #131c2e 0%, var(--bg) 65%);
-      color: var(--ink);
       font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      padding: 24px;
+      background: var(--bg);
+      color: var(--text);
+      padding: 12px 12px 48px;
+      line-height: 1.4;
     }
-    .companion {
-      width: 100%;
-      max-width: 680px;
-      background: rgba(18, 24, 38, 0.92);
-      border: 1px solid var(--border);
-      border-radius: 20px;
-      padding: 28px;
-      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
+    .wrap { max-width: 820px; margin: 0 auto; display: grid; gap: 12px; }
+    header {
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 10px; flex-wrap: wrap;
+      padding: 12px; background: var(--card); border: 1px solid var(--border); border-radius: 12px;
     }
-    .header {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      margin-bottom: 18px;
+    h1 { font-size: 1.15rem; margin: 0; }
+    h2 { font-size: 0.95rem; margin: 0 0 8px; color: var(--accent); }
+    .card {
+      background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 12px;
     }
-    .title {
-      font-size: 1.25rem;
-      font-weight: 600;
-      letter-spacing: 0.14em;
-      color: var(--accent);
-    }
-    .voice-toggle {
-      display: inline-flex;
-      align-items: center;
-      gap: 8px;
-      font-size: 0.9rem;
-      color: var(--muted);
-      cursor: pointer;
-    }
-    .stage {
-      min-height: 160px;
-      padding: 18px;
-      border-radius: 14px;
-      background: #0d1320;
-      border: 1px solid var(--border);
-      margin-bottom: 16px;
-      line-height: 1.6;
-      font-size: 1.05rem;
-      white-space: pre-wrap;
-    }
-    .controls {
-      display: flex;
-      gap: 10px;
-      align-items: center;
-    }
-    input[type="text"] {
-      flex: 1;
-      padding: 12px 14px;
-      border-radius: 12px;
-      border: 1px solid var(--border);
-      background: #0b0f17;
-      color: var(--ink);
-      font-size: 1rem;
-      outline: none;
-    }
-    input[type="text"]:focus {
-      border-color: var(--accent);
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 8px; }
+    .stat { background: #0d1526; border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; }
+    .stat .k { font-size: 0.72rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+    .stat .v { font-size: 0.92rem; font-weight: 600; margin-top: 2px; word-break: break-word; }
+    .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+    input[type="text"], input[type="password"] {
+      flex: 1 1 200px; min-width: 0;
+      background: #0d1526; color: var(--text); border: 1px solid var(--border);
+      border-radius: 8px; padding: 9px 10px; font-size: 0.92rem;
     }
     button {
-      padding: 12px 18px;
-      border-radius: 12px;
-      border: 1px solid var(--border);
-      background: #182236;
-      color: var(--ink);
-      font-size: 0.98rem;
-      cursor: pointer;
+      border: 0; border-radius: 8px; padding: 9px 13px; font-weight: 600; font-size: 0.88rem;
+      cursor: pointer; background: var(--accent); color: #06121f;
     }
-    button.primary {
-      background: var(--accent);
-      color: #06101a;
-      font-weight: 600;
-      border-color: transparent;
+    button.danger { background: var(--danger); color: #fff; }
+    button.ok { background: var(--ok); color: #051b0d; }
+    button.ghost { background: #1e293b; color: var(--text); border: 1px solid var(--border); }
+    .pill {
+      display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 0.76rem; font-weight: 700;
     }
-    .status {
-      margin-top: 10px;
-      font-size: 0.85rem;
-      color: var(--muted);
-      min-height: 1.2em;
+    .pill.ok { background: rgba(34, 197, 94, 0.2); color: #86efac; }
+    .pill.danger { background: rgba(239, 68, 68, 0.2); color: #fca5a5; }
+    .list { display: grid; gap: 8px; margin-top: 8px; }
+    .item {
+      background: #0d1526; border: 1px solid var(--border); border-radius: 8px; padding: 9px 10px;
+      display: grid; gap: 6px;
     }
+    .meta { font-size: 0.78rem; color: var(--muted); }
+    .msg { font-size: 0.84rem; color: var(--warn); min-height: 1.1em; }
   </style>
 </head>
 <body>
-  <main class="companion">
-    <div class="header">
-      <div class="title">J.A.R.V.I.S.</div>
-      <div style="display:flex;align-items:center;gap:10px;">
-        <select id="voiceAccent" aria-label="Voice Accent" style="background:#0d1320;color:var(--muted);border:1px solid var(--border);border-radius:10px;padding:6px 10px;font-size:0.85rem;max-width:250px;">
-          <optgroup label="Arabic">
-            <option value="ahmed-clone-ar">Arabic — Egyptian Male (Ahmed)</option>
-            <option value="ar_JO-kareem-medium">Arabic — Kareem (Male)</option>
-            <option value="ar_JO-clartts-medium">Arabic — Clartts (Voice)</option>
-          </optgroup>
-          <optgroup label="British Male">
-            <option value="bm_george" selected>British Male — George</option>
-            <option value="bm_daniel">British Male — Daniel</option>
-            <option value="bm_fable">British Male — Fable</option>
-            <option value="bm_lewis">British Male — Lewis</option>
-          </optgroup>
-          <optgroup label="British Female">
-            <option value="bf_emma">British Female — Emma</option>
-            <option value="bf_isabella">British Female — Isabella</option>
-            <option value="bf_alice">British Female — Alice</option>
-            <option value="bf_lily">British Female — Lily</option>
-          </optgroup>
-          <optgroup label="US Male">
-            <option value="am_michael">US Male — Michael</option>
-            <option value="am_adam">US Male — Adam</option>
-            <option value="am_echo">US Male — Echo</option>
-            <option value="am_eric">US Male — Eric</option>
-            <option value="am_fenrir">US Male — Fenrir</option>
-            <option value="am_liam">US Male — Liam</option>
-            <option value="am_onyx">US Male — Onyx</option>
-            <option value="am_puck">US Male — Puck</option>
-          </optgroup>
-          <optgroup label="US Female">
-            <option value="af_heart">US Female — Heart</option>
-            <option value="af_bella">US Female — Bella</option>
-            <option value="af_nova">US Female — Nova</option>
-            <option value="af_sarah">US Female — Sarah</option>
-            <option value="af_sky">US Female — Sky</option>
-            <option value="af_alloy">US Female — Alloy</option>
-            <option value="af_aoede">US Female — Aoede</option>
-            <option value="af_jessica">US Female — Jessica</option>
-            <option value="af_kore">US Female — Kore</option>
-            <option value="af_nicole">US Female — Nicole</option>
-            <option value="af_river">US Female — River</option>
-          </optgroup>
-          <optgroup label="Other Languages">
-            <option value="ff_siwis">French Female — Siwis</option>
-            <option value="hf_alpha">Hindi Female — Alpha</option>
-            <option value="hm_omega">Hindi Male — Omega</option>
-            <option value="if_sara">Italian Female — Sara</option>
-            <option value="im_nicola">Italian Male — Nicola</option>
-            <option value="jf_alpha">Japanese Female — Alpha</option>
-            <option value="jm_kumo">Japanese Male — Kumo</option>
-            <option value="pf_dora">Portuguese Female — Dora</option>
-            <option value="pm_alex">Portuguese Male — Alex</option>
-            <option value="zf_xiaoxiao">Chinese Female — Xiaoxiao</option>
-            <option value="zm_yunxi">Chinese Male — Yunxi</option>
-          </optgroup>
-        </select>
-        <label class="voice-toggle">
-          <input id="speakToggle" type="checkbox" checked />
-          <span>Voice Reply</span>
-        </label>
+  <div class="wrap">
+    <header>
+      <div class="row">
+        <h1>Jarvis Control</h1>
+        <span id="stopBadge" class="pill ok">CLEAR</span>
       </div>
-    </div>
-    <div id="replyStage" class="stage">Ready when you are. Speak or type below.</div>
-    <div class="controls">
-      <input id="promptInput" type="text" placeholder="Ask anything in English or Arabic..." autocomplete="off" />
-      <button id="micBtn" type="button" onclick="toggleMic()">Speak</button>
-      <button id="askBtn" class="primary" type="button" onclick="submitQuery()">Ask</button>
-    </div>
-    <div id="statusLine" class="status"></div>
-    <!-- endpoints kept accessible: /api/approve /api/stop /api/memory -->
-  </main>
+      <div class="row">
+        <button id="stopToggleBtn" class="danger" type="button">STOP</button>
+        <button id="refreshBtn" class="ghost" type="button">Refresh</button>
+      </div>
+    </header>
+
+    <section class="card">
+      <h2>Control Token</h2>
+      <div class="row">
+        <input id="tokenInput" type="password" placeholder="JARVIS_DASHBOARD_TOKEN (saved locally)">
+        <button id="saveTokenBtn" class="ghost" type="button">Save Token</button>
+      </div>
+      <div id="actionMsg" class="msg"></div>
+    </section>
+
+    <section class="card">
+      <h2>Runtime Status</h2>
+      <div id="statusGrid" class="grid"></div>
+    </section>
+
+    <section class="card">
+      <h2>Enqueue Task</h2>
+      <form id="taskForm" class="row">
+        <input id="taskInput" type="text" maxlength="1000" placeholder="Enter safe task goal..." required>
+        <button type="submit">Enqueue</button>
+      </form>
+      <div id="taskList" class="list"></div>
+    </section>
+
+    <section class="card">
+      <h2>Pending Approvals</h2>
+      <div id="approvalList" class="list"></div>
+    </section>
+
+    <section class="card">
+      <h2>RAG Memory Search</h2>
+      <form id="memoryForm" class="row">
+        <input id="memoryInput" type="text" placeholder="Search wiki, DECISIONS, facts, actions...">
+        <button type="submit">Search</button>
+      </form>
+      <div id="memoryMeta" class="meta" style="margin-top:6px;"></div>
+      <div id="memoryList" class="list"></div>
+    </section>
+  </div>
+
   <script>
-    let activeRec = null;
+    const TOKEN_KEY = "jarvis_dashboard_token";
+    const $ = (id) => document.getElementById(id);
+    let currentStopped = false;
 
-    function detectLang(text) {
-      return /[\u0600-\u06FF]/.test(text || "") ? "ar" : "en";
+    function getToken() { return localStorage.getItem(TOKEN_KEY) || ""; }
+    function setMsg(txt) { $("actionMsg").textContent = txt || ""; }
+
+    function makeStat(label, value) {
+      const box = document.createElement("div");
+      box.className = "stat";
+      const k = document.createElement("div");
+      k.className = "k";
+      k.textContent = label;
+      const v = document.createElement("div");
+      v.className = "v";
+      v.textContent = value;
+      box.appendChild(k);
+      box.appendChild(v);
+      return box;
     }
 
-    let currentAudio = null;
-
-    function playReplyAudio(data) {
-      const toggle = document.getElementById("speakToggle");
-      if (!toggle || !toggle.checked || !data || !data.reply) return;
-      if (currentAudio) {
-        try { currentAudio.pause(); } catch (_) {}
-        currentAudio = null;
-      }
-      if (data.audio_b64) {
-        try {
-          const audio = new Audio("data:" + (data.audio_mime || "audio/wav") + ";base64," + data.audio_b64);
-          currentAudio = audio;
-          audio.play().catch(() => {});
-          return;
-        } catch (_) {}
-      }
-      if (!("speechSynthesis" in window)) return;
-      try {
-        window.speechSynthesis.cancel();
-        const utter = new SpeechSynthesisUtterance(data.reply);
-        if (detectLang(data.reply) === "ar") utter.lang = "ar-EG";
-        window.speechSynthesis.speak(utter);
-      } catch (_) {}
-    }
-
-    async function postAsk(text, tok) {
-      const toggle = document.getElementById("speakToggle");
-      const headers = { "Content-Type": "application/json" };
+    async function apiFetch(url, opts = {}) {
+      const headers = Object.assign({}, opts.headers || {});
+      const tok = getToken();
       if (tok) headers["Authorization"] = "Bearer " + tok;
-      return fetch("/api/voice/ask", {
-        method: "POST",
-        headers,
-        body: JSON.stringify({
-          text,
-          language: detectLang(text),
-          voice: (document.getElementById("voiceAccent") || {}).value || "bm_george",
-          speak: Boolean(toggle && toggle.checked)
-        })
-      });
+      if (opts.body && !headers["Content-Type"]) headers["Content-Type"] = "application/json";
+      const res = await fetch(url, Object.assign({}, opts, { headers }));
+      const data = await res.json().catch(() => ({ ok: false, error: "Invalid server JSON" }));
+      return { status: res.status, data };
     }
 
-    async function submitQuery(explicitText) {
-      const input = document.getElementById("promptInput");
-      const stage = document.getElementById("replyStage");
-      const status = document.getElementById("statusLine");
-      const text = (typeof explicitText === "string" ? explicitText : (input ? input.value : "")).trim();
-      if (!text) return;
+    async function loadStatus() {
+      const { status, data } = await apiFetch("/api/status");
+      if (status === 401) {
+        setMsg("Enter your JARVIS_DASHBOARD_TOKEN to load non-loopback status.");
+        return;
+      }
+      if (!data.ok) return;
+      currentStopped = Boolean(data.kill_switch_stopped);
+      const badge = $("stopBadge");
+      const btn = $("stopToggleBtn");
+      badge.textContent = currentStopped ? "STOPPED" : "CLEAR";
+      badge.className = "pill " + (currentStopped ? "danger" : "ok");
+      btn.textContent = currentStopped ? "RESUME" : "STOP";
+      btn.className = currentStopped ? "ok" : "danger";
 
-      let tok = (window.JARVIS_TOKEN || localStorage.getItem("jarvis_dashboard_token") || "").trim();
-      if (status) status.textContent = "Thinking...";
-      try {
-        let res = await postAsk(text, tok);
-        if (res.status === 401) {
-          const entered = window.prompt("Enter JARVIS_DASHBOARD_TOKEN (saved locally):");
-          if (entered && entered.trim()) {
-            tok = entered.trim();
-            localStorage.setItem("jarvis_dashboard_token", tok);
-            res = await postAsk(text, tok);
-          }
+      const grid = $("statusGrid");
+      grid.replaceChildren(
+        makeStat("Daemon (jarvisd)", data.jarvisd?.running ? "PID " + data.jarvisd.pid : "stopped"),
+        makeStat("RAM Available", (data.ram?.available_mb ?? "?") + " / " + (data.ram?.total_mb ?? "?") + " MB"),
+        makeStat("Disk Free", (data.disk?.free_gb ?? "?") + " GB (" + (data.disk?.percent_used ?? "?") + "% used)"),
+        makeStat("RAG Index", (data.rag?.chunks_total ?? 0) + " chunks (" + (data.rag?.mode === "hybrid" ? "hybrid" : "fts5-fallback") + ")"),
+        makeStat("Gemini / Groq", (data.provider_health?.gemini?.calls_today ?? 0) + " / " + (data.provider_health?.groq?.calls_today ?? 0) + " calls"),
+        makeStat("Tasks Today", "q=" + (data.tasks_today?.queued ?? 0) + " ok=" + (data.tasks_today?.completed ?? 0) + " err=" + (data.tasks_today?.failed ?? 0))
+      );
+    }
+
+    async function loadTasksAndApprovals() {
+      const { status, data } = await apiFetch("/api/tasks");
+      if (status !== 200 || !data.ok) return;
+
+      const tList = $("taskList");
+      tList.replaceChildren();
+      const tasks = [...(data.queued || []), ...(data.recent || []).slice(0, 6)];
+      if (!tasks.length) {
+        const empty = document.createElement("div");
+        empty.className = "meta";
+        empty.textContent = "No queued or recent tasks.";
+        tList.appendChild(empty);
+      } else {
+        for (const t of tasks) {
+          const item = document.createElement("div");
+          item.className = "item";
+          const title = document.createElement("div");
+          title.textContent = "[" + (t.status || "queued") + "] " + (t.text || t.goal || "");
+          const meta = document.createElement("div");
+          meta.className = "meta";
+          meta.textContent = t.id || "";
+          item.appendChild(title);
+          item.appendChild(meta);
+          tList.appendChild(item);
         }
-        const data = await res.json();
-        const msg = data.reply || data.error || ("Response status " + res.status);
-        if (stage) stage.textContent = msg;
-        if (input && typeof explicitText !== "string") input.value = "";
-        if (status) status.textContent = data.ok ? "" : msg;
-        if (data.ok) playReplyAudio(data);
-      } catch (_) {
-        if (status) status.textContent = "Unable to reach Jarvis right now.";
+      }
+
+      const aList = $("approvalList");
+      aList.replaceChildren();
+      const pending = data.waiting_approvals || [];
+      if (!pending.length) {
+        const empty = document.createElement("div");
+        empty.className = "meta";
+        empty.textContent = "No pending approvals.";
+        aList.appendChild(empty);
+      } else {
+        for (const req of pending) {
+          const item = document.createElement("div");
+          item.className = "item";
+          const top = document.createElement("div");
+          top.textContent = req.action_type + " — " + req.description;
+          const meta = document.createElement("div");
+          meta.className = "meta";
+          meta.textContent = req.id + " (" + req.source + ")";
+          const actions = document.createElement("div");
+          actions.className = "row";
+          const okBtn = document.createElement("button");
+          okBtn.className = "ok";
+          okBtn.type = "button";
+          okBtn.textContent = "Approve";
+          okBtn.onclick = () => actApproval("/api/approve", req.id);
+          const noBtn = document.createElement("button");
+          noBtn.className = "danger";
+          noBtn.type = "button";
+          noBtn.textContent = "Reject";
+          noBtn.onclick = () => actApproval("/api/reject", req.id);
+          actions.appendChild(okBtn);
+          actions.appendChild(noBtn);
+          item.appendChild(top);
+          item.appendChild(meta);
+          item.appendChild(actions);
+          aList.appendChild(item);
+        }
       }
     }
 
-    function toggleMic() {
-      const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-      const micBtn = document.getElementById("micBtn");
-      const status = document.getElementById("statusLine");
-      if (!SR) {
-        if (status) status.textContent = "Browser speech input is unavailable here; type your message.";
-        return;
-      }
-      if (activeRec) {
-        try { activeRec.stop(); } catch (_) {}
-        activeRec = null;
-        if (micBtn) micBtn.textContent = "Speak";
-        return;
-      }
-      const rec = new SR();
-      rec.interimResults = false;
-      rec.maxAlternatives = 1;
-      rec.onstart = () => {
-        if (micBtn) micBtn.textContent = "Listening...";
-        if (status) status.textContent = "Speak now...";
-      };
-      rec.onend = () => {
-        activeRec = null;
-        if (micBtn) micBtn.textContent = "Speak";
-        if (status && status.textContent === "Speak now...") status.textContent = "";
-      };
-      rec.onerror = () => {
-        activeRec = null;
-        if (micBtn) micBtn.textContent = "Speak";
-        if (status) status.textContent = "Could not capture voice.";
-      };
-      rec.onresult = (ev) => {
-        const spoken = ev.results && ev.results[0] && ev.results[0][0] ? ev.results[0][0].transcript : "";
-        if (spoken) submitQuery(spoken);
-      };
-      activeRec = rec;
-      rec.start();
+    async function actApproval(endpoint, id) {
+      const { data } = await apiFetch(endpoint, { method: "POST", body: JSON.stringify({ id }) });
+      setMsg(data.message || data.error || "Done");
+      await refreshAll();
     }
 
-    document.getElementById("promptInput").addEventListener("keydown", (e) => {
-      if (e.key === "Enter") {
-        e.preventDefault();
-        submitQuery();
+    async function searchMemory(q) {
+      const { status, data } = await apiFetch("/api/memory?q=" + encodeURIComponent(q || ""));
+      if (status !== 200 || !data.ok) {
+        setMsg(data.message || data.error || "Memory search failed");
+        return;
       }
-    });
+      $("memoryMeta").textContent = "mode=" + (data.mode || "fts5") + " | chunks=" + (data.stats?.chunks_total ?? 0);
+      const list = $("memoryList");
+      list.replaceChildren();
+      for (const hit of data.hits || []) {
+        const item = document.createElement("div");
+        item.className = "item";
+        const head = document.createElement("div");
+        head.textContent = (hit.heading_path || hit.title || hit.chunk_id);
+        const body = document.createElement("div");
+        body.className = "meta";
+        body.textContent = (hit.snippet || hit.content || "").slice(0, 240);
+        item.appendChild(head);
+        item.appendChild(body);
+        list.appendChild(item);
+      }
+    }
+
+    async function refreshAll() {
+      await Promise.all([loadStatus(), loadTasksAndApprovals()]);
+    }
+
+    $("tokenInput").value = getToken();
+    $("saveTokenBtn").onclick = () => {
+      localStorage.setItem(TOKEN_KEY, $("tokenInput").value.trim());
+      setMsg("Token saved locally.");
+      refreshAll();
+    };
+    $("refreshBtn").onclick = () => refreshAll();
+    $("stopToggleBtn").onclick = async () => {
+      const endpoint = currentStopped ? "/api/resume" : "/api/stop";
+      const { data } = await apiFetch(endpoint, { method: "POST", body: "{}" });
+      setMsg(data.ok ? (data.stopped ? "STOP activated." : "Resumed.") : (data.message || data.error));
+      await refreshAll();
+    };
+    $("taskForm").onsubmit = async (e) => {
+      e.preventDefault();
+      const text = $("taskInput").value.trim();
+      if (!text) return;
+      const { data } = await apiFetch("/api/tasks", { method: "POST", body: JSON.stringify({ text }) });
+      if (data.ok) {
+        $("taskInput").value = "";
+        setMsg("Queued " + data.task.id);
+      } else {
+        setMsg(data.message || data.error);
+      }
+      await refreshAll();
+    };
+    $("memoryForm").onsubmit = (e) => {
+      e.preventDefault();
+      searchMemory($("memoryInput").value.trim());
+    };
 
     if ("serviceWorker" in navigator) {
       navigator.serviceWorker.register("/sw.js").catch(() => {});
     }
+    refreshAll();
   </script>
 </body>
 </html>
