@@ -342,6 +342,17 @@ class WebDashboardApiTests(unittest.TestCase):
             self.assertEqual(p_again.returncode, 0)
             self.assertIn("already running", p_again.stdout)
 
+            # 2b) Already running without JARVIS_DASHBOARD_TOKEN warns and exits 1
+            env_path = self.tmp / "config" / ".env"
+            env_path.write_text("", encoding="utf-8")
+            try:
+                p_no_tok = subprocess.run([str(dash_sh), "start"], env=env, capture_output=True, text=True, check=False)
+                self.assertEqual(p_no_tok.returncode, 1)
+                self.assertIn("JARVIS_DASHBOARD_TOKEN is not configured", p_no_tok.stderr)
+                self.assertIn("./jarvis-dashboard stop && ./jarvis-dashboard start", p_no_tok.stderr)
+            finally:
+                env_path.write_text(env_txt, encoding="utf-8")
+
             # 3) ./jarvis-dashboard status + ./jarvis-status surface running URL cleanly
             p_stat = subprocess.run([str(dash_sh), "status"], env=env, capture_output=True, text=True, check=False)
             self.assertEqual(p_stat.returncode, 0)

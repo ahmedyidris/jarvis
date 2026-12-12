@@ -42,8 +42,17 @@ cmd_start() {
   local existing_pid=""
   existing_pid="$(read_pidfile || true)"
   if [ -n "$existing_pid" ] && is_running_pid "$existing_pid"; then
+    local token_ok="1"
+    if ! "$PYTHON_BIN" -c 'from jarvis.config import load_config; from jarvis.brain import load_api_key; raise SystemExit(0 if load_api_key("JARVIS_DASHBOARD_TOKEN", cfg=load_config(), create_template=False) else 1)' >/dev/null 2>&1; then
+      token_ok="0"
+    fi
     local line
     line="$("$PYTHON_BIN" -m jarvis.web_dashboard --status-line 2>/dev/null || echo "PID $existing_pid")"
+    if [ "$token_ok" != "1" ]; then
+      echo "Warning: jarvis-dashboard is running ($line), but JARVIS_DASHBOARD_TOKEN is not configured." >&2
+      echo "Run './jarvis-dashboard stop && ./jarvis-dashboard start' to initialize the token." >&2
+      return 1
+    fi
     echo "jarvis-dashboard is already running ($line)."
     return 0
   fi
