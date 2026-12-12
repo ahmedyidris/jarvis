@@ -55,3 +55,4 @@ voices/ahmed/*.ogg
 voices/ahmed/*.flac
 voices/ahmed/*.webm
 voices/ahmed/*.aac
+build/

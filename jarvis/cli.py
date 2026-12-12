@@ -21,6 +21,7 @@ ENTRYPOINTS: dict[str, str] = {
     "sec-audit": "jarvis.security_audit:main",
     "status": "jarvis.project_status:main",
     "dashboard": "jarvis.web_dashboard:main",
+    "voice": "jarvis.voice:main",
     "worker": "jarvis.lease_worker:main",
 }
 
