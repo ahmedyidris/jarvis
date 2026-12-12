@@ -85,3 +85,42 @@ def stitch_wav_files(paths: list[Path], out_wav: Path, pause_ms: int = 120) -> b
     with wave.open(str(out_wav), "wb") as wf:
         wf.setnchannels(1); wf.setsampwidth(2); wf.setframerate(tr); wf.writeframes(merged.tobytes())
     return out_wav.is_file() and out_wav.stat().st_size > 44
+
+def synthesize_bilingual(text: str, out_wav: Path, cfg: dict, synth_fn, *, subprocess_run=None) -> dict | None:
+    import shutil, tempfile
+    from jarvis.arabic_text import is_bilingual_text
+    segs = split_bilingual_segments(text) if is_bilingual_text(text) else []
+    if len(segs) < 2:
+        return None
+    td = Path(tempfile.mkdtemp(prefix="jbi_"))
+    try:
+        pts, engs = [], []
+        sc = {**cfg, "voice": {**(cfg.get("voice") or {}), "bilingual_stitch": False}}
+        for i, (sl, st) in enumerate(segs):
+            r = synth_fn(st, td / f"p{i}.wav", sc, language=sl, subprocess_run=subprocess_run)
+            if r.get("ok") and r.get("wav_path"):
+                pts.append(Path(r["wav_path"]))
+                if r.get("engine") and r["engine"] not in engs:
+                    engs.append(str(r["engine"]))
+        if pts and stitch_wav_files(pts, out_wav):
+            return {"ok": True, "engine": "+".join(engs) or "bilingual", "voice": "bilingual", "wav_path": str(out_wav), "bilingual": True}
+    finally:
+        shutil.rmtree(td, ignore_errors=True)
+    return None
+
+def transcribe_b64_payload(body: dict, cfg: dict) -> tuple[int, dict]:
+    import base64
+    from jarvis.safety import KillSwitchActiveError, redact_text
+    from jarvis.voice import transcribe_audio
+    b64 = str(body.get("audio_b64") or "").strip()
+    if not b64 or len(b64) > 2_800_000:
+        return 400, {"ok": False, "error": "Invalid audio payload."}
+    try:
+        raw = base64.b64decode(b64, validate=True)
+        rl = str(body.get("language") or "").strip().lower()
+        stt = transcribe_audio(raw, cfg=cfg, language=None if rl in ("", "auto") else rl)
+        return (200 if stt.get("ok") else 422), stt
+    except KillSwitchActiveError as exc:
+        return 409, {"ok": False, "status": "stopped", "error": redact_text(str(exc))}
+    except Exception as exc:
+        return 400, {"ok": False, "error": redact_text(str(exc))}

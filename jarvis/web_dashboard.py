@@ -489,6 +489,11 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
             self._send_json(200, {"ok": True, "stopped": is_stopped(cfg), "stop_file": str(stop_file)})
             return
 
+        if path == "/api/voice/transcribe":
+            from jarvis.bilingual_voice import transcribe_b64_payload
+            c, p = transcribe_b64_payload(body, cfg)
+            self._send_json(c, p); return
+
         if path == "/api/voice/ask":
             raw_text = str(body.get("text") or body.get("query") or "").strip()
             if not raw_text:
@@ -502,7 +507,7 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
             want_tts = bool(body.get("speak", True))
             req_cfg = cfg
             piper_override = None
-            if voice_choice:
+            if voice_choice and voice_choice != "auto":
                 v_cfg = dict(cfg.get("voice") or {})
                 if voice_choice == "ahmed-clone-ar":
                     lang = "ar"

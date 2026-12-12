@@ -567,6 +567,10 @@ def synthesize_speech(
         return {"ok": False, "engine": "none", "wav_path": None, "reason": "empty text"}
 
     voice_cfg = config.get("voice", {})
+    if voice_cfg.get("bilingual_stitch", True) and voice_override is None:
+        from jarvis.bilingual_voice import synthesize_bilingual
+        bi = synthesize_bilingual(clean_text, out_wav_path, config, synthesize_speech, subprocess_run=subprocess_run)
+        if bi: return bi
     is_ar = _is_arabic_lang(language) or contains_arabic(clean_text)
     kokoro_voice_override = voice_override if voice_override and "_" in voice_override and not voice_override.startswith("en_") else None
     kokoro_lang_override: str | None = None

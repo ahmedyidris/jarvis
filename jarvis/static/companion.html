@@ -115,6 +115,7 @@
       <div class="title">J.A.R.V.I.S.</div>
       <div style="display:flex;align-items:center;gap:10px;">
         <select id="voiceAccent" aria-label="Voice Accent" style="background:#0d1320;color:var(--muted);border:1px solid var(--border);border-radius:10px;padding:6px 10px;font-size:0.85rem;max-width:250px;">
+          <option value="auto" selected>Bilingual Auto (EN + AR)</option>
           <optgroup label="Arabic">
             <option value="ahmed-clone-ar">Arabic — Egyptian Male (Ahmed)</option>
             <option value="ar_JO-kareem-medium">Arabic — Kareem (Male)</option>
@@ -263,14 +264,41 @@
       }
     }
 
+    let activeMR = null, activeStream = null;
+    async function toggleMediaRecorder() {
+      const btn = document.getElementById("micBtn"), st = document.getElementById("statusLine");
+      if (activeMR) { try { activeMR.stop(); } catch (_) {} return; }
+      if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
+        if (st) st.textContent = "Browser speech input is unavailable here; type your message.";
+        return;
+      }
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        activeStream = stream;
+        const chunks = [], rec = new MediaRecorder(stream);
+        rec.ondataavailable = (e) => { if (e.data?.size > 0) chunks.push(e.data); };
+        rec.onstart = () => { if (btn) btn.textContent = "Stop"; if (st) st.textContent = "Recording (EN / AR)..."; };
+        rec.onstop = async () => {
+          activeMR = null; if (btn) btn.textContent = "Speak";
+          activeStream?.getTracks().forEach((t) => t.stop()); activeStream = null;
+          if (st) st.textContent = "Transcribing...";
+          const bytes = new Uint8Array(await new Blob(chunks, { type: rec.mimeType || "audio/webm" }).arrayBuffer());
+          let bin = ""; for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+          const tok = (window.JARVIS_TOKEN || localStorage.getItem("jarvis_dashboard_token") || "").trim();
+          const h = { "Content-Type": "application/json" }; if (tok) h["Authorization"] = "Bearer " + tok;
+          const r = await fetch("/api/voice/transcribe", { method: "POST", headers: h, body: JSON.stringify({ audio_b64: btoa(bin), language: "auto" }) });
+          const d = await r.json();
+          if (d.ok && d.text) await submitQuery(d.text); else if (st) st.textContent = d.error || "Could not transcribe audio.";
+        };
+        activeMR = rec; rec.start();
+      } catch (_) { if (btn) btn.textContent = "Speak"; if (st) st.textContent = "Microphone unavailable."; }
+    }
+
     function toggleMic() {
       const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
       const micBtn = document.getElementById("micBtn");
       const status = document.getElementById("statusLine");
-      if (!SR) {
-        if (status) status.textContent = "Browser speech input is unavailable here; type your message.";
-        return;
-      }
+      if (!SR) { toggleMediaRecorder(); return; }
       if (activeRec) {
         try { activeRec.stop(); } catch (_) {}
         activeRec = null;
