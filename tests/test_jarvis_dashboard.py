@@ -452,6 +452,43 @@ class WebDashboardApiTests(unittest.TestCase):
             server.shutdown()
             server.server_close()
 
+    def test_companion_route_and_diagnostic_scan_ui(self) -> None:
+        token = "jdb_diag_companion_tok_4321"
+        server = web_dashboard.create_dashboard_server(
+            self.cfg,
+            host="127.0.0.1",
+            port=0,
+            token=token,
+        )
+        t = threading.Thread(target=server.serve_forever, daemon=True)
+        t.start()
+        base = f"http://127.0.0.1:{server.server_address[1]}"
+        try:
+            with urllib.request.urlopen(base + "/", timeout=5) as resp_root:
+                self.assertEqual(resp_root.status, 200)
+                root_html = resp_root.read().decode("utf-8")
+                self.assertIn("Run Diagnostic Scan", root_html)
+                self.assertIn('id="scanBtn"', root_html)
+                self.assertIn("/api/diagnostics", root_html)
+
+            with urllib.request.urlopen(base + "/companion", timeout=5) as resp_comp:
+                self.assertEqual(resp_comp.status, 200)
+                self.assertIn("text/html", resp_comp.headers.get("Content-Type", ""))
+                comp_html = resp_comp.read().decode("utf-8")
+                self.assertIn("Jarvis", comp_html)
+
+            with urllib.request.urlopen(base + "/api/diagnostics?clean=1", timeout=5) as resp_diag:
+                self.assertEqual(resp_diag.status, 200)
+                diag = json.loads(resp_diag.read().decode("utf-8"))
+                self.assertTrue(diag.get("ok"))
+                self.assertIn("os", diag)
+                self.assertIn("cpu", diag)
+                self.assertIn("memory", diag)
+                self.assertTrue(diag.get("clean_dry_run", {}).get("dry_run"))
+        finally:
+            server.shutdown()
+            server.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()
