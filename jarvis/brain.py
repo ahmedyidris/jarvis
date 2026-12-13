@@ -597,6 +597,33 @@ class GroqBrain:
             latency_ms=last_latency_ms,
         )
 
+    def _chat_ollama(self, messages: list[dict[str, str]], *, json_mode: bool, temperature: float, max_tokens: int) -> BrainResult:
+        bcfg = self.cfg.get("brain", {})
+        model = str(bcfg.get("ollama_model") or "").strip()
+        if not model:
+            from jarvis.model_router import select_model
+            model = str(select_model(task_type="chat", prefer_local=True, config=self.cfg).get("model") or "qwen3.5:4b")
+        url = str(bcfg.get("ollama_endpoint") or "http://127.0.0.1:11434/api/chat")
+        timeout = float(bcfg.get("ollama_timeout_seconds", min(self.timeout_seconds, 25.0)))
+        payload: dict[str, Any] = {"model": model, "messages": messages, "stream": False, "think": False, "options": {"temperature": float(temperature), "num_predict": int(max_tokens)}}
+        if json_mode:
+            payload["format"] = "json"
+        req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), headers={"Content-Type": "application/json"}, method="POST")
+        started = time.perf_counter()
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                data = json.loads(resp.read().decode("utf-8", errors="replace"))
+            raw = str((data.get("message") or {}).get("content") or "")
+            content = re.sub(r"<think>.*?</think>", "", raw, flags=re.DOTALL).strip()
+            if not content:
+                raise ValueError("Empty content from Ollama")
+            ms = max(0, int(round((time.perf_counter() - started) * 1000)))
+            self._log_call_metrics(provider="ollama", model=model, status="ok", latency_ms=ms, prompt_tokens=_approx_prompt_tokens(messages), completion_tokens=_approx_tokens(content))
+            return BrainResult(ok=True, offline=False, content=content, model=model, attempts=1, parsed_json=extract_json_payload(content) if json_mode else None, provider="ollama", latency_ms=ms)
+        except Exception as exc:
+            ms = max(0, int(round((time.perf_counter() - started) * 1000)))
+            return BrainResult(ok=False, offline=True, content="", model=None, error=f"Ollama error ({model}): {exc}", attempts=1, provider="ollama", latency_ms=ms)
+
     def _provider_has_key(self, provider_name: str) -> bool:
         if provider_name == "gemini":
             return bool(load_gemini_api_key(self.cfg, logger=self.logger, create_template=False))
@@ -671,6 +698,11 @@ class GroqBrain:
 
         for provider_name in self.provider_order:
             if provider_name == "local":
+                bc = self.cfg.get("brain", {})
+                if bc.get("ollama_enabled") or bc.get("ollama_model"):
+                    lr = self._chat_ollama(messages, json_mode=json_mode, temperature=temp, max_tokens=tokens)
+                    if lr.ok: lr.attempts += total_attempts; return lr
+                    if lr.error: errors.append(lr.error)
                 break
             if provider_name not in ("gemini", "groq"):
                 continue

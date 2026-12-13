@@ -920,7 +920,7 @@ def answer_query(
         brain_res = client.chat([{"role": "system", "content": sys_prompt}, {"role": "user", "content": user_prompt}])
         if brain_res.ok and brain_res.content:
             reply_text = brain_res.content
-            source = f"groq:{brain_res.model}"
+            source = f"{brain_res.provider or 'groq'}:{brain_res.model}"
         else:
             reply_text = _offline_voice_answer(clean_query, memory_context, core_summary=core_summary)
             source = "offline_memory_fallback"

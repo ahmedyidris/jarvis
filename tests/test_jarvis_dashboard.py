@@ -500,5 +500,21 @@ class WebDashboardApiTests(unittest.TestCase):
         self.assertTrue(h.close_connection)
 
 
+    def test_brain_local_ollama_chat_and_fallback(self) -> None:
+        from unittest.mock import patch
+        from jarvis.brain import GroqBrain
+        class _R:
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+            def read(self): return b"{\"message\":{\"content\":\"<think>x</think>Hello local\"}}"
+        cfg = {"brain": {"provider_order": ["local"], "ollama_model": "qwen3.5:4b"}}
+        with patch("urllib.request.urlopen", return_value=_R()):
+            r = GroqBrain(cfg).chat([{"role": "user", "content": "hi"}])
+        self.assertTrue(r.ok and r.provider == "ollama" and r.content == "Hello local")
+        with patch("urllib.request.urlopen", side_effect=OSError("refused")):
+            r2 = GroqBrain(cfg).chat([{"role": "user", "content": "hi"}])
+        self.assertFalse(r2.ok) and self.assertTrue(r2.offline)
+
+
 if __name__ == "__main__":
     unittest.main()
