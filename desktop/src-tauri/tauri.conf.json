@@ -1,0 +1,30 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Jarvis Companion",
+  "version": "0.1.0",
+  "identifier": "ai.jarvis.companion",
+  "build": {
+    "frontendDist": "../ui"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "J.A.R.V.I.S. — Local Companion",
+        "width": 1100,
+        "height": 760,
+        "resizable": true
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "icon": [
+      "../../jarvis/static/icon-192.png",
+      "../../jarvis/static/icon-512.png"
+    ]
+  }
+}
