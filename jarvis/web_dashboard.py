@@ -45,6 +45,7 @@ from jarvis.safety import (
 DEFAULT_DASHBOARD_HOST = "127.0.0.1"
 DEFAULT_DASHBOARD_PORT = 8765
 MAX_REQUEST_BODY_BYTES = 65_536
+MAX_AUDIO_BODY_BYTES = 4 * 1024 * 1024
 LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 STATIC_ROUTES: dict[str, tuple[str, str, dict[str, str]]] = {
@@ -311,8 +312,9 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
             length = int(raw_len)
         except ValueError:
             return None, 400, "Invalid Content-Length header."
-        if length < 0 or length > MAX_REQUEST_BODY_BYTES:
-            return None, 413 if length > MAX_REQUEST_BODY_BYTES else 400, "Request body exceeds maximum size."
+        max_bytes = MAX_AUDIO_BODY_BYTES if urlparse(self.path).path == "/api/voice/transcribe" else MAX_REQUEST_BODY_BYTES
+        if length < 0 or length > max_bytes:
+            return None, 413 if length > max_bytes else 400, "Request body exceeds maximum size."
         if length == 0:
             return {}, 200, None
         raw = self.rfile.read(length)

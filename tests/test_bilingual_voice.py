@@ -42,7 +42,7 @@ class BilingualVoiceTests(unittest.TestCase):
         srv = create_dashboard_server(self.cfg, host="127.0.0.1", port=0, token="tok")
         t = threading.Thread(target=srv.serve_forever, daemon=True); t.start()
         try:
-            body = json.dumps({"audio_b64": base64.b64encode(b"RIFF" + b"\x00" * 32).decode()}).encode()
+            body = json.dumps({"audio_b64": base64.b64encode(b"RIFF" + b"\x00" * 90_000).decode()}).encode()
             req = urllib.request.Request(f"http://127.0.0.1:{srv.server_address[1]}/api/voice/transcribe", data=body, headers={"Content-Type": "application/json", "Authorization": "Bearer tok"}, method="POST")
             with mock.patch("jarvis.voice.transcribe_audio", return_value={"ok": True, "text": "أهلاً Jarvis", "language": "ar"}):
                 with urllib.request.urlopen(req, timeout=5) as r:
