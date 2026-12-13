@@ -604,8 +604,8 @@ class GroqBrain:
             from jarvis.model_router import select_model
             model = str(select_model(task_type="chat", prefer_local=True, config=self.cfg).get("model") or "qwen3.5:4b")
         url = str(bcfg.get("ollama_endpoint") or "http://127.0.0.1:11434/api/chat")
-        timeout = float(bcfg.get("ollama_timeout_seconds", min(self.timeout_seconds, 25.0)))
-        payload: dict[str, Any] = {"model": model, "messages": messages, "stream": False, "think": False, "options": {"temperature": float(temperature), "num_predict": int(max_tokens)}}
+        timeout = float(bcfg.get("ollama_timeout_seconds", 90.0))
+        payload: dict[str, Any] = {"model": model, "messages": messages, "stream": False, "think": False, "keep_alive": str(bcfg.get("ollama_keep_alive", "15m")), "options": {"temperature": float(temperature), "num_predict": int(max_tokens)}}
         if json_mode:
             payload["format"] = "json"
         req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), headers={"Content-Type": "application/json"}, method="POST")

@@ -1,85 +1,112 @@
 #!/usr/bin/env python3
-"""Local Chatterbox-Egyptian TTS worker bound to 127.0.0.1:8001 using ~/jarvis/voices/ahmed/ref.wav."""
-
 from __future__ import annotations
-
-import io
-import os
+import hashlib, io, os, subprocess, sys, threading, time
 from pathlib import Path
-import sys
-import time
-
-import soundfile as sf
-import torch
+import soundfile as sf, torch
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import Response
 from pydantic import BaseModel
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
-from jarvis.arabic_text import prepare  # noqa: E402
+from jarvis.arabic_text import prepare
 
-DEFAULT_CKPT = Path(os.getenv("CHATTERBOX_CKPT_DIR", str(Path.home() / "jarvis-x" / "voices" / "chatterbox-eg")))
-DEFAULT_REF = Path(os.getenv("CHATTERBOX_REF_WAV", str(Path.home() / "jarvis" / "voices" / "ahmed" / "ref.wav")))
+DEFAULT_CKPT = Path(os.getenv("CHATTERBOX_CKPT_DIR", str(Path.home() / "jarvis" / "data" / "models" / "chatterbox-eg")))
+DEFAULT_HF_REPO = os.getenv("CHATTERBOX_HF_REPO", "NAMAA-Space/NAMAA-Egyptian-TTS")
+VOICE_DIR = Path(os.getenv("CHATTERBOX_VOICE_DIR", str(Path.home() / "jarvis" / "voices" / "ahmed")))
+DEFAULT_REF = Path(os.getenv("CHATTERBOX_REF_WAV", str(VOICE_DIR / "ref.wav")))
+IDLE_UNLOAD_SEC = float(os.getenv("CHATTERBOX_IDLE_UNLOAD_SEC", "180"))
 
-app = FastAPI(title="Jarvis Arabic Clone TTS")
+app = FastAPI(title="Jarvis Arabic Clone TTS v2")
+_lock = threading.Lock()
 _model = None
+_cond_sha = ""
+_last_used = 0.0
 
+def _sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+def prepare_reference_wav() -> Path | None:
+    VOICE_DIR.mkdir(parents=True, exist_ok=True)
+    if DEFAULT_REF.is_file() and DEFAULT_REF.stat().st_size > 1024:
+        sha_f = DEFAULT_REF.with_suffix(".wav.sha256")
+        cur = _sha256(DEFAULT_REF)
+        if sha_f.is_file() and sha_f.read_text().strip().split()[0] != cur:
+            raise RuntimeError("ref.wav SHA-256 mismatch against ref.wav.sha256")
+        if not sha_f.is_file():
+            sha_f.write_text(f"{cur}  {DEFAULT_REF.name}\n", encoding="utf-8")
+        return DEFAULT_REF
+    clips = sorted([p for p in VOICE_DIR.iterdir() if p.suffix.lower() in {".wav", ".mp3", ".m4a", ".ogg", ".flac"} and p.name != DEFAULT_REF.name], key=lambda p: p.stat().st_mtime, reverse=True)
+    if not clips:
+        return None
+    subprocess.run(["ffmpeg", "-y", "-i", str(clips[0]), "-t", "25", "-ac", "1", "-ar", "24000", "-af", "highpass=f=80,loudnorm=I=-16:TP=-1.5:LRA=11", str(DEFAULT_REF)], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    DEFAULT_REF.with_suffix(".wav.sha256").write_text(f"{_sha256(DEFAULT_REF)}  {DEFAULT_REF.name}\n", encoding="utf-8")
+    return DEFAULT_REF
 
 def get_model():
-    global _model
-    if _model is None:
-        from chatterbox.mtl_tts import ChatterboxMultilingualTTS
-
-        orig = torch.nn.Module.load_state_dict
-        torch.nn.Module.load_state_dict = (
-            lambda s, sd, strict=True, assign=False: orig(s, sd, strict=False, assign=assign)
-        )
-        t0 = time.time()
-        _model = ChatterboxMultilingualTTS.from_local(str(DEFAULT_CKPT), "cpu")
-        torch.nn.Module.load_state_dict = orig
-        print(f"[chatterbox_worker] model loaded in {time.time() - t0:.1f}s", flush=True)
-    return _model
-
+    global _model, _cond_sha, _last_used
+    with _lock:
+        if _model is None:
+            from chatterbox.mtl_tts import ChatterboxMultilingualTTS
+            t0 = time.time()
+            if DEFAULT_CKPT.exists():
+                _model = ChatterboxMultilingualTTS.from_local(str(DEFAULT_CKPT), "cpu")
+            else:
+                _model = ChatterboxMultilingualTTS.from_pretrained("cpu")
+            print(f"[chatterbox_worker] loaded in {time.time() - t0:.1f}s", flush=True)
+        ref = prepare_reference_wav()
+        if ref is not None:
+            cur = _sha256(ref)
+            if cur != _cond_sha and hasattr(_model, "prepare_conditionals"):
+                _model.prepare_conditionals(str(ref), exaggeration=0.5)
+                _cond_sha = cur
+        _last_used = time.time()
+        return _model
 
 class SynthRequest(BaseModel):
     text: str
     clone: bool = True
-
+    exaggeration: float = 0.5
+    cfg_weight: float = 0.35
 
 @app.get("/health")
 def health():
-    return {
-        "loaded": _model is not None,
-        "ckpt_exists": DEFAULT_CKPT.exists(),
-        "ref_exists": DEFAULT_REF.is_file(),
-        "ref_path": str(DEFAULT_REF),
-    }
-
+    ref = prepare_reference_wav()
+    return {"loaded": _model is not None, "ckpt_exists": DEFAULT_CKPT.exists(), "hf_repo": DEFAULT_HF_REPO, "ref_exists": ref is not None, "ref_path": str(DEFAULT_REF), "ref_sha256": _sha256(ref)[:16] if ref else None, "conds_cached": bool(_cond_sha)}
 
 @app.post("/synthesize")
 def synthesize(req: SynthRequest):
+    global _last_used
     m = get_model()
+    ref = prepare_reference_wav() if req.clone else None
     clean = prepare(req.text)
     t0 = time.time()
     try:
-        kwargs = {"audio_prompt_path": str(DEFAULT_REF)} if (req.clone and DEFAULT_REF.is_file()) else {}
-        wav = m.generate(text=clean, language_id=0, **kwargs)
+        kw = {"language_id": "ar", "exaggeration": req.exaggeration, "cfg_weight": req.cfg_weight}
+        if ref is not None and not _cond_sha:
+            kw["audio_prompt_path"] = str(ref)
+        wav = m.generate(text=clean, **kw)
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"synthesis failed: {exc}") from exc
+    _last_used = time.time()
     buf = io.BytesIO()
     sf.write(buf, wav.squeeze(0).cpu().numpy(), m.sr, format="WAV")
     print(f"[chatterbox_worker] {len(clean)} chars in {time.time() - t0:.1f}s", flush=True)
     return Response(buf.getvalue(), media_type="audio/wav")
 
-
 if __name__ == "__main__":
     import uvicorn
-
-    host = os.getenv("CHATTERBOX_HOST", "127.0.0.1")
-    port = int(os.getenv("CHATTERBOX_PORT", "8001"))
-    try:
-        get_model()
-    except Exception as exc:
-        print(f"[chatterbox_worker] degraded — model unavailable: {exc}", flush=True)
-    uvicorn.run(app, host=host, port=port)
+    def _reaper():
+        global _model, _cond_sha
+        while True:
+            time.sleep(30)
+            with _lock:
+                if _model is not None and IDLE_UNLOAD_SEC > 0 and (time.time() - _last_used) > IDLE_UNLOAD_SEC:
+                    _model, _cond_sha = None, ""
+                    print("[chatterbox_worker] unloaded idle model to free RAM", flush=True)
+    threading.Thread(target=_reaper, daemon=True).start()
+    uvicorn.run(app, host=os.getenv("CHATTERBOX_HOST", "127.0.0.1"), port=int(os.getenv("CHATTERBOX_PORT", "8001")))

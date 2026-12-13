@@ -1189,3 +1189,17 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
+def verify_model_sidecar_sha256(model_path: Path) -> bool:
+    sidecar = model_path.with_name(model_path.name + ".sha256")
+    if not sidecar.is_file() or not model_path.is_file():
+        return True
+    import hashlib
+    expected = sidecar.read_text(encoding="utf-8").strip().split()[0].lower()
+    h = hashlib.sha256()
+    with model_path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(65536), b""):
+            h.update(chunk)
+    if h.hexdigest().lower() != expected:
+        raise ValueError(f"SHA-256 mismatch for {model_path.name}")
+    return True
