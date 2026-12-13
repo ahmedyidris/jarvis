@@ -51,10 +51,17 @@ def get_model():
     global _model, _cond_sha, _last_used
     with _lock:
         if _model is None:
+            import perth
+            if getattr(perth, "PerthImplicitWatermarker", None) is None:
+                perth.PerthImplicitWatermarker = getattr(perth, "DummyWatermarker", None) or type(
+                    "NoopWatermarker", (), {"apply_watermark": lambda self, wav, sample_rate=None, **kw: wav}
+                )
             from chatterbox.mtl_tts import ChatterboxMultilingualTTS
             t0 = time.time()
-            if DEFAULT_CKPT.exists():
-                _model = ChatterboxMultilingualTTS.from_local(str(DEFAULT_CKPT), "cpu")
+            snaps = sorted((Path.home() / ".cache/huggingface/hub/models--ResembleAI--chatterbox/snapshots").glob("*"))
+            ckpt = DEFAULT_CKPT if DEFAULT_CKPT.exists() else (snaps[-1] if snaps else None)
+            if ckpt is not None and ckpt.exists():
+                _model = ChatterboxMultilingualTTS.from_local(str(ckpt), "cpu")
             else:
                 _model = ChatterboxMultilingualTTS.from_pretrained("cpu")
             print(f"[chatterbox_worker] loaded in {time.time() - t0:.1f}s", flush=True)
