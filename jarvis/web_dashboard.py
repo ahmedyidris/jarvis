@@ -270,13 +270,16 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
     def _send_json(self, code: int, payload: Any) -> None:
         clean = sanitize_record(payload, preserve_home=True)
         raw = (json.dumps(clean, ensure_ascii=False) + "\n").encode("utf-8")
-        self.send_response(code)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(raw)))
-        self.send_header("Cache-Control", "no-store")
-        self.send_header("X-Content-Type-Options", "nosniff")
-        self.end_headers()
-        self.wfile.write(raw)
+        try:
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            self.wfile.write(raw)
+        except (BrokenPipeError, ConnectionResetError):
+            self.close_connection = True
 
     def _send_static(self, code: int, content_type: str, raw: bytes, extra_headers: dict[str, str] | None = None) -> None:
         self.send_response(code)
