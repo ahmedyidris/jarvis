@@ -448,9 +448,7 @@ def synthesize_with_chatterbox(
     try:
         health_req = urllib.request.Request(f"{worker_url}/health", method="GET")
         with urllib.request.urlopen(health_req, timeout=1.5) as hresp:
-            hdata = json.loads(hresp.read().decode("utf-8"))
-            if not hdata.get("loaded"):
-                return {"ok": False, "engine": "chatterbox", "wav_path": None, "reason": "Chatterbox worker warming up"}
+            _ = json.loads(hresp.read().decode("utf-8"))
     except Exception as exc:
         return {"ok": False, "engine": "chatterbox", "wav_path": None, "reason": f"Chatterbox worker offline: {exc}"}
 
@@ -618,7 +616,7 @@ def synthesize_speech(
         kokoro_reason = str(kokoro_res.get("reason", "Kokoro failed"))
 
     chatterbox_reason = ""
-    if is_ar and voice_cfg.get("chatterbox_enabled", True):
+    if is_ar and voice_cfg.get("chatterbox_enabled", False):
         cb_res = synthesize_with_chatterbox(clean_text, out_wav_path, config)
         if cb_res.get("ok"):
             return cb_res
