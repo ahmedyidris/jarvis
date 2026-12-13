@@ -50,3 +50,10 @@ class BilingualVoiceTests(unittest.TestCase):
             self.assertTrue(data["ok"] and data["text"] == "أهلاً Jarvis")
         finally:
             srv.shutdown(); srv.server_close()
+
+    def test_diagnostic_voice_and_bundle_endpoint(self) -> None:
+        from jarvis.web_dashboard import main as dash_main
+        self.assertEqual(dash_main(["--print-url"]), 0)
+        res = voice.answer_query("Run system diagnostic scan and export bundle", cfg=self.cfg, speak=False)
+        self.assertEqual(res["source"], "local_diagnostics")
+        self.assertTrue((res.get("diagnostic") or {}).get("bundle", {}).get("ok"))

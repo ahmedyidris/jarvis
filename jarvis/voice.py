@@ -408,12 +408,18 @@ def transcribe_audio(
         getattr(info, "language", None),
         prob_display,
     )
-    text = " ".join((seg.text or "").strip() for seg in segments).strip()
+    seg_list = list(segments)
+    det_lang = getattr(info, "language", language)
+    if effective_lang is None and isinstance(audio_source, (bytes, bytearray)):
+        from jarvis.bilingual_voice import refine_bilingual_transcript
+        text, det_lang = refine_bilingual_transcript(model, bytes(audio_source), seg_list, info)
+    else:
+        text = " ".join((seg.text or "").strip() for seg in seg_list).strip()
     return {
         "ok": True,
         "text": text,
         "model": used_model,
-        "language": getattr(info, "language", language),
+        "language": det_lang,
     }
 
 
@@ -890,6 +896,8 @@ def answer_query(
 
     client = brain or GroqBrain(config)
     is_ar = _is_arabic_lang(language) or contains_arabic(clean_query)
+    from jarvis.diagnostics import handle_voice_diagnostic
+    diag_out = handle_voice_diagnostic(clean_query, config, is_ar=is_ar)
     lang_rule = (
         "Reply in natural Egyptian Arabic, crisp spoken sentences without markdown."
         if is_ar
@@ -906,13 +914,16 @@ def answer_query(
     if core_summary:
         user_prompt += f"\n\nAction result:\n{core_summary}"
 
-    brain_res = client.chat([{"role": "system", "content": sys_prompt}, {"role": "user", "content": user_prompt}])
-    if brain_res.ok and brain_res.content:
-        reply_text = brain_res.content
-        source = f"groq:{brain_res.model}"
+    if diag_out is not None:
+        reply_text, source = diag_out["reply"], "local_diagnostics"
     else:
-        reply_text = _offline_voice_answer(clean_query, memory_context, core_summary=core_summary)
-        source = "offline_memory_fallback"
+        brain_res = client.chat([{"role": "system", "content": sys_prompt}, {"role": "user", "content": user_prompt}])
+        if brain_res.ok and brain_res.content:
+            reply_text = brain_res.content
+            source = f"groq:{brain_res.model}"
+        else:
+            reply_text = _offline_voice_answer(clean_query, memory_context, core_summary=core_summary)
+            source = "offline_memory_fallback"
 
     tts_res: dict[str, Any] = {"ok": False, "engine": "skipped", "wav_path": None}
     play_res: dict[str, Any] = {"played": False}
@@ -945,6 +956,7 @@ def answer_query(
         "memory_used": bool(memory_context),
         "tts": tts_res,
         "playback": play_res,
+        "diagnostic": diag_out,
     }
 
 

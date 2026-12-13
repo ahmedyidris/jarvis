@@ -492,6 +492,11 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
             self._send_json(200, {"ok": True, "stopped": is_stopped(cfg), "stop_file": str(stop_file)})
             return
 
+        if path == "/api/diagnostics/bundle":
+            from jarvis.diagnostics import export_diagnostic_bundle, inspect_diagnostic_bundle
+            b = export_diagnostic_bundle(cfg=cfg); ins = inspect_diagnostic_bundle(b["bundle_path"], cfg=cfg)
+            self._send_json(200, {"ok": True, "bundle": b, "inspect": ins}); return
+
         if path == "/api/voice/transcribe":
             from jarvis.bilingual_voice import transcribe_b64_payload
             c, p = transcribe_b64_payload(body, cfg)
@@ -660,9 +665,18 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--status", action="store_true", help="Print dashboard runtime status JSON")
     parser.add_argument("--status-line", action="store_true", help="Print single-line dashboard status")
     parser.add_argument("--init-token", action="store_true", help="Ensure JARVIS_DASHBOARD_TOKEN exists without printing it")
+    parser.add_argument("--print-url", action="store_true", help="Print authenticated /companion URL and exit")
     args = parser.parse_args(argv)
 
     cfg = load_config()
+    if args.print_url:
+        cfg = load_config()
+        tok = ensure_dashboard_token(cfg)
+        dcfg = _dashboard_cfg(cfg)
+        h = args.host or str(dcfg.get("host") or DEFAULT_DASHBOARD_HOST)
+        pt = int(dcfg.get("port") or DEFAULT_DASHBOARD_PORT) if args.port is None else int(args.port)
+        print(f"http://{h}:{pt}/companion#token={tok}")
+        return 0
     if args.init_token:
         log = setup_logger("jarvis.dashboard", get_path(cfg, "logs_dir") / "dashboard.log")
         ensure_dashboard_token(cfg, logger=log)

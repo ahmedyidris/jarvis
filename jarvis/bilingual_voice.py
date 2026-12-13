@@ -124,3 +124,24 @@ def transcribe_b64_payload(body: dict, cfg: dict) -> tuple[int, dict]:
         return 409, {"ok": False, "status": "stopped", "error": redact_text(str(exc))}
     except Exception as exc:
         return 400, {"ok": False, "error": redact_text(str(exc))}
+
+def refine_bilingual_transcript(model, audio_bytes: bytes | None, segs: list, info) -> tuple[str, str | None]:
+    import io
+    from jarvis.arabic_text import contains_arabic
+    lang = getattr(info, "language", None)
+    prob = getattr(info, "language_probability", None)
+    p1 = [(float(getattr(s, "start", 0.0)), float(getattr(s, "end", 0.0)), (getattr(s, "text", "") or "").strip()) for s in segs if (getattr(s, "text", "") or "").strip()]
+    txt1 = " ".join(t for _, _, t in p1).strip()
+    if audio_bytes is None or (isinstance(prob, (int, float)) and prob >= 0.90 and (lang != "en" or contains_arabic(txt1))):
+        return txt1, lang
+    alt = "en" if lang == "ar" else "ar"
+    s2, _ = model.transcribe(io.BytesIO(audio_bytes), beam_size=1, vad_filter=True, vad_parameters={"min_silence_duration_ms": 500}, language=alt, condition_on_previous_text=False)
+    p2 = [(float(getattr(s, "start", 0.0)), float(getattr(s, "end", 0.0)), (getattr(s, "text", "") or "").strip()) for s in s2 if (getattr(s, "text", "") or "").strip()]
+    if alt == "ar":
+        out = []
+        for st, en, t in p1:
+            ov = [t2 for st2, en2, t2 in p2 if min(en, en2) - max(st, st2) > 0.15 and contains_arabic(t2)]
+            out.append(" ".join(ov) if ov and not contains_arabic(t) else t)
+        return (" ".join(out).strip() or txt1), ("ar" if any(contains_arabic(x) for x in out) else lang)
+    extra = [t2 for st2, en2, t2 in p2 if not any(min(en, en2) - max(st, st2) > 0.15 for st, en, _ in p1)]
+    return (" ".join([txt1] + extra).strip() if extra else txt1), lang

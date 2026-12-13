@@ -174,6 +174,7 @@
           <input id="speakToggle" type="checkbox" checked />
           <span>Voice Reply</span>
         </label>
+        <button id="diagBtn" type="button" onclick="submitQuery('Run system diagnostic scan and export bundle')">Diag Scan</button>
       </div>
     </div>
     <div id="replyStage" class="stage">Ready when you are. Speak or type below.</div>
@@ -186,6 +187,13 @@
     <!-- endpoints kept accessible: /api/approve /api/stop /api/memory -->
   </main>
   <script>
+    (function(){
+      const m = (window.location.hash || "").match(/token=([^&]+)/);
+      if (m && m[1]) {
+        localStorage.setItem("jarvis_dashboard_token", decodeURIComponent(m[1]));
+        history.replaceState(null, "", window.location.pathname + window.location.search);
+      }
+    })();
     let activeRec = null;
 
     function detectLang(text) {

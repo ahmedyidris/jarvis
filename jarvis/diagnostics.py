@@ -1398,3 +1398,16 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
+def handle_voice_diagnostic(query: str, cfg: dict[str, Any], *, is_ar: bool = False) -> dict[str, Any] | None:
+    q = (query or "").strip().lower()
+    hints = ("diagnostic", "system scan", "health check", "export bundle", "inspect bundle", "تشخيص", "فحص النظام", "حالة النظام", "حزمة التشخيص")
+    if not any(h in q for h in hints):
+        return None
+    scan = scan_system(cfg)
+    ram = ((scan.get("memory") or {}).get("ram") or {})
+    cores = (scan.get("cpu") or {}).get("cores", "?")
+    bundle, insp = None, None
+    if any(k in q for k in ("bundle", "export", "inspect", "حزمة", "تصدير")):
+        bundle = export_diagnostic_bundle(cfg=cfg)
+        insp = inspect_diagnostic_bundle(bundle["bundle_path"], cfg=cfg)
