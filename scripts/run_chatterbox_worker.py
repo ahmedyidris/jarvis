@@ -11,6 +11,8 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 from jarvis.arabic_text import prepare
 
+torch.set_num_threads(min(4, os.cpu_count() or 4))
+
 DEFAULT_CKPT = Path(os.getenv("CHATTERBOX_CKPT_DIR", str(Path.home() / "jarvis" / "data" / "models" / "chatterbox-eg")))
 DEFAULT_HF_REPO = os.getenv("CHATTERBOX_HF_REPO", "NAMAA-Space/NAMAA-Egyptian-TTS")
 VOICE_DIR = Path(os.getenv("CHATTERBOX_VOICE_DIR", str(Path.home() / "jarvis" / "voices" / "ahmed")))
@@ -22,6 +24,7 @@ _lock = threading.Lock()
 _model = None
 _cond_sha = ""
 _last_used = 0.0
+_busy = 0
 
 def _sha256(path: Path) -> str:
     h = hashlib.sha256()
@@ -40,10 +43,19 @@ def prepare_reference_wav() -> Path | None:
         if not sha_f.is_file():
             sha_f.write_text(f"{cur}  {DEFAULT_REF.name}\n", encoding="utf-8")
         return DEFAULT_REF
-    clips = sorted([p for p in VOICE_DIR.iterdir() if p.suffix.lower() in {".wav", ".mp3", ".m4a", ".ogg", ".flac"} and p.name != DEFAULT_REF.name], key=lambda p: p.stat().st_mtime, reverse=True)
+    clips = sorted(
+        [p for p in VOICE_DIR.iterdir() if p.suffix.lower() in {".wav", ".mp3", ".m4a", ".ogg", ".flac"} and p.name != DEFAULT_REF.name],
+        key=lambda p: p.stat().st_mtime,
+        reverse=True,
+    )
     if not clips:
         return None
-    subprocess.run(["ffmpeg", "-y", "-i", str(clips[0]), "-t", "25", "-ac", "1", "-ar", "24000", "-af", "highpass=f=80,loudnorm=I=-16:TP=-1.5:LRA=11", str(DEFAULT_REF)], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    subprocess.run(
+        ["ffmpeg", "-y", "-i", str(clips[0]), "-t", "25", "-ac", "1", "-ar", "24000", "-af", "highpass=f=80,loudnorm=I=-16:TP=-1.5:LRA=11", str(DEFAULT_REF)],
+        check=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
     DEFAULT_REF.with_suffix(".wav.sha256").write_text(f"{_sha256(DEFAULT_REF)}  {DEFAULT_REF.name}\n", encoding="utf-8")
     return DEFAULT_REF
 
@@ -64,6 +76,13 @@ def get_model():
                 _model = ChatterboxMultilingualTTS.from_local(str(ckpt), "cpu")
             else:
                 _model = ChatterboxMultilingualTTS.from_pretrained("cpu")
+            try:
+                _model.t3.tfmr = torch.ao.quantization.quantize_dynamic(
+                    _model.t3.tfmr, {torch.nn.Linear}, dtype=torch.qint8
+                )
+                print("[chatterbox_worker] quantized t3.tfmr to int8", flush=True)
+            except Exception as q_exc:
+                print(f"[chatterbox_worker] int8 quant skipped: {q_exc}", flush=True)
             print(f"[chatterbox_worker] loaded in {time.time() - t0:.1f}s", flush=True)
         ref = prepare_reference_wav()
         if ref is not None:
@@ -83,27 +102,51 @@ class SynthRequest(BaseModel):
 @app.get("/health")
 def health():
     ref = prepare_reference_wav()
-    return {"loaded": _model is not None, "ckpt_exists": DEFAULT_CKPT.exists(), "hf_repo": DEFAULT_HF_REPO, "ref_exists": ref is not None, "ref_path": str(DEFAULT_REF), "ref_sha256": _sha256(ref)[:16] if ref else None, "conds_cached": bool(_cond_sha)}
+    return {
+        "loaded": _model is not None,
+        "busy": _busy > 0,
+        "ckpt_exists": DEFAULT_CKPT.exists(),
+        "hf_repo": DEFAULT_HF_REPO,
+        "ref_exists": ref is not None,
+        "ref_path": str(DEFAULT_REF),
+        "ref_sha256": _sha256(ref)[:16] if ref else None,
+        "conds_cached": bool(_cond_sha),
+    }
 
 @app.post("/synthesize")
 def synthesize(req: SynthRequest):
-    global _last_used
-    m = get_model()
-    ref = prepare_reference_wav() if req.clone else None
-    clean = prepare(req.text)
-    t0 = time.time()
+    global _last_used, _busy
+    with _lock:
+        _busy += 1
     try:
-        kw = {"language_id": "ar", "exaggeration": req.exaggeration, "cfg_weight": req.cfg_weight}
-        if ref is not None and not _cond_sha:
-            kw["audio_prompt_path"] = str(ref)
-        wav = m.generate(text=clean, **kw)
-    except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"synthesis failed: {exc}") from exc
-    _last_used = time.time()
-    buf = io.BytesIO()
-    sf.write(buf, wav.squeeze(0).cpu().numpy(), m.sr, format="WAV")
-    print(f"[chatterbox_worker] {len(clean)} chars in {time.time() - t0:.1f}s", flush=True)
-    return Response(buf.getvalue(), media_type="audio/wav")
+        m = get_model()
+        ref = prepare_reference_wav() if req.clone else None
+        clean = prepare(req.text)
+        t0 = time.time()
+        orig_inf = m.t3.inference
+        max_tok = max(120, min(360, len(clean) * 8))
+        def _capped_inference(*args, **kwargs):
+            kwargs["max_new_tokens"] = min(int(kwargs.get("max_new_tokens") or max_tok), max_tok)
+            return orig_inf(*args, **kwargs)
+        try:
+            m.t3.inference = _capped_inference
+            kw = {"language_id": "ar", "exaggeration": req.exaggeration, "cfg_weight": req.cfg_weight}
+            if ref is not None and not _cond_sha:
+                kw["audio_prompt_path"] = str(ref)
+            wav = m.generate(text=clean, **kw)
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=f"synthesis failed: {exc}") from exc
+        finally:
+            m.t3.inference = orig_inf
+        _last_used = time.time()
+        buf = io.BytesIO()
+        sf.write(buf, wav.squeeze(0).cpu().numpy(), m.sr, format="WAV")
+        print(f"[chatterbox_worker] {len(clean)} chars in {time.time() - t0:.1f}s", flush=True)
+        return Response(buf.getvalue(), media_type="audio/wav")
+    finally:
+        with _lock:
+            _busy = max(0, _busy - 1)
+            _last_used = time.time()
 
 if __name__ == "__main__":
     import uvicorn
@@ -112,7 +155,7 @@ if __name__ == "__main__":
         while True:
             time.sleep(30)
             with _lock:
-                if _model is not None and IDLE_UNLOAD_SEC > 0 and (time.time() - _last_used) > IDLE_UNLOAD_SEC:
+                if _model is not None and _busy == 0 and IDLE_UNLOAD_SEC > 0 and (time.time() - _last_used) > IDLE_UNLOAD_SEC:
                     _model, _cond_sha = None, ""
                     print("[chatterbox_worker] unloaded idle model to free RAM", flush=True)
     threading.Thread(target=_reaper, daemon=True).start()
