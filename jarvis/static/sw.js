@@ -1,5 +1,5 @@
-const CACHE_NAME = "jarvis-shell-v3";
-const STATIC_ASSETS = ["/manifest.webmanifest", "/icon.svg"];
+const CACHE_NAME = "jarvis-shell-v4";
+const STATIC_ASSETS = ["/companion", "/manifest.webmanifest", "/icon.svg", "/icon-192.png", "/icon-512.png"];
 
 self.addEventListener("install", (event) => {
   self.skipWaiting();
@@ -18,8 +18,16 @@ self.addEventListener("activate", (event) => {
 
 self.addEventListener("fetch", (event) => {
   const url = new URL(event.request.url);
-  if (url.pathname.startsWith("/api/") || event.request.mode === "navigate" || url.pathname === "/" || url.pathname === "/index.html") {
-    event.respondWith(fetch(event.request).catch(() => caches.match(event.request)));
+  if (url.pathname.startsWith("/api/") || event.request.mode === "navigate" || url.pathname === "/" || url.pathname === "/index.html" || url.pathname === "/companion") {
+    event.respondWith(
+      fetch(event.request).then((resp) => {
+        if (resp && resp.ok && event.request.method === "GET" && !url.pathname.startsWith("/api/")) {
+          const copy = resp.clone();
+          caches.open(CACHE_NAME).then((c) => c.put(event.request, copy)).catch(() => {});
+        }
+        return resp;
+      }).catch(() => caches.match(event.request))
+    );
     return;
   }
   event.respondWith(
