@@ -1399,15 +1399,20 @@ def main(argv: list[str] | None = None) -> int:
 if __name__ == "__main__":
     raise SystemExit(main())
 
+
 def handle_voice_diagnostic(query: str, cfg: dict[str, Any], *, is_ar: bool = False) -> dict[str, Any] | None:
     q = (query or "").strip().lower()
-    hints = ("diagnostic", "system scan", "health check", "export bundle", "inspect bundle", "تشخيص", "فحص النظام", "حالة النظام", "حزمة التشخيص")
-    if not any(h in q for h in hints):
+    if not any(h in q for h in ("diagnostic", "system scan", "health check", "export bundle", "inspect bundle", "تشخيص", "فحص النظام", "حالة النظام", "حزمة التشخيص")):
         return None
     scan = scan_system(cfg)
     ram = ((scan.get("memory") or {}).get("ram") or {})
     cores = (scan.get("cpu") or {}).get("cores", "?")
-    bundle, insp = None, None
-    if any(k in q for k in ("bundle", "export", "inspect", "حزمة", "تصدير")):
-        bundle = export_diagnostic_bundle(cfg=cfg)
-        insp = inspect_diagnostic_bundle(bundle["bundle_path"], cfg=cfg)
+    bundle = export_diagnostic_bundle(cfg=cfg) if any(k in q for k in ("bundle", "export", "inspect", "حزمة", "تصدير")) else None
+    insp = inspect_diagnostic_bundle(bundle["bundle_path"], cfg=cfg) if bundle else None
+    av, tot = ram.get("available_mb", 0), ram.get("total_mb", 0)
+    bname = Path(bundle["bundle_path"]).name if bundle else ""
+    if is_ar:
+        reply = f"تم فحص النظام بنجاح. الذاكرة المتاحة {av} ميجابايت من {tot} ميجابايت." + (f" وتم تصدير حزمة التشخيص {bname} والتحقق من بصمتها." if bundle else "")
+    else:
+        reply = f"System diagnostic complete. RAM is {av} MB available of {tot} MB across {cores} CPU cores." + (f" Diagnostic bundle {bname} exported and SHA-256 verified." if bundle else "")
+    return {"ok": True, "reply": reply, "scan": scan, "bundle": bundle, "inspect": insp}
