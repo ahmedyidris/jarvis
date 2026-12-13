@@ -490,13 +490,15 @@ class WebDashboardApiTests(unittest.TestCase):
             server.server_close()
 
 
-if __name__ == "__main__":
-    unittest.main()
-
     def test_send_json_handles_broken_pipe(self) -> None:
+        from jarvis.web_dashboard import DashboardRequestHandler
         h = DashboardRequestHandler.__new__(DashboardRequestHandler)
         h.send_response = h.send_header = lambda *a: None
         h.end_headers = lambda: None
         class _Dead: write = lambda self, b: (_ for _ in ()).throw(BrokenPipeError(32, "Broken pipe"))
         h.wfile = _Dead(); h._send_json(200, {"ok": True})
         self.assertTrue(h.close_connection)
+
+
+if __name__ == "__main__":
+    unittest.main()
