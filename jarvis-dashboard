@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Single-instance launcher for Jarvis local web dashboard (jarvis.web_dashboard).
-# Usage: ./jarvis-dashboard {start|stop|status}
+# Single-instance launcher for Jarvis local web dashboard and Chatterbox Arabic TTS worker.
+# Usage: ./jarvis-dashboard {start|stop|restart|status}
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -18,32 +18,75 @@ PID_FILE="$JARVIS_DIR/data/dashboard.pid"
 STATE_FILE="$JARVIS_DIR/data/dashboard_state.json"
 LOG_FILE="$JARVIS_DIR/logs/dashboard.log"
 
+CB_PID_FILE="$JARVIS_DIR/data/chatterbox.pid"
+CB_LOG_FILE="$JARVIS_DIR/logs/chatterbox.log"
+CB_SCRIPT="$REPO_DIR/scripts/run_chatterbox_worker.py"
+
 is_running_pid() {
   local pid="$1"
+  local pattern="$2"
   [ -n "$pid" ] || return 1
   kill -0 "$pid" 2>/dev/null || return 1
   if [ -r "/proc/$pid/cmdline" ]; then
-    tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null | grep -q "jarvis\.web_dashboard" || return 1
+    tr "\0" " " <"/proc/$pid/cmdline" 2>/dev/null | grep -q "$pattern" || return 1
   fi
   return 0
 }
 
 read_pidfile() {
-  [ -f "$PID_FILE" ] || return 1
+  local file="$1"
+  [ -f "$file" ] || return 1
   local pid
-  pid="$(tr -d '[:space:]' <"$PID_FILE" 2>/dev/null || true)"
+  pid="$(tr -d "[:space:]" <"$file" 2>/dev/null || true)"
   [ -n "$pid" ] || return 1
-  printf '%s' "$pid"
+  printf "%s" "$pid"
+}
+
+start_chatterbox() {
+  [ "$JARVIS_DIR" != "$REPO_DIR" ] && [ "${JARVIS_MANAGE_CHATTERBOX:-0}" != "1" ] && return 0
+  [ "${JARVIS_SKIP_CHATTERBOX_WORKER:-0}" = "1" ] && return 0
+  [ -f "$CB_SCRIPT" ] || return 0
+  local cb_pid=""
+  cb_pid="$(read_pidfile "$CB_PID_FILE" || true)"
+  if [ -n "$cb_pid" ] && is_running_pid "$cb_pid" "run_chatterbox_worker\.py"; then
+    return 0
+  fi
+  local orphan_pid=""
+  orphan_pid="$(pgrep -f "run_chatterbox_worker\.py" | head -n 1 || true)"
+  if [ -n "$orphan_pid" ]; then
+    printf "%s\n" "$orphan_pid" >"$CB_PID_FILE"
+    return 0
+  fi
+  rm -f "$CB_PID_FILE"
+  nohup "$PYTHON_BIN" "$CB_SCRIPT" </dev/null >>"$CB_LOG_FILE" 2>&1 &
+  printf "%s\n" "$!" >"$CB_PID_FILE"
+}
+
+stop_chatterbox() {
+  [ "$JARVIS_DIR" != "$REPO_DIR" ] && [ "${JARVIS_MANAGE_CHATTERBOX:-0}" != "1" ] && return 0
+  local cb_pid=""
+  cb_pid="$(read_pidfile "$CB_PID_FILE" || true)"
+  if [ -n "$cb_pid" ] && is_running_pid "$cb_pid" "run_chatterbox_worker\.py"; then
+    kill -TERM "$cb_pid" 2>/dev/null || true
+    for _ in $(seq 1 20); do
+      kill -0 "$cb_pid" 2>/dev/null || break
+      sleep 0.1
+    done
+    kill -0 "$cb_pid" 2>/dev/null && kill -KILL "$cb_pid" 2>/dev/null || true
+  fi
+  pkill -f "run_chatterbox_worker\.py" 2>/dev/null || true
+  rm -f "$CB_PID_FILE"
 }
 
 cmd_start() {
   mkdir -p "$JARVIS_DIR/data" "$JARVIS_DIR/logs"
+  start_chatterbox
 
   local existing_pid=""
-  existing_pid="$(read_pidfile || true)"
-  if [ -n "$existing_pid" ] && is_running_pid "$existing_pid"; then
+  existing_pid="$(read_pidfile "$PID_FILE" || true)"
+  if [ -n "$existing_pid" ] && is_running_pid "$existing_pid" "jarvis\.web_dashboard"; then
     local token_ok="1"
-    if ! "$PYTHON_BIN" -c 'from jarvis.config import load_config; from jarvis.brain import load_api_key; raise SystemExit(0 if load_api_key("JARVIS_DASHBOARD_TOKEN", cfg=load_config(), create_template=False) else 1)' >/dev/null 2>&1; then
+    if ! "$PYTHON_BIN" -c "from jarvis.config import load_config; from jarvis.brain import load_api_key; raise SystemExit(0 if load_api_key('JARVIS_DASHBOARD_TOKEN', cfg=load_config(), create_template=False) else 1)" >/dev/null 2>&1; then
       token_ok="0"
     fi
     local line
@@ -62,7 +105,7 @@ cmd_start() {
 
   nohup "$PYTHON_BIN" -m jarvis.web_dashboard </dev/null >>"$LOG_FILE" 2>&1 &
   local new_pid=$!
-  printf '%s\n' "$new_pid" >"$PID_FILE"
+  printf "%s\n" "$new_pid" >"$PID_FILE"
   sleep 0.25
 
   if ! kill -0 "$new_pid" 2>/dev/null; then
@@ -78,15 +121,16 @@ cmd_start() {
 }
 
 cmd_stop() {
+  stop_chatterbox
   local pid=""
-  pid="$(read_pidfile || true)"
+  pid="$(read_pidfile "$PID_FILE" || true)"
   if [ -z "$pid" ]; then
     rm -f "$STATE_FILE"
     echo "jarvis-dashboard is already stopped."
     return 0
   fi
 
-  if ! is_running_pid "$pid"; then
+  if ! is_running_pid "$pid" "jarvis\.web_dashboard"; then
     rm -f "$PID_FILE" "$STATE_FILE"
     echo "Removed stale pidfile; jarvis-dashboard is stopped."
     return 0
@@ -114,13 +158,21 @@ cmd_stop() {
 
 cmd_status() {
   local pid=""
-  pid="$(read_pidfile || true)"
-  if [ -n "$pid" ] && is_running_pid "$pid"; then
+  pid="$(read_pidfile "$PID_FILE" || true)"
+  if [ -n "$pid" ] && is_running_pid "$pid" "jarvis\.web_dashboard"; then
     "$PYTHON_BIN" -m jarvis.web_dashboard --status-line
-    return 0
+  else
+    [ -f "$PID_FILE" ] && rm -f "$PID_FILE" "$STATE_FILE"
+    echo "Dashboard: stopped"
   fi
-  [ -f "$PID_FILE" ] && rm -f "$PID_FILE" "$STATE_FILE"
-  echo "Dashboard: stopped"
+  local cb_pid=""
+  cb_pid="$(read_pidfile "$CB_PID_FILE" || true)"
+  if [ -n "$cb_pid" ] && is_running_pid "$cb_pid" "run_chatterbox_worker\.py"; then
+    echo "Chatterbox Worker: running (PID $cb_pid) at http://127.0.0.1:8001/"
+  else
+    [ -f "$CB_PID_FILE" ] && rm -f "$CB_PID_FILE"
+    echo "Chatterbox Worker: stopped"
+  fi
   return 0
 }
 
@@ -131,11 +183,15 @@ case "${1:-}" in
   stop)
     cmd_stop
     ;;
+  restart)
+    cmd_stop
+    cmd_start
+    ;;
   status)
     cmd_status
     ;;
   *)
-    echo "Usage: $0 {start|stop|status}"
+    echo "Usage: $0 {start|stop|restart|status}"
     exit 1
     ;;
 esac
