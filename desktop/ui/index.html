@@ -15,33 +15,40 @@
       --accent: #38bdf8;
       --ok: #34d399;
       --warn: #fbbf24;
+      --bad: #f87171;
     }
     * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
     body { margin: 0; background: var(--bg); color: var(--text); display: grid; place-items: center; min-height: 100vh; padding: 20px; }
-    .panel { width: 100%; max-width: 640px; background: var(--card); border: 1px solid var(--border); border-radius: 16px; padding: 28px; box-shadow: 0 20px 50px rgba(0,0,0,0.45); }
-    h1 { margin: 0 0 6px; font-size: 1.4rem; letter-spacing: 0.04em; }
-    .sub { color: var(--muted); font-size: 0.92rem; margin-bottom: 22px; }
-    .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-bottom: 20px; }
-    .stat { background: rgba(255,255,255,0.03); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; }
-    .label { font-size: 0.75rem; text-transform: uppercase; color: var(--muted); letter-spacing: 0.05em; }
-    .val { font-size: 1.02rem; font-weight: 600; margin-top: 4px; }
-    .status-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 14px; border-radius: 10px; background: rgba(56,189,248,0.08); border: 1px solid rgba(56,189,248,0.25); margin-bottom: 18px; }
-    .badge { font-weight: 600; font-size: 0.9rem; }
+    .panel { width: 100%; max-width: 720px; background: var(--card); border: 1px solid var(--border); border-radius: 16px; padding: 24px; box-shadow: 0 20px 50px rgba(0,0,0,0.45); }
+    h1 { margin: 0 0 4px; font-size: 1.35rem; letter-spacing: 0.04em; }
+    h2 { margin: 20px 0 10px; font-size: 0.95rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
+    .sub { color: var(--muted); font-size: 0.88rem; margin-bottom: 18px; }
+    .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-bottom: 16px; }
+    .stat { background: rgba(255,255,255,0.03); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; }
+    .label { font-size: 0.72rem; text-transform: uppercase; color: var(--muted); letter-spacing: 0.05em; }
+    .val { font-size: 0.98rem; font-weight: 600; margin-top: 3px; }
+    .status-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 12px; border-radius: 10px; background: rgba(56,189,248,0.08); border: 1px solid rgba(56,189,248,0.25); margin-bottom: 14px; }
+    .badge { font-weight: 600; font-size: 0.88rem; }
     .ok { color: var(--ok); }
     .warn { color: var(--warn); }
-    .actions { display: flex; gap: 10px; flex-wrap: wrap; }
-    button { cursor: pointer; border: 0; border-radius: 10px; padding: 11px 16px; font-weight: 600; font-size: 0.92rem; }
+    .bad { color: var(--bad); }
+    .actions, .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+    button { cursor: pointer; border: 0; border-radius: 8px; padding: 8px 12px; font-weight: 600; font-size: 0.84rem; }
     .primary { background: var(--accent); color: #05101c; }
     .secondary { background: #1e293b; color: var(--text); border: 1px solid var(--border); }
+    .approve { background: rgba(52,211,153,0.16); color: var(--ok); border: 1px solid rgba(52,211,153,0.4); }
+    .reject { background: rgba(248,113,113,0.16); color: var(--bad); border: 1px solid rgba(248,113,113,0.4); }
+    .card-box { border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; background: rgba(255,255,255,0.02); margin-bottom: 8px; }
+    .small { font-size: 0.8rem; color: var(--muted); }
   </style>
 </head>
 <body>
   <div class="panel">
     <h1>J.A.R.V.I.S.</h1>
-    <div class="sub">Local-First Autonomous Companion · Hardware-Adaptive Runtime</div>
+    <div class="sub">Local-First Autonomous Companion · No Login Required · Approval-Gated Actions</div>
     <div class="status-bar">
       <span id="statusText" class="badge warn">Probing local hardware & runtime…</span>
-      <span id="tierBadge" class="label">—</span>
+      <span id="tierBadge" class="label">OFFLINE-FIRST READY</span>
     </div>
     <div class="grid">
       <div class="stat"><div class="label">Platform</div><div id="hwPlatform" class="val">—</div></div>
@@ -52,64 +59,141 @@
     <div class="actions">
       <button id="btnStart" class="primary">Start & Open Companion</button>
       <button id="btnRefresh" class="secondary">Re-probe Hardware</button>
+      <button id="btnTestApproval" class="secondary">Queue Test Approval</button>
     </div>
+
+    <h2>Optional Cloud Sign-In & Backup (Off by Default)</h2>
+    <div id="providersBox"></div>
+
+    <h2>Human-in-the-Loop Approval Queue</h2>
+    <div id="approvalsBox"></div>
   </div>
+
   <script>
     const invoke = window.__TAURI__?.core?.invoke;
-    let lastReport = null;
+    let stateCache = {
+      offline_first: true,
+      require_login: false,
+      providers: [
+        { provider: "google", connected: false, backup_enabled: false },
+        { provider: "apple", connected: false, backup_enabled: false },
+        { provider: "microsoft", connected: false, backup_enabled: false }
+      ],
+      approvals: []
+    };
 
-    async function refresh() {
-      const statusEl = document.getElementById("statusText");
-      if (!invoke) {
-        statusEl.textContent = "Browser preview mode — connect to local runtime";
-        return;
-      }
-      try {
-        const r = await invoke("probe_system");
-        lastReport = r;
-        document.getElementById("hwPlatform").textContent = `${r.os} (${r.arch}, ${r.cpu_cores} cores)`;
-        document.getElementById("hwRam").textContent = `${r.ram_available_mb} MB / ${r.ram_total_mb} MB`;
-        document.getElementById("hwModel").textContent = r.recommended_model;
-        document.getElementById("hwCtx").textContent = `${r.recommended_context} tokens`;
-        document.getElementById("tierBadge").textContent = `TIER: ${r.profile_tier.toUpperCase()}`;
-
-        if (r.engine_reachable) {
-          statusEl.className = "badge ok";
-          statusEl.textContent = "Local Engine Ready — Redirecting…";
-          window.location.replace(r.companion_url);
-        } else {
-          statusEl.className = "badge warn";
-          statusEl.textContent = "Local Engine Standby (click Start to auto-launch)";
-        }
-      } catch (err) {
-        statusEl.className = "badge warn";
-        statusEl.textContent = `Probe error: ${err}`;
-      }
+    function renderProviders() {
+      const box = document.getElementById("providersBox");
+      box.innerHTML = "";
+      (stateCache.providers || []).forEach(p => {
+        const div = document.createElement("div");
+        div.className = "card-box row";
+        div.style.justifyContent = "space-between";
+        const label = p.provider.charAt(0).toUpperCase() + p.provider.slice(1);
+        div.innerHTML = `
+          <div>
+            <strong>${label}</strong>
+            <div class="small">Status: ${p.connected ? "Connected (Optional)" : "Local Only"} · Backup: ${p.backup_enabled ? "Enabled" : "Off"}</div>
+          </div>
+          <div class="row">
+            <button class="secondary" onclick="toggleProvider('${p.provider}', ${!p.connected}, ${p.backup_enabled})">${p.connected ? "Disconnect" : "Connect"}</button>
+            <button class="secondary" onclick="toggleProvider('${p.provider}', ${p.connected || true}, ${!p.backup_enabled})">${p.backup_enabled ? "Disable Backup" : "Enable Backup"}</button>
+          </div>
+        `;
+        box.appendChild(div);
+      });
     }
 
-    document.getElementById("btnStart").addEventListener("click", async () => {
-      const statusEl = document.getElementById("statusText");
-      if (!invoke) return;
-      statusEl.className = "badge warn";
-      statusEl.textContent = "Launching local engine…";
-      try {
-        await invoke("start_local_engine");
-        for (let i = 0; i < 12; i++) {
-          await new Promise(res => setTimeout(res, 600));
-          const r = await invoke("probe_system");
-          if (r.engine_reachable) {
-            window.location.replace(r.companion_url);
-            return;
-          }
-        }
-        statusEl.textContent = "Engine is warming up — click Start & Open Companion again in a moment.";
-      } catch (err) {
-        statusEl.textContent = `Start failed: ${err}`;
+    function renderApprovals() {
+      const box = document.getElementById("approvalsBox");
+      box.innerHTML = "";
+      const list = stateCache.approvals || [];
+      if (!list.length) {
+        box.innerHTML = `<div class="small">No pending or recent approval items.</div>`;
+        return;
       }
+      list.forEach(item => {
+        const div = document.createElement("div");
+        div.className = "card-box row";
+        div.style.justifyContent = "space-between";
+        const cls = item.status === "approved" ? "ok" : item.status === "rejected" ? "bad" : "warn";
+        div.innerHTML = `
+          <div>
+            <strong>${item.action}</strong> — <span class="${cls}">${item.status.toUpperCase()}</span>
+            <div class="small">${item.target}</div>
+          </div>
+          <div class="row">
+            <button class="approve" onclick="decide('${item.id}', true)">Approve</button>
+            <button class="reject" onclick="decide('${item.id}', false)">Reject</button>
+          </div>
+        `;
+        box.appendChild(div);
+      });
+    }
+
+    async function toggleProvider(provider, connected, backupEnabled) {
+      if (invoke) {
+        stateCache = await invoke("set_provider_pref", { provider, connected, backupEnabled });
+      } else {
+        stateCache.providers = stateCache.providers.map(p =>
+          p.provider === provider ? { ...p, connected, backup_enabled: connected ? backupEnabled : false } : p
+        );
+      }
+      renderProviders();
+    }
+
+    async function decide(id, approve) {
+      if (invoke) {
+        stateCache = await invoke("resolve_approval", { id, approve });
+      } else {
+        stateCache.approvals = stateCache.approvals.map(a =>
+          a.id === id ? { ...a, status: approve ? "approved" : "rejected" } : a
+        );
+      }
+      renderApprovals();
+    }
+
+    async function refreshAll() {
+      const st = document.getElementById("statusText");
+      if (invoke) {
+        const rep = await invoke("probe_system");
+        document.getElementById("hwPlatform").textContent = `${rep.os} (${rep.arch}) · ${rep.cpu_cores} cores`;
+        document.getElementById("hwRam").textContent = `${rep.ram_available_mb} / ${rep.ram_total_mb} MB`;
+        document.getElementById("hwModel").textContent = rep.recommended_model;
+        document.getElementById("hwCtx").textContent = `${rep.recommended_context} tokens`;
+        st.textContent = rep.engine_reachable
+          ? "Local engine reachable on 127.0.0.1:8765 (Offline-first active)"
+          : "Offline-first ready · Local engine stopped";
+        st.className = rep.engine_reachable ? "badge ok" : "badge warn";
+        stateCache = await invoke("get_companion_state");
+      } else {
+        st.textContent = "Preview mode (Tauri bridge not attached) · Offline-first active";
+      }
+      renderProviders();
+      renderApprovals();
+    }
+
+    document.getElementById("btnRefresh").addEventListener("click", refreshAll);
+    document.getElementById("btnStart").addEventListener("click", async () => {
+      if (invoke) await invoke("start_local_engine");
+      await refreshAll();
+    });
+    document.getElementById("btnTestApproval").addEventListener("click", async () => {
+      if (invoke) {
+        stateCache = await invoke("queue_approval", { action: "external_tool", target: "Sample outbound action" });
+      } else {
+        stateCache.approvals.unshift({
+          id: "local-" + Date.now(),
+          action: "external_tool",
+          target: "Sample outbound action",
+          status: "pending",
+          created_at: Math.floor(Date.now() / 1000)
+        });
+      }
+      renderApprovals();
     });
 
-    document.getElementById("btnRefresh").addEventListener("click", refresh);
-    refresh();
+    refreshAll();
   </script>
 </body>
 </html>

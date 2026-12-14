@@ -7,7 +7,7 @@ use std::net::{TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::State;
 
 struct EngineState {
@@ -29,6 +29,84 @@ struct HardwareReport {
     jarvis_root: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct CloudProviderState {
+    provider: String,
+    connected: bool,
+    backup_enabled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct ApprovalItem {
+    id: String,
+    action: String,
+    target: String,
+    status: String, // "pending" | "approved" | "rejected"
+    created_at: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct CompanionState {
+    offline_first: bool,
+    require_login: bool,
+    providers: Vec<CloudProviderState>,
+    approvals: Vec<ApprovalItem>,
+}
+
+impl Default for CompanionState {
+    fn default() -> Self {
+        Self {
+            offline_first: true,
+            require_login: false,
+            providers: vec![
+                CloudProviderState { provider: "google".into(), connected: false, backup_enabled: false },
+                CloudProviderState { provider: "apple".into(), connected: false, backup_enabled: false },
+                CloudProviderState { provider: "microsoft".into(), connected: false, backup_enabled: false },
+            ],
+            approvals: vec![ApprovalItem {
+                id: "init-external-sync".into(),
+                action: "external_request".into(),
+                target: "Outbound network / cloud sync".into(),
+                status: "pending".into(),
+                created_at: now_ts(),
+            }],
+        }
+    }
+}
+
+fn now_ts() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()
+}
+
+fn state_file_path() -> PathBuf {
+    let base = env::var("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|_| env::var("HOME").map(|h| PathBuf::from(h).join(".config")))
+        .unwrap_or_else(|_| PathBuf::from("."));
+    base.join("jarvis").join("companion_state.json")
+}
+
+fn load_companion_state() -> CompanionState {
+    let p = state_file_path();
+    if let Ok(raw) = fs::read_to_string(&p) {
+        if let Ok(parsed) = serde_json::from_str::<CompanionState>(&raw) {
+            return parsed;
+        }
+    }
+    let def = CompanionState::default();
+    let _ = save_companion_state(&def);
+    def
+}
+
+fn save_companion_state(st: &CompanionState) -> Result<(), String> {
+    let p = state_file_path();
+    if let Some(parent) = p.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let json = serde_json::to_string_pretty(st).map_err(|e| e.to_string())?;
+    fs::write(&p, json).map_err(|e| e.to_string())
+}
+
 fn detect_ram_mb() -> (u64, u64) {
     if let Ok(content) = fs::read_to_string("/proc/meminfo") {
         let mut total = 0u64;
@@ -48,36 +126,6 @@ fn detect_ram_mb() -> (u64, u64) {
             return (total, if avail > 0 { avail } else { total });
         }
     }
-    #[cfg(target_os = "macos")]
-    {
-        if let Ok(out) = Command::new("sysctl").args(["-n", "hw.memsize"]).output() {
-            if let Ok(bytes) = String::from_utf8_lossy(&out.stdout).trim().parse::<u64>() {
-                let mb = bytes / (1024 * 1024);
-                return (mb, mb);
-            }
-        }
-    }
-    #[cfg(target_os = "windows")]
-    {
-        if let Ok(out) = Command::new("wmic")
-            .args(["OS", "get", "TotalVisibleMemorySize,FreePhysicalMemory", "/value"])
-            .output()
-        {
-            let text = String::from_utf8_lossy(&out.stdout);
-            let mut total = 0u64;
-            let mut free = 0u64;
-            for line in text.lines() {
-                if let Some(v) = line.strip_prefix("TotalVisibleMemorySize=") {
-                    total = v.trim().parse::<u64>().unwrap_or(0) / 1024;
-                } else if let Some(v) = line.strip_prefix("FreePhysicalMemory=") {
-                    free = v.trim().parse::<u64>().unwrap_or(0) / 1024;
-                }
-            }
-            if total > 0 {
-                return (total, if free > 0 { free } else { total });
-            }
-        }
-    }
     (4096, 2048)
 }
 
@@ -89,7 +137,7 @@ fn select_profile(avail_mb: u64) -> (&'static str, &'static str, u32) {
     } else if avail_mb >= 3072 {
         ("light", "Phi-4-mini / Qwen 3B (Q4_K_M, reduced ctx)", 2048)
     } else {
-        ("ultra_light", "Qwen 1.5B / SmolLM2 (Q4_K_M) + Cloud Fallback", 2048)
+        ("ultra_light", "Qwen 1.5B / SmolLM2 (Q4_K_M) + Optional Cloud", 2048)
     }
 }
 
@@ -184,12 +232,69 @@ fn start_local_engine(state: State<EngineState>) -> Result<String, String> {
     Ok("starting".to_string())
 }
 
+#[tauri::command]
+fn get_companion_state() -> CompanionState {
+    load_companion_state()
+}
+
+#[tauri::command]
+fn set_provider_pref(provider: String, connected: bool, backup_enabled: bool) -> Result<CompanionState, String> {
+    let mut st = load_companion_state();
+    let mut found = false;
+    for p in &mut st.providers {
+        if p.provider == provider {
+            p.connected = connected;
+            p.backup_enabled = if connected { backup_enabled } else { false };
+            found = true;
+        }
+    }
+    if !found {
+        return Err(format!("unknown provider: {provider}"));
+    }
+    save_companion_state(&st)?;
+    Ok(st)
+}
+
+#[tauri::command]
+fn queue_approval(action: String, target: String) -> Result<CompanionState, String> {
+    let mut st = load_companion_state();
+    let id = format!("appr-{}", now_ts());
+    st.approvals.insert(0, ApprovalItem {
+        id,
+        action,
+        target,
+        status: "pending".into(),
+        created_at: now_ts(),
+    });
+    save_companion_state(&st)?;
+    Ok(st)
+}
+
+#[tauri::command]
+fn resolve_approval(id: String, approve: bool) -> Result<CompanionState, String> {
+    let mut st = load_companion_state();
+    for item in &mut st.approvals {
+        if item.id == id {
+            item.status = if approve { "approved".into() } else { "rejected".into() };
+        }
+    }
+    save_companion_state(&st)?;
+    Ok(st)
+}
+
 fn main() {
     tauri::Builder::default()
         .manage(EngineState {
             child: Mutex::new(None),
         })
-        .invoke_handler(tauri::generate_handler![probe_system, start_local_engine])
+        .invoke_handler(tauri::generate_handler![
+            probe_system,
+            start_local_engine,
+            get_companion_state,
+            set_provider_pref,
+            queue_approval,
+            resolve_approval
+        ])
         .run(tauri::generate_context!())
         .expect("error while running Jarvis Companion");
 }
