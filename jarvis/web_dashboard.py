@@ -408,6 +408,10 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
             self._send_json(200, report)
             return
 
+        if path == "/api/companion_state":
+            self._send_json(200, {"ok": True, "companion_state": load_companion_state()})
+            return
+
         if path == "/api/router":
             qs = parse_qs(parsed.query)
             task_type = str((qs.get("task") or ["chat"])[0] or "chat").strip()
