@@ -518,3 +518,112 @@ class WebDashboardApiTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CompanionStateApiTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._td.name)
+        self.cfg = load_config()
+        self.cfg["paths"]["data_dir"] = str(self.tmp / "data")
+        self.cfg["paths"]["logs_dir"] = str(self.tmp / "logs")
+        self._orig_xdg = os.environ.get("XDG_CONFIG_HOME")
+        os.environ["XDG_CONFIG_HOME"] = str(self.tmp / "xdg")
+
+    def tearDown(self) -> None:
+        if self._orig_xdg is None:
+            os.environ.pop("XDG_CONFIG_HOME", None)
+        else:
+            os.environ["XDG_CONFIG_HOME"] = self._orig_xdg
+        self._td.cleanup()
+
+    def test_companion_state_decide_auth_validation_and_transitions(self) -> None:
+        state_file = self.tmp / "xdg" / "jarvis" / "companion_state.json"
+        state_file.parent.mkdir(parents=True, exist_ok=True)
+        state_file.write_text(
+            json.dumps(
+                {
+                    "offline_first": True,
+                    "require_login": False,
+                    "providers": [],
+                    "approvals": [
+                        {"id": "comp_app_1", "action": "post_public", "detail": "Clip 1", "status": "pending"},
+                        {"id": "comp_app_2", "action": "send_message", "detail": "DM 2", "status": "pending"},
+                    ],
+                },
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+
+        token = "jdb_test_companion_token_4321"
+        server = web_dashboard.create_dashboard_server(
+            self.cfg,
+            host="127.0.0.1",
+            port=0,
+            token=token,
+            logger=setup_logger("test.dash.companion", self.tmp / "logs" / "comp.log"),
+        )
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+        thread.start()
+        base = f"http://127.0.0.1:{server.server_port}"
+        auth_h = {"Authorization": f"Bearer {token}"}
+
+        try:
+            # 1) Unauthenticated POST is rejected with 401
+            code_unauth, res_unauth = _http_json(
+                base + "/api/companion_state/decide",
+                method="POST",
+                body={"id": "comp_app_1", "decision": "approved"},
+            )
+            self.assertEqual(code_unauth, 401)
+            self.assertFalse(res_unauth["ok"])
+
+            # 2) Invalid decision -> 400; missing ID -> 404
+            code_bad, _ = _http_json(
+                base + "/api/companion_state/decide",
+                method="POST",
+                body={"id": "comp_app_1", "decision": "maybe"},
+                headers=auth_h,
+            )
+            self.assertEqual(code_bad, 400)
+
+            code_miss, _ = _http_json(
+                base + "/api/companion_state/decide",
+                method="POST",
+                body={"id": "does_not_exist", "decision": "approved"},
+                headers=auth_h,
+            )
+            self.assertEqual(code_miss, 404)
+
+            # 3) Authenticated approve and reject persist cleanly
+            code_ok, res_ok = _http_json(
+                base + "/api/companion_state/decide",
+                method="POST",
+                body={"id": "comp_app_1", "decision": "approved"},
+                headers=auth_h,
+            )
+            self.assertEqual(code_ok, 200)
+            self.assertTrue(res_ok["ok"])
+            self.assertEqual(res_ok["approval"]["status"], "approved")
+
+            code_rej, res_rej = _http_json(
+                base + "/api/companion_state/decide",
+                method="POST",
+                body={"id": "comp_app_2", "decision": "rejected"},
+                headers=auth_h,
+            )
+            self.assertEqual(code_rej, 200)
+            self.assertTrue(res_rej["ok"])
+            self.assertEqual(res_rej["approval"]["status"], "rejected")
+
+            # 4) GET /api/companion_state reflects both updated statuses
+            code_get, res_get = _http_json(base + "/api/companion_state")
+            self.assertEqual(code_get, 200)
+            by_id = {item["id"]: item["status"] for item in res_get["companion_state"]["approvals"]}
+            self.assertEqual(by_id["comp_app_1"], "approved")
+            self.assertEqual(by_id["comp_app_2"], "rejected")
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
