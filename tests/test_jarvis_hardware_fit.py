@@ -99,3 +99,27 @@ class HardwareFitTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+    def test_recommend_with_fallback_reduces_context(self):
+        # At 4096: Phi-4-mini (3.8B, 2500 MB) = 4246 MB, avail 4356 = 97.5% too_tight
+        # At 2048: same = 3676 MB, 84% good
+        hw = {"ram_total_mb": 8192, "ram_available_mb": 4356, "disk_free_gb": 7.3}
+        catalog = {"models": [{
+            "id": "phi-4-mini", "name": "Phi-4 Mini", "params_b": 3.8,
+            "categories": ["chat"], "quants": {"Q4_K_M": {"size_mb": 2500}},
+            "license": "MIT", "min_ram_mb": 4096,
+        }]}
+        result = hardware_fit.recommend_with_fallback(hw, catalog)
+        self.assertTrue(result["was_reduced"])
+        self.assertLess(result["context_tokens"], 4096)
+        self.assertEqual(len(result["results"]), 1)
+        self.assertIn(result["results"][0]["fit"], ("good", "marginal"))
+
+    def test_explain_no_fit_returns_actionable_text(self):
+        hw = {"ram_total_mb": 2048, "ram_available_mb": 1800, "disk_free_gb": 5}
+        catalog = {"models": []}
+        text = hardware_fit.explain_no_fit(hw, catalog)
+        self.assertIn("Available RAM", text)
+        self.assertIn("uncensored", text)
+        self.assertIn("cloud", text.lower())
+

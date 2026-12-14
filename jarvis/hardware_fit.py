@@ -191,6 +191,47 @@ def _tier_rank(tier: str) -> int:
     return {"perfect": 3, "good": 2, "marginal": 1, "too_tight": 0}.get(tier, 0)
 
 
+CONTEXTS_TO_TRY = (4096, 3072, 2048)
+
+
+def recommend_with_fallback(
+    hardware: dict,
+    catalog: dict,
+    *,
+    contexts: tuple = CONTEXTS_TO_TRY,
+    include_uncensored: bool = False,
+    task: str = "chat",
+) -> dict:
+    """Try decreasing context windows until something fits. Returns the
+    context that produced the best result, plus whether context was reduced."""
+    for ctx in contexts:
+        results = recommend(hardware, catalog, context_tokens=ctx, include_uncensored=include_uncensored, task=task)
+        if results:
+            return {
+                "context_tokens": ctx,
+                "original_context": contexts[0],
+                "was_reduced": ctx < contexts[0],
+                "results": results,
+            }
+    return {"context_tokens": None, "original_context": contexts[0], "was_reduced": False, "results": []}
+
+
+def explain_no_fit(hardware: dict, catalog: dict, *, task: str = "chat") -> str:
+    """When nothing fits, explain why and what to do."""
+    available = hardware.get("ram_available_mb") or hardware.get("ram_total_mb") or 0
+    lines = [
+        f"No models fit at any context length. Available RAM: {available} MB.",
+        "",
+        "Options:",
+        "  1. Close background apps (Chrome tabs, chat apps) to free RAM, then re-run.",
+        "  2. Try --uncensored to see smaller abliterated models (they're still "
+        "capable LLMs; 'uncensored' just means the safety refusals were removed).",
+        "  3. Use cloud-only mode: set GEMINI_API_KEY in ~/.config/jarvis/.env "
+        "(Gemini free tier: 250k tokens/min, no card).",
+    ]
+    return "\n".join(lines)
+
+
 def recommend_primary(
     hardware: dict,
     catalog: dict,
@@ -218,7 +259,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("detect", help="Print detected hardware as JSON")
     rec = sub.add_parser("recommend", help="Rank models that fit")
     rec.add_argument("--task", default="chat", choices=["chat", "code", "vision", "embedding"])
-    rec.add_argument("--context", type=int, default=4096)
+    rec.add_argument("--context", type=int, default=None, help="Force specific context (default: try 4096->3072->2048)")
     rec.add_argument("--uncensored", action="store_true", help="Include abliterated/uncensored models")
     rec.add_argument("--limit", type=int, default=5)
     sub.add_parser("catalog", help="Show catalog entries")
@@ -237,11 +278,17 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.cmd == "recommend":
         catalog = load_catalog()
-        results = recommend(hw, catalog, context_tokens=args.context, include_uncensored=args.uncensored, task=args.task)
-        if not results:
-            print("No models fit this hardware.")
+        if args.context:
+            results = recommend(hw, catalog, context_tokens=args.context, include_uncensored=args.uncensored, task=args.task)
+            payload = {"context_tokens": args.context, "was_reduced": False, "results": results}
+        else:
+            payload = recommend_with_fallback(hw, catalog, include_uncensored=args.uncensored, task=args.task)
+        if not payload["results"]:
+            print(explain_no_fit(hw, catalog, task=args.task))
             return 1
-        for i, r in enumerate(results[:args.limit], 1):
+        if payload["was_reduced"]:
+            print(f"(Reduced context from {payload['original_context']} to {payload['context_tokens']} tokens to fit this machine)\n")
+        for i, r in enumerate(payload["results"][:args.limit], 1):
             print(f"{i}. {format_recommendation(r)}  license={r['license']}")
         return 0
     parser.print_help()
