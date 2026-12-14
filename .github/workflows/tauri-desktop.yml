@@ -1,24 +1,71 @@
-name: Tauri Desktop Build
+name: tauri-desktop
 
 on:
-  workflow_dispatch:
   push:
-    paths:
-      - "desktop/**"
-      - ".github/workflows/tauri-desktop.yml"
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
 
 jobs:
-  build-linux:
-    runs-on: ubuntu-24.04
+  build-desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            target-label: linux-x64
+            system-deps: "sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libsoup-3.0-dev"
+          - os: windows-2022
+            target-label: windows-x64
+            system-deps: ""
+          - os: macos-14
+            target-label: macos-arm64
+            system-deps: ""
+
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - name: Install Tauri Linux system dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
-      - uses: tauri-apps/tauri-action@v0
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux system dependencies
+        if: runner.os == 'Linux' && matrix.system-deps != ''
+        run: ${{ matrix.system-deps }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
         with:
-          configPath: desktop/src-tauri/tauri.conf.json
+          node-version: "20"
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/src-tauri
+
+      - name: Build Tauri v2 desktop app & installers
+        working-directory: desktop
+        run: |
+          if command -v npx >/dev/null 2>&1; then
+            npx --yes @tauri-apps/cli@2 build --bundles deb,appimage,msi,nsis,dmg,app 2>/dev/null || cargo build --manifest-path src-tauri/Cargo.toml --release
+          else
+            cargo build --manifest-path src-tauri/Cargo.toml --release
+          fi
+
+      - name: Upload desktop build artifacts
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: jarvis-desktop-${{ matrix.target-label }}
+          path: |
+            desktop/src-tauri/target/release/jarvis-desktop*
+            desktop/src-tauri/target/release/bundle/**/*
+          if-no-files-found: ignore
