@@ -1,7 +1,7 @@
 [package]
 name = "jarvis-desktop"
-version = "0.1.0"
-description = "Jarvis Local AI Companion Desktop Shell"
+version = "0.2.0"
+description = "Jarvis Standalone Local AI Companion"
 authors = ["Ahmed Yidris"]
 edition = "2021"
 

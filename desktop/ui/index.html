@@ -2,17 +2,114 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <title>J.A.R.V.I.S. Shell</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>J.A.R.V.I.S. — Standalone Companion</title>
   <style>
-    body { margin: 0; background: #0b1220; color: #eef2f7; font-family: system-ui, sans-serif; display: grid; place-items: center; height: 100vh; }
-    .card { max-width: 520px; padding: 28px; border-radius: 16px; background: #121826; border: 1px solid #1e293b; text-align: center; }
-    code { color: #38bdf8; }
+    :root {
+      color-scheme: dark;
+      --bg: #0b0f17;
+      --card: #131a26;
+      --border: #223047;
+      --text: #e6edf7;
+      --muted: #8fa3bf;
+      --accent: #38bdf8;
+      --ok: #34d399;
+      --warn: #fbbf24;
+    }
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body { margin: 0; background: var(--bg); color: var(--text); display: grid; place-items: center; min-height: 100vh; padding: 20px; }
+    .panel { width: 100%; max-width: 640px; background: var(--card); border: 1px solid var(--border); border-radius: 16px; padding: 28px; box-shadow: 0 20px 50px rgba(0,0,0,0.45); }
+    h1 { margin: 0 0 6px; font-size: 1.4rem; letter-spacing: 0.04em; }
+    .sub { color: var(--muted); font-size: 0.92rem; margin-bottom: 22px; }
+    .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-bottom: 20px; }
+    .stat { background: rgba(255,255,255,0.03); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; }
+    .label { font-size: 0.75rem; text-transform: uppercase; color: var(--muted); letter-spacing: 0.05em; }
+    .val { font-size: 1.02rem; font-weight: 600; margin-top: 4px; }
+    .status-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 14px; border-radius: 10px; background: rgba(56,189,248,0.08); border: 1px solid rgba(56,189,248,0.25); margin-bottom: 18px; }
+    .badge { font-weight: 600; font-size: 0.9rem; }
+    .ok { color: var(--ok); }
+    .warn { color: var(--warn); }
+    .actions { display: flex; gap: 10px; flex-wrap: wrap; }
+    button { cursor: pointer; border: 0; border-radius: 10px; padding: 11px 16px; font-weight: 600; font-size: 0.92rem; }
+    .primary { background: var(--accent); color: #05101c; }
+    .secondary { background: #1e293b; color: var(--text); border: 1px solid var(--border); }
   </style>
 </head>
 <body>
-  <div class="card">
-    <h2>J.A.R.V.I.S. Local Engine Offline</h2>
-    <p>Start the local backend in Linux with <code>./jarvis-dashboard start</code>, then reload this window.</p>
+  <div class="panel">
+    <h1>J.A.R.V.I.S.</h1>
+    <div class="sub">Local-First Autonomous Companion · Hardware-Adaptive Runtime</div>
+    <div class="status-bar">
+      <span id="statusText" class="badge warn">Probing local hardware & runtime…</span>
+      <span id="tierBadge" class="label">—</span>
+    </div>
+    <div class="grid">
+      <div class="stat"><div class="label">Platform</div><div id="hwPlatform" class="val">—</div></div>
+      <div class="stat"><div class="label">Available / Total RAM</div><div id="hwRam" class="val">—</div></div>
+      <div class="stat"><div class="label">Fitted Local Profile</div><div id="hwModel" class="val">—</div></div>
+      <div class="stat"><div class="label">Context Window</div><div id="hwCtx" class="val">—</div></div>
+    </div>
+    <div class="actions">
+      <button id="btnStart" class="primary">Start & Open Companion</button>
+      <button id="btnRefresh" class="secondary">Re-probe Hardware</button>
+    </div>
   </div>
+  <script>
+    const invoke = window.__TAURI__?.core?.invoke;
+    let lastReport = null;
+
+    async function refresh() {
+      const statusEl = document.getElementById("statusText");
+      if (!invoke) {
+        statusEl.textContent = "Browser preview mode — connect to local runtime";
+        return;
+      }
+      try {
+        const r = await invoke("probe_system");
+        lastReport = r;
+        document.getElementById("hwPlatform").textContent = `${r.os} (${r.arch}, ${r.cpu_cores} cores)`;
+        document.getElementById("hwRam").textContent = `${r.ram_available_mb} MB / ${r.ram_total_mb} MB`;
+        document.getElementById("hwModel").textContent = r.recommended_model;
+        document.getElementById("hwCtx").textContent = `${r.recommended_context} tokens`;
+        document.getElementById("tierBadge").textContent = `TIER: ${r.profile_tier.toUpperCase()}`;
+
+        if (r.engine_reachable) {
+          statusEl.className = "badge ok";
+          statusEl.textContent = "Local Engine Ready — Redirecting…";
+          window.location.replace(r.companion_url);
+        } else {
+          statusEl.className = "badge warn";
+          statusEl.textContent = "Local Engine Standby (click Start to auto-launch)";
+        }
+      } catch (err) {
+        statusEl.className = "badge warn";
+        statusEl.textContent = `Probe error: ${err}`;
+      }
+    }
+
+    document.getElementById("btnStart").addEventListener("click", async () => {
+      const statusEl = document.getElementById("statusText");
+      if (!invoke) return;
+      statusEl.className = "badge warn";
+      statusEl.textContent = "Launching local engine…";
+      try {
+        await invoke("start_local_engine");
+        for (let i = 0; i < 12; i++) {
+          await new Promise(res => setTimeout(res, 600));
+          const r = await invoke("probe_system");
+          if (r.engine_reachable) {
+            window.location.replace(r.companion_url);
+            return;
+          }
+        }
+        statusEl.textContent = "Engine is warming up — click Start & Open Companion again in a moment.";
+      } catch (err) {
+        statusEl.textContent = `Start failed: ${err}`;
+      }
+    });
+
+    document.getElementById("btnRefresh").addEventListener("click", refresh);
+    refresh();
+  </script>
 </body>
 </html>
