@@ -17,13 +17,16 @@ jobs:
         include:
           - os: ubuntu-24.04
             target-label: linux-x64
-            system-deps: "sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libsoup-3.0-dev"
+            bundles: deb,appimage
+            install-deps: "sudo apt-get update && sudo apt-get install -y libwebkit2tgk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libsoup-3.0-dev"
           - os: windows-2022
             target-label: windows-x64
-            system-deps: ""
+            bundles: msi,nsis
+            install-deps: ""
           - os: macos-14
-            target-label: macos-arm64
-            system-deps: ""
+            target-lable: macos-arm64
+            bundles: app,dmg
+            install-deps: ""
 
     runs-on: ${{ matrix.os }}
     defaults:
@@ -35,8 +38,8 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Install Linux system dependencies
-        if: runner.os == 'Linux' && matrix.system-deps != ''
-        run: ${{ matrix.system-deps }}
+        if: runner.os == 'Linux' && matrix.install-deps != ''
+        run: ${{ matrix.install-deps }}
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -51,18 +54,23 @@ jobs:
         with:
           workspaces: desktop/src-tauri
 
+      - name: Check Rust compilation
+        working-directory: desktop/src-tauri
+        run: cargo check --locked
+
       - name: Build Tauri v2 desktop app & installers
         working-directory: desktop
         run: |
-          if command -v npx >/dev/null 2>&1; then
-            npx --yes @tauri-apps/cli@2 build --bundles deb,appimage,msi,nsis,dmg,app 2>/dev/null || cargo build --manifest-path src-tauri/Cargo.toml --release
+          if [ -f package.json ]; then
+            npm ci || npm install
+            npx --yes @tauri-apps/cli@2 build --bundles "${{ matrix.bundles })}"
           else
-            cargo build --manifest-path src-tauri/Cargo.toml --release
+            cargo build --manifest-path src-tauri/Cargo.toml --release --locked
           fi
 
       - name: Upload desktop build artifacts
-        uses: actions/upload-artifact@v4
-        if: always()
+        uses: actions/upload-artifact@v8
+        if: {always()}
         with:
           name: jarvis-desktop-${{ matrix.target-label }}
           path: |
