@@ -27,4 +27,4 @@ def test_tauri_desktop_workflow_covers_os_matrix():
     for runner in ("ubuntu-24.04", "windows-2022", "macos-15"):
         assert runner in wf
     assert "tauri-apps/cli@2" in wf
-    assert "upload-artifact@v4" in wf
+    assert "upload-artifact@v6" in wf
