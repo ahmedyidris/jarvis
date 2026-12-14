@@ -41,6 +41,7 @@ from jarvis.safety import (
     redact_text,
     sanitize_record,
 )
+from jarvis.companion_state import load_companion_state
 
 DEFAULT_DASHBOARD_HOST = "127.0.0.1"
 DEFAULT_DASHBOARD_PORT = 8765
