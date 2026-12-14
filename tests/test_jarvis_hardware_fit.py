@@ -16,16 +16,28 @@ class HardwareFitTests(unittest.TestCase):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def test_classify_fit_tiers(self):
-        self.assertEqual(hardware_fit.classify_fit(2000, 8000), "perfect")
-        self.assertEqual(hardware_fit.classify_fit(7000, 8000), "good")
-        self.assertEqual(hardware_fit.classify_fit(7800, 8000), "marginal")
-        self.assertEqual(hardware_fit.classify_fit(9000, 8000), "too_tight")
+        # thresholds: perfect <= 60%, good <= 80%, marginal <= 95%, too_tight > 95%
+        self.assertEqual(hardware_fit.classify_fit(2000, 8000), "perfect")   # 25%
+        self.assertEqual(hardware_fit.classify_fit(4800, 8000), "perfect")   # 60% boundary
+        self.assertEqual(hardware_fit.classify_fit(5000, 8000), "good")      # 62.5%
+        self.assertEqual(hardware_fit.classify_fit(6400, 8000), "good")      # 80% boundary
+        self.assertEqual(hardware_fit.classify_fit(7000, 8000), "marginal")  # 87.5%
+        self.assertEqual(hardware_fit.classify_fit(7600, 8000), "marginal")  # 95% boundary
+        self.assertEqual(hardware_fit.classify_fit(7800, 8000), "too_tight") # 97.5%
+        self.assertEqual(hardware_fit.classify_fit(9000, 8000), "too_tight") # 112.5%
 
     def test_estimate_runtime_weights_only(self):
-        # 2700 MB weights + overhead should be well above 2700
+        # 2700 MB weights, 4B params, 4K context
+        # KV: 4.0 * 1 * 300 = 1200 MB; compute: max(256, 135) = 256; python: 350
+        # Total: 2700 + 1200 + 256 + 350 = 4506
         est = hardware_fit.estimate_runtime_mb(2700, context_tokens=4096, params_b=4.0)
         self.assertGreater(est, 2700)
-        self.assertLess(est, 2700 + 2000)  # sanity upper bound
+        self.assertLess(est, 2700 + 2000)  # sanity upper bound is now valid
+
+    def test_estimate_runtime_scales_with_context(self):
+        low = hardware_fit.estimate_runtime_mb(2700, context_tokens=2048, params_b=4.0)
+        high = hardware_fit.estimate_runtime_mb(2700, context_tokens=8192, params_b=4.0)
+        self.assertLess(low, high)
 
     def test_recommend_filters_uncensored_by_default(self):
         hw = {"ram_total_mb": 8192, "ram_available_mb": 8000, "disk_free_gb": 100}

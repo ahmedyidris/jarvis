@@ -102,13 +102,13 @@ def read_gguf_size(url: str, timeout: float = 5.0) -> int | None:
 def estimate_runtime_mb(weights_mb: int, context_tokens: int, params_b: float) -> int:
     """Weights + KV cache + compute buffer + Python/CT2 overhead.
 
-    KV cache scales roughly with params × context × bytes_per_element.
-    For 4-bit weights, KV is small; for fp16 KV it's larger. We approximate
-    conservatively at 0.0002 GB per (billion params × 1000 tokens).
+    KV cache approximation: at fp16, ~300 MB per 1B params per 4K context.
+    Scales linearly with both params and context. INT8 KV halves this;
+    we use fp16 as the conservative estimate.
     """
-    kv_mb = int(params_b * (context_tokens / 1000) * 0.2 * 1024)  # ~200 MB per 1B params per 1k ctx
+    kv_mb = int(params_b * (context_tokens / 4096) * 300)
     compute_buffer_mb = max(256, int(weights_mb * 0.05))
-    python_overhead_mb = 350  # Python + CTranslate2 + tokenizer
+    python_overhead_mb = 350
     return weights_mb + kv_mb + compute_buffer_mb + python_overhead_mb
 
 
