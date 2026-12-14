@@ -404,7 +404,7 @@
             const row = document.createElement("div");
             row.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:8px;padding-top:8px;border-top:1px solid var(--border);";
             const label = document.createElement("span");
-            label.textContent = `${item.action || "action"}: ${item.detail || item._resolvedId}`;
+            label.textContent = `${item.action || "action"}: ${item.detail || item.target || item._resolvedId}`;
             const btns = document.createElement("span");
             btns.style.cssText = "display:flex;gap:6px;flex-shrink:0;";
             const okBtn = document.createElement("button");

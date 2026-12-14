@@ -61,6 +61,7 @@
       <button id="btnStart" class="primary">Start & Open Companion</button>
       <button id="btnStop" class="secondary">Stop Managed Engine</button>
       <button id="btnRefresh" class="secondary">Re-probe Hardware</button>
+      <button id="btnToggleOffline" class="secondary">Offline-First: ON</button>
     </div>
     <div id="noticeBox" class="notice"></div>
 
@@ -92,6 +93,14 @@
 
     function setNotice(msg) {
       document.getElementById("noticeBox").textContent = msg || "";
+    }
+
+    function renderOfflineToggle() {
+      const btn = document.getElementById("btnToggleOffline");
+      if (!btn) return;
+      const isOff = stateCache.offline_first !== false;
+      btn.textContent = isOff ? "Offline-First: ON" : "Offline-First: OFF";
+      btn.className = isOff ? "approve" : "reject";
     }
 
     function renderProviders() {
@@ -215,11 +224,26 @@
       } else {
         st.textContent = "Preview mode (Tauri bridge not attached) · Offline-first active";
       }
+      renderOfflineToggle();
       renderProviders();
       renderApprovals();
     }
 
     document.getElementById("btnRefresh").addEventListener("click", refreshAll);
+    document.getElementById("btnToggleOffline").addEventListener("click", async () => {
+      setNotice("");
+      const next = !(stateCache.offline_first !== false);
+      try {
+        if (invoke) {
+          stateCache = await invoke("set_offline_first", { enabled: next });
+        } else {
+          stateCache.offline_first = next;
+        }
+        renderOfflineToggle();
+      } catch (err) {
+        setNotice(String(err));
+      }
+    });
     document.getElementById("btnStart").addEventListener("click", async () => {
       setNotice("");
       if (invoke) await invoke("start_local_engine");

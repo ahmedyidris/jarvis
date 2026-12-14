@@ -317,6 +317,14 @@ fn get_companion_state() -> CompanionState {
 }
 
 #[tauri::command]
+fn set_offline_first(enabled: bool) -> Result<CompanionState, String> {
+    let mut st = load_companion_state();
+    st.offline_first = enabled;
+    save_companion_state(&st)?;
+    Ok(st)
+}
+
+#[tauri::command]
 fn set_provider_pref(provider: String, connected: bool, backup_enabled: bool) -> Result<CompanionState, String> {
     let mut st = load_companion_state();
     if connected || backup_enabled {
@@ -385,6 +393,7 @@ fn main() {
             start_local_engine,
             stop_local_engine,
             get_companion_state,
+            set_offline_first,
             set_provider_pref,
             queue_approval,
             resolve_approval,
