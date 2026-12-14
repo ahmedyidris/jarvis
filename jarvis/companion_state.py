@@ -1,0 +1,65 @@
+"""Read-only bridge for Tauri companion state (~/.config/jarvis/companion_state.json)."""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+from typing import Any
+
+
+def companion_state_path() -> Path:
+    base = os.environ.get("XDG_CONFIG_HOME")
+    if base:
+        root = Path(base)
+    else:
+        root = Path.home() / ".config"
+    return root / "jarvis" / "companion_state.json"
+
+
+def load_companion_state(path: Path | None = None) -> dict[str, Any]:
+    target = path or companion_state_path()
+    default_state: dict[str, Any] = {
+        "offline_first": True,
+        "require_login": False,
+        "providers": [
+            {"provider": "google", "connected": False, "backup_enabled": False},
+            {"provider": "apple", "connected": False, "backup_enabled": False},
+            {"provider": "microsoft", "connected": False, "backup_enabled": False},
+        ],
+        "approvals": [],
+    }
+    if not target.is_file():
+        return default_state
+    try:
+        data = json.loads(target.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            merged = dict(default_state)
+            merged.update(data)
+            return merged
+    except (OSError, json.JSONDecodeError):
+        pass
+    return default_state
+
+
+def is_offline_first(path: Path | None = None) -> bool:
+    st = load_companion_state(path)
+    return bool(st.get("offline_first", True))
+
+
+def is_provider_backup_enabled(provider: str, path: Path | None = None) -> bool:
+    st = load_companion_state(path)
+    name = (provider or "").strip().lower()
+    for p in st.get("providers") or []:
+        if isinstance(p, dict) and str(p.get("provider", "")).lower() == name:
+            return bool(p.get("connected")) and bool(p.get("backup_enabled"))
+    return False
+
+
+def has_approved_companion_action(action: str, path: Path | None = None) -> bool:
+    st = load_companion_state(path)
+    wanted = (action or "").strip()
+    for item in st.get("approvals") or []:
+        if isinstance(item, dict) and item.get("action") == wanted and item.get("status") == "approved":
+            return True
+    return False
