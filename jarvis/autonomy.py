@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from jarvis.approvals import require_or_queue
+from jarvis.companion_state import is_offline_first
 from jarvis.brain import GroqBrain
 from jarvis.config import ensure_runtime_dirs, get_path, load_config, setup_logger
 from jarvis.memory import MemoryStore
@@ -311,13 +312,17 @@ def run_daily_autonomy(
         f"Relevant Second Brain memory:\n{memory_context}"
     )
 
-    brain_res = client.ask_json(system_prompt, user_prompt, max_tokens=900)
-    if brain_res.ok and isinstance(brain_res.parsed_json, dict):
-        proposals = _normalize_proposals(brain_res.parsed_json.get("proposals"), goals, clips, date_iso, max_proposals)
-        source = f"groq:{brain_res.model}"
-    else:
+    if brain is None and is_offline_first():
         proposals = _offline_top3_proposals(goals, clips, date_iso)[:max_proposals]
-        source = "offline_fallback"
+        source = "offline_first_companion"
+    else:
+        brain_res = client.ask_json(system_prompt, user_prompt, max_tokens=900)
+        if brain_res.ok and isinstance(brain_res.parsed_json, dict):
+            proposals = _normalize_proposals(brain_res.parsed_json.get("proposals"), goals, clips, date_iso, max_proposals)
+            source = f"groq:{brain_res.model}"
+        else:
+            proposals = _offline_top3_proposals(goals, clips, date_iso)[:max_proposals]
+            source = "offline_fallback"
 
     drafts_dir = get_path(config, "data_dir") / "drafts"
     drafts_dir.mkdir(parents=True, exist_ok=True)

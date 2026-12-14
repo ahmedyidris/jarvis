@@ -15,6 +15,7 @@ import os
 from pathlib import Path
 from typing import Any, Callable
 
+from jarvis.companion_state import has_approved_companion_action, is_offline_first
 from jarvis.config import ensure_runtime_dirs, get_path, load_config
 from jarvis.diagnostics import validate_cleanable_file
 from jarvis.posts import add_post, list_posts
@@ -22,6 +23,7 @@ from jarvis.safety import append_action, assert_not_stopped, redact_text, saniti
 
 ExecutorFn = Callable[[dict[str, Any], dict[str, Any]], dict[str, Any]]
 UNIMPLEMENTED_ACTION_TYPES = ("spend_money", "send_message", "use_login")
+OUTBOUND_ACTION_TYPES = ("post_public", "spend_money", "send_message", "use_login")
 
 
 def _atomic_write_json(path: Path, payload: Any) -> None:
@@ -189,6 +191,25 @@ def execute_approved_request(
             "action_type": action_type,
             "approved_file": str(approved_path),
             "message": f"Already approved and executed: {req_id} (executor not run twice).",
+        }
+
+    if action_type in OUTBOUND_ACTION_TYPES and is_offline_first() and not has_approved_companion_action(action_type):
+        append_action(
+            action=f"executor_{action_type}",
+            risk_level="risky",
+            status="blocked_offline_first",
+            detail={"approval_id": req_id, "action_type": action_type},
+            cfg=config,
+        )
+        return {
+            "ok": False,
+            "executed": False,
+            "already_executed": False,
+            "status": "blocked_offline_first",
+            "id": req_id,
+            "action_type": action_type,
+            "approved_file": str(approved_path),
+            "message": f"Blocked {req_id}: offline_first is enabled and '{action_type}' has no approved companion action.",
         }
 
     reg = EXECUTORS if registry is None else registry
