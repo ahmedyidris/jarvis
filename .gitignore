@@ -56,3 +56,4 @@ voices/ahmed/*.flac
 voices/ahmed/*.webm
 voices/ahmed/*.aac
 build/
+desktop/src-tauri/target/

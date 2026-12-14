@@ -9,7 +9,7 @@
   "app": {
     "windows": [
       {
-        "title": "J.A.R.V.I.S. — Standalone Companion",
+        "title": "J.A.R.V.I.S. \u2014 Standalone Companion",
         "width": 1120,
         "height": 760,
         "minWidth": 420,
@@ -23,6 +23,9 @@
   },
   "bundle": {
     "active": true,
-    "targets": "all"
+    "targets": "all",
+    "icon": [
+      "icons/icon.png"
+    ]
   }
 }
