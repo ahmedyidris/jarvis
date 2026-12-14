@@ -19,7 +19,7 @@
     }
     * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
     body { margin: 0; background: var(--bg); color: var(--text); display: grid; place-items: center; min-height: 100vh; padding: 20px; }
-    .panel { width: 100%; max-width: 720px; background: var(--card); border: 1px solid var(--border); border-radius: 16px; padding: 24px; box-shadow: 0 20px 50px rgba(0,0,0,0.45); }
+    .panel { width: 100%; max-width: 740px; background: var(--card); border: 1px solid var(--border); border-radius: 16px; padding: 24px; box-shadow: 0 20px 50px rgba(0,0,0,0.45); }
     h1 { margin: 0 0 4px; font-size: 1.35rem; letter-spacing: 0.04em; }
     h2 { margin: 20px 0 10px; font-size: 0.95rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
     .sub { color: var(--muted); font-size: 0.88rem; margin-bottom: 18px; }
@@ -61,7 +61,6 @@
       <button id="btnStart" class="primary">Start & Open Companion</button>
       <button id="btnStop" class="secondary">Stop Managed Engine</button>
       <button id="btnRefresh" class="secondary">Re-probe Hardware</button>
-      <button id="btnTestApproval" class="secondary">Queue Test Approval</button>
     </div>
     <div id="noticeBox" class="notice"></div>
 
@@ -69,6 +68,12 @@
     <div id="providersBox"></div>
 
     <h2>Human-in-the-Loop Approval Queue</h2>
+    <div class="actions" style="margin-bottom: 10px;">
+      <button id="btnPresetFile" class="secondary">+ file_write</button>
+      <button id="btnPresetShell" class="secondary">+ shell_exec</button>
+      <button id="btnPresetExt" class="secondary">+ external_request</button>
+      <button id="btnClearResolved" class="secondary">Clear Resolved</button>
+    </div>
     <div id="approvalsBox"></div>
   </div>
 
@@ -170,6 +175,26 @@
       }
     }
 
+    async function queuePreset(action, target) {
+      setNotice("");
+      try {
+        if (invoke) {
+          stateCache = await invoke("queue_approval", { action, target });
+        } else {
+          stateCache.approvals.unshift({
+            id: "local-" + Date.now(),
+            action,
+            target,
+            status: "pending",
+            created_at: Math.floor(Date.now() / 1000)
+          });
+        }
+        renderApprovals();
+      } catch (err) {
+        setNotice(String(err));
+      }
+    }
+
     async function refreshAll() {
       const st = document.getElementById("statusText");
       if (invoke) {
@@ -177,8 +202,9 @@
         const eng = await invoke("get_engine_status");
         document.getElementById("hwPlatform").textContent = `${rep.os} (${rep.arch}) · ${rep.cpu_cores} cores`;
         document.getElementById("hwRam").textContent = `${rep.ram_available_mb} / ${rep.ram_total_mb} MB`;
-        const ollamaTag = rep.ollama_enabled ? "Ollama ON" : "Ollama OFF";
-        document.getElementById("hwModel").textContent = `${rep.recommended_model} · ${ollamaTag}`;
+        const ollamaCfg = rep.ollama_enabled ? "Ollama ON" : "Ollama OFF";
+        const ollamaLive = rep.ollama_reachable ? "11434 UP" : "11434 DOWN";
+        document.getElementById("hwModel").textContent = `${rep.recommended_model} · ${ollamaCfg} (${ollamaLive})`;
         document.getElementById("hwCtx").textContent = `${rep.recommended_context} tokens`;
         document.getElementById("tierBadge").textContent = `TIER: ${rep.profile_tier.toUpperCase()} · ENG: ${eng.toUpperCase()}`;
         st.textContent = rep.engine_reachable
@@ -207,18 +233,21 @@
       }
       await refreshAll();
     });
-    document.getElementById("btnTestApproval").addEventListener("click", async () => {
+    document.getElementById("btnPresetFile").addEventListener("click", () =>
+      queuePreset("file_write", "Write or modify local workspace file")
+    );
+    document.getElementById("btnPresetShell").addEventListener("click", () =>
+      queuePreset("shell_exec", "Execute local shell command")
+    );
+    document.getElementById("btnPresetExt").addEventListener("click", () =>
+      queuePreset("external_request", "Outbound network or cloud request")
+    );
+    document.getElementById("btnClearResolved").addEventListener("click", async () => {
       setNotice("");
       if (invoke) {
-        stateCache = await invoke("queue_approval", { action: "external_request", target: "Sample outbound action" });
+        stateCache = await invoke("clear_resolved_approvals");
       } else {
-        stateCache.approvals.unshift({
-          id: "local-" + Date.now(),
-          action: "external_request",
-          target: "Sample outbound action",
-          status: "pending",
-          created_at: Math.floor(Date.now() / 1000)
-        });
+        stateCache.approvals = stateCache.approvals.filter(a => a.status === "pending");
       }
       renderApprovals();
     });

@@ -25,6 +25,7 @@ struct HardwareReport {
     recommended_model: String,
     recommended_context: u32,
     engine_reachable: bool,
+    ollama_reachable: bool,
     companion_url: String,
     jarvis_root: Option<String>,
     ollama_enabled: bool,
@@ -218,6 +219,7 @@ fn probe_system() -> HardwareReport {
     let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
     let root = resolve_jarvis_root().map(|p| p.display().to_string());
     let reachable = is_port_open("127.0.0.1:8765");
+    let ollama_reachable = is_port_open("127.0.0.1:11434");
 
     HardwareReport {
         os: env::consts::OS.to_string(),
@@ -229,6 +231,7 @@ fn probe_system() -> HardwareReport {
         recommended_model: model,
         recommended_context: ctx,
         engine_reachable: reachable,
+        ollama_reachable,
         companion_url: "http://127.0.0.1:8765/companion".to_string(),
         jarvis_root: root,
         ollama_enabled,
@@ -339,7 +342,7 @@ fn set_provider_pref(provider: String, connected: bool, backup_enabled: bool) ->
 #[tauri::command]
 fn queue_approval(action: String, target: String) -> Result<CompanionState, String> {
     let mut st = load_companion_state();
-    let id = format!("appr-{}", now_ts());
+    let id = format!("appr-{}-{}", action, now_ts());
     st.approvals.insert(0, ApprovalItem {
         id,
         action,
@@ -363,6 +366,14 @@ fn resolve_approval(id: String, approve: bool) -> Result<CompanionState, String>
     Ok(st)
 }
 
+#[tauri::command]
+fn clear_resolved_approvals() -> Result<CompanionState, String> {
+    let mut st = load_companion_state();
+    st.approvals.retain(|a| a.status == "pending");
+    save_companion_state(&st)?;
+    Ok(st)
+}
+
 fn main() {
     tauri::Builder::default()
         .manage(EngineState {
@@ -376,7 +387,8 @@ fn main() {
             get_companion_state,
             set_provider_pref,
             queue_approval,
-            resolve_approval
+            resolve_approval,
+            clear_resolved_approvals
         ])
         .run(tauri::generate_context!())
         .expect("error while running Jarvis Companion");
