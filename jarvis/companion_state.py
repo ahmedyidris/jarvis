@@ -97,3 +97,14 @@ def decide_companion_approval(
     tmp.write_text(json.dumps(st, indent=2) + "\n", encoding="utf-8")
     tmp.replace(target)
     return {"ok": True, "status": norm, "approval": updated, "companion_state": st}
+
+
+def set_companion_offline_first(enabled: bool, path: Path | None = None) -> dict[str, Any]:
+    target = path or companion_state_path()
+    st = load_companion_state(target)
+    st["offline_first"] = bool(enabled)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(st, indent=2) + "\n", encoding="utf-8")
+    tmp.replace(target)
+    return {"ok": True, "offline_first": st["offline_first"], "companion_state": st}

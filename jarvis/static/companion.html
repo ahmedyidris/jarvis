@@ -360,6 +360,25 @@
       return headers;
     }
 
+    let lastOfflineFirst = true;
+
+    async function toggleCompanionOfflineFirst() {
+      try {
+        const resp = await fetch("/api/companion_state/offline_first", {
+          method: "POST",
+          headers: getDashboardHeaders({ "Content-Type": "application/json" }),
+          body: JSON.stringify({ enabled: !lastOfflineFirst })
+        });
+        if (!resp.ok) {
+          alert(`Toggle failed (HTTP ${resp.status}). Ensure dashboard token is set.`);
+          return;
+        }
+        await refreshCompanionState();
+      } catch (_) {
+        alert("Unable to reach dashboard to toggle offline-first mode.");
+      }
+    }
+
     async function decideCompanionApproval(id, decision) {
       try {
         const resp = await fetch("/api/companion_state/decide", {
@@ -389,7 +408,14 @@
         }
         const payload = await resp.json();
         const st = payload.companion_state || {};
-        const offline = st.offline_first !== false ? "ON" : "OFF";
+        lastOfflineFirst = st.offline_first !== false;
+        const offline = lastOfflineFirst ? "ON" : "OFF";
+        const offBtn = document.getElementById("companionOfflineBtn");
+        if (offBtn) {
+          offBtn.textContent = `Offline-First: ${offline}`;
+          offBtn.style.borderColor = lastOfflineFirst ? "#22c55e" : "#ef4444";
+          offBtn.style.color = lastOfflineFirst ? "#bbf7d0" : "#fecaca";
+        }
         const providers = Array.isArray(st.providers) ? st.providers : [];
         const enabledProvs = providers.filter((x) => x && (x.connected || x.backup_enabled)).length;
         const approvals = Array.isArray(st.approvals) ? st.approvals : [];
@@ -435,7 +461,10 @@
     });
 </script>
     <div style="margin: 12px 0; padding: 10px 12px; border: 1px solid var(--border); border-radius: 12px; background: rgba(15, 23, 42, 0.7); font-size: 0.85rem; color: var(--muted);">
-      <div id="companionStateBar">Companion state: loading…</div>
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+        <div id="companionStateBar">Companion state: loading…</div>
+        <button id="companionOfflineBtn" type="button" onclick="toggleCompanionOfflineFirst()" style="padding:4px 10px;border-radius:8px;border:1px solid #22c55e;background:rgba(15,23,42,0.9);color:#bbf7d0;cursor:pointer;font-size:0.8rem;">Offline-First: ON</button>
+      </div>
       <div id="companionApprovalsList"></div>
     </div>
 </body>

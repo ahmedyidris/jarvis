@@ -41,7 +41,7 @@ from jarvis.safety import (
     redact_text,
     sanitize_record,
 )
-from jarvis.companion_state import decide_companion_approval, load_companion_state
+from jarvis.companion_state import decide_companion_approval, load_companion_state, set_companion_offline_first
 
 DEFAULT_DASHBOARD_HOST = "127.0.0.1"
 DEFAULT_DASHBOARD_PORT = 8765
@@ -502,6 +502,22 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                 )
             code = 404 if status_tag == "not_found" else (400 if not res.get("ok") else 200)
             self._send_json(code, res)
+            return
+
+        if path == "/api/companion_state/offline_first":
+            if "enabled" not in body or not isinstance(body.get("enabled"), bool):
+                self._send_json(400, {"ok": False, "error": "Boolean 'enabled' field is required."})
+                return
+            enabled = bool(body["enabled"])
+            res = set_companion_offline_first(enabled)
+            append_action(
+                action="companion_offline_first",
+                risk_level="safe_local",
+                status="ok",
+                detail={"offline_first": enabled},
+                cfg=cfg,
+            )
+            self._send_json(200, res)
             return
 
         if path == "/api/stop":

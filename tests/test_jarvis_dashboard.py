@@ -65,8 +65,14 @@ class WebDashboardApiTests(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = Path(tempfile.mkdtemp(prefix="jarvis_dash_test_"))
         self.cfg = _temp_cfg(self.tmp)
+        self._orig_xdg = os.environ.get("XDG_CONFIG_HOME")
+        os.environ["XDG_CONFIG_HOME"] = str(self.tmp / "xdg")
 
     def tearDown(self) -> None:
+        if self._orig_xdg is None:
+            os.environ.pop("XDG_CONFIG_HOME", None)
+        else:
+            os.environ["XDG_CONFIG_HOME"] = self._orig_xdg
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def test_token_generation_permissions_and_env_template(self) -> None:
@@ -623,6 +629,35 @@ class CompanionStateApiTests(unittest.TestCase):
             by_id = {item["id"]: item["status"] for item in res_get["companion_state"]["approvals"]}
             self.assertEqual(by_id["comp_app_1"], "approved")
             self.assertEqual(by_id["comp_app_2"], "rejected")
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
+
+    def test_companion_state_offline_first_toggle(self) -> None:
+        token = "jdb_test_offline_token_7890"
+        server = web_dashboard.create_dashboard_server(
+            self.cfg,
+            host="127.0.0.1",
+            port=0,
+            token=token,
+            logger=setup_logger("test.dash.offline", self.tmp / "logs" / "off.log"),
+        )
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+        thread.start()
+        base = f"http://127.0.0.1:{server.server_port}"
+        auth_h = {"Authorization": f"Bearer {token}"}
+        try:
+            code_u, _ = _http_json(base + "/api/companion_state/offline_first", method="POST", body={"enabled": False})
+            self.assertEqual(code_u, 401)
+            code_bad, _ = _http_json(base + "/api/companion_state/offline_first", method="POST", body={"enabled": "yes"}, headers=auth_h)
+            self.assertEqual(code_bad, 400)
+            code_off, res_off = _http_json(base + "/api/companion_state/offline_first", method="POST", body={"enabled": False}, headers=auth_h)
+            self.assertEqual(code_off, 200)
+            self.assertFalse(res_off["offline_first"])
+            code_on, res_on = _http_json(base + "/api/companion_state/offline_first", method="POST", body={"enabled": True}, headers=auth_h)
+            self.assertEqual(code_on, 200)
+            self.assertTrue(res_on["offline_first"])
         finally:
             server.shutdown()
             server.server_close()
