@@ -40,6 +40,7 @@
     .reject { background: rgba(248,113,113,0.16); color: var(--bad); border: 1px solid rgba(248,113,113,0.4); }
     .card-box { border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; background: rgba(255,255,255,0.02); margin-bottom: 8px; }
     .small { font-size: 0.8rem; color: var(--muted); }
+    .notice { margin-top: 10px; font-size: 0.84rem; color: var(--warn); min-height: 18px; }
   </style>
 </head>
 <body>
@@ -53,16 +54,18 @@
     <div class="grid">
       <div class="stat"><div class="label">Platform</div><div id="hwPlatform" class="val">—</div></div>
       <div class="stat"><div class="label">Available / Total RAM</div><div id="hwRam" class="val">—</div></div>
-      <div class="stat"><div class="label">Fitted Local Profile</div><div id="hwModel" class="val">—</div></div>
+      <div class="stat"><div class="label">Local Model / Ollama</div><div id="hwModel" class="val">—</div></div>
       <div class="stat"><div class="label">Context Window</div><div id="hwCtx" class="val">—</div></div>
     </div>
     <div class="actions">
       <button id="btnStart" class="primary">Start & Open Companion</button>
+      <button id="btnStop" class="secondary">Stop Managed Engine</button>
       <button id="btnRefresh" class="secondary">Re-probe Hardware</button>
       <button id="btnTestApproval" class="secondary">Queue Test Approval</button>
     </div>
+    <div id="noticeBox" class="notice"></div>
 
-    <h2>Optional Cloud Sign-In & Backup (Off by Default)</h2>
+    <h2>Optional Cloud Sign-In & Backup (Off by Default · Approval Required)</h2>
     <div id="providersBox"></div>
 
     <h2>Human-in-the-Loop Approval Queue</h2>
@@ -81,6 +84,10 @@
       ],
       approvals: []
     };
+
+    function setNotice(msg) {
+      document.getElementById("noticeBox").textContent = msg || "";
+    }
 
     function renderProviders() {
       const box = document.getElementById("providersBox");
@@ -132,38 +139,51 @@
     }
 
     async function toggleProvider(provider, connected, backupEnabled) {
-      if (invoke) {
-        stateCache = await invoke("set_provider_pref", { provider, connected, backupEnabled });
-      } else {
-        stateCache.providers = stateCache.providers.map(p =>
-          p.provider === provider ? { ...p, connected, backup_enabled: connected ? backupEnabled : false } : p
-        );
+      setNotice("");
+      try {
+        if (invoke) {
+          stateCache = await invoke("set_provider_pref", { provider, connected, backupEnabled });
+        } else {
+          stateCache.providers = stateCache.providers.map(p =>
+            p.provider === provider ? { ...p, connected, backup_enabled: connected ? backupEnabled : false } : p
+          );
+        }
+        renderProviders();
+      } catch (err) {
+        setNotice(String(err));
       }
-      renderProviders();
     }
 
     async function decide(id, approve) {
-      if (invoke) {
-        stateCache = await invoke("resolve_approval", { id, approve });
-      } else {
-        stateCache.approvals = stateCache.approvals.map(a =>
-          a.id === id ? { ...a, status: approve ? "approved" : "rejected" } : a
-        );
+      setNotice("");
+      try {
+        if (invoke) {
+          stateCache = await invoke("resolve_approval", { id, approve });
+        } else {
+          stateCache.approvals = stateCache.approvals.map(a =>
+            a.id === id ? { ...a, status: approve ? "approved" : "rejected" } : a
+          );
+        }
+        renderApprovals();
+      } catch (err) {
+        setNotice(String(err));
       }
-      renderApprovals();
     }
 
     async function refreshAll() {
       const st = document.getElementById("statusText");
       if (invoke) {
         const rep = await invoke("probe_system");
+        const eng = await invoke("get_engine_status");
         document.getElementById("hwPlatform").textContent = `${rep.os} (${rep.arch}) · ${rep.cpu_cores} cores`;
         document.getElementById("hwRam").textContent = `${rep.ram_available_mb} / ${rep.ram_total_mb} MB`;
-        document.getElementById("hwModel").textContent = rep.recommended_model;
+        const ollamaTag = rep.ollama_enabled ? "Ollama ON" : "Ollama OFF";
+        document.getElementById("hwModel").textContent = `${rep.recommended_model} · ${ollamaTag}`;
         document.getElementById("hwCtx").textContent = `${rep.recommended_context} tokens`;
+        document.getElementById("tierBadge").textContent = `TIER: ${rep.profile_tier.toUpperCase()} · ENG: ${eng.toUpperCase()}`;
         st.textContent = rep.engine_reachable
           ? "Local engine reachable on 127.0.0.1:8765 (Offline-first active)"
-          : "Offline-first ready · Local engine stopped";
+          : `Offline-first ready · Engine status: ${eng}`;
         st.className = rep.engine_reachable ? "badge ok" : "badge warn";
         stateCache = await invoke("get_companion_state");
       } else {
@@ -175,16 +195,26 @@
 
     document.getElementById("btnRefresh").addEventListener("click", refreshAll);
     document.getElementById("btnStart").addEventListener("click", async () => {
+      setNotice("");
       if (invoke) await invoke("start_local_engine");
       await refreshAll();
     });
-    document.getElementById("btnTestApproval").addEventListener("click", async () => {
+    document.getElementById("btnStop").addEventListener("click", async () => {
+      setNotice("");
       if (invoke) {
-        stateCache = await invoke("queue_approval", { action: "external_tool", target: "Sample outbound action" });
+        const res = await invoke("stop_local_engine");
+        setNotice(`Engine stop result: ${res}`);
+      }
+      await refreshAll();
+    });
+    document.getElementById("btnTestApproval").addEventListener("click", async () => {
+      setNotice("");
+      if (invoke) {
+        stateCache = await invoke("queue_approval", { action: "external_request", target: "Sample outbound action" });
       } else {
         stateCache.approvals.unshift({
           id: "local-" + Date.now(),
-          action: "external_tool",
+          action: "external_request",
           target: "Sample outbound action",
           status: "pending",
           created_at: Math.floor(Date.now() / 1000)

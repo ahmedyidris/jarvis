@@ -27,6 +27,8 @@ struct HardwareReport {
     engine_reachable: bool,
     companion_url: String,
     jarvis_root: Option<String>,
+    ollama_enabled: bool,
+    configured_model: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -78,12 +80,28 @@ fn now_ts() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()
 }
 
-fn state_file_path() -> PathBuf {
-    let base = env::var("XDG_CONFIG_HOME")
+fn config_dir() -> PathBuf {
+    env::var("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .or_else(|_| env::var("HOME").map(|h| PathBuf::from(h).join(".config")))
-        .unwrap_or_else(|_| PathBuf::from("."));
-    base.join("jarvis").join("companion_state.json")
+        .unwrap_or_else(|_| PathBuf::from("."))
+        .join("jarvis")
+}
+
+fn read_brain_config() -> (bool, Option<String>) {
+    let cfg_path = config_dir().join("config.json");
+    if let Ok(raw) = fs::read_to_string(cfg_path) {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
+            let enabled = v["brain"]["ollama_enabled"].as_bool().unwrap_or(false);
+            let model = v["brain"]["ollama_model"].as_str().map(|s| s.to_string());
+            return (enabled, model);
+        }
+    }
+    (false, None)
+}
+
+fn state_file_path() -> PathBuf {
+    config_dir().join("companion_state.json")
 }
 
 fn load_companion_state() -> CompanionState {
@@ -105,6 +123,10 @@ fn save_companion_state(st: &CompanionState) -> Result<(), String> {
     }
     let json = serde_json::to_string_pretty(st).map_err(|e| e.to_string())?;
     fs::write(&p, json).map_err(|e| e.to_string())
+}
+
+fn has_approved_action(st: &CompanionState, action: &str) -> bool {
+    st.approvals.iter().any(|a| a.action == action && a.status == "approved")
 }
 
 fn detect_ram_mb() -> (u64, u64) {
@@ -129,15 +151,30 @@ fn detect_ram_mb() -> (u64, u64) {
     (4096, 2048)
 }
 
-fn select_profile(avail_mb: u64) -> (&'static str, &'static str, u32) {
+fn select_profile(avail_mb: u64, configured_model: Option<&str>) -> (&'static str, String, u32) {
+    if let Some(m) = configured_model {
+        if !m.trim().is_empty() {
+            let tier = if avail_mb >= 10240 {
+                "heavy"
+            } else if avail_mb >= 5120 {
+                "standard"
+            } else if avail_mb >= 3072 {
+                "light"
+            } else {
+                "ultra_light"
+            };
+            let ctx = if avail_mb >= 5120 { 4096 } else { 2048 };
+            return (tier, format!("{m} (configured)"), ctx);
+        }
+    }
     if avail_mb >= 10240 {
-        ("heavy", "Qwen 7B / 8B (Q4_K_M)", 4096)
+        ("heavy", "Qwen 7B / 8B (Q4_K_M)".to_string(), 4096)
     } else if avail_mb >= 5120 {
-        ("standard", "Artemis 4B / Phi-4-mini (Q4_K_M)", 4096)
+        ("standard", "Artemis 4B / Phi-4-mini (Q4_K_M)".to_string(), 4096)
     } else if avail_mb >= 3072 {
-        ("light", "Phi-4-mini / Qwen 3B (Q4_K_M, reduced ctx)", 2048)
+        ("light", "Phi-4-mini / Qwen 3B (Q4_K_M, reduced ctx)".to_string(), 2048)
     } else {
-        ("ultra_light", "Qwen 1.5B / SmolLM2 (Q4_K_M) + Optional Cloud", 2048)
+        ("ultra_light", "Qwen 1.5B / SmolLM2 (Q4_K_M) + Optional Cloud".to_string(), 2048)
     }
 }
 
@@ -176,7 +213,8 @@ fn is_port_open(addr: &str) -> bool {
 #[tauri::command]
 fn probe_system() -> HardwareReport {
     let (total_mb, avail_mb) = detect_ram_mb();
-    let (tier, model, ctx) = select_profile(avail_mb);
+    let (ollama_enabled, configured_model) = read_brain_config();
+    let (tier, model, ctx) = select_profile(avail_mb, configured_model.as_deref());
     let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
     let root = resolve_jarvis_root().map(|p| p.display().to_string());
     let reachable = is_port_open("127.0.0.1:8765");
@@ -188,11 +226,38 @@ fn probe_system() -> HardwareReport {
         ram_total_mb: total_mb,
         ram_available_mb: avail_mb,
         profile_tier: tier.to_string(),
-        recommended_model: model.to_string(),
+        recommended_model: model,
         recommended_context: ctx,
         engine_reachable: reachable,
         companion_url: "http://127.0.0.1:8765/companion".to_string(),
         jarvis_root: root,
+        ollama_enabled,
+        configured_model,
+    }
+}
+
+#[tauri::command]
+fn get_engine_status(state: State<EngineState>) -> Result<String, String> {
+    let mut guard = state.child.lock().map_err(|e| e.to_string())?;
+    let managed_running = if let Some(child) = guard.as_mut() {
+        match child.try_wait() {
+            Ok(Some(_)) => {
+                *guard = None;
+                false
+            }
+            Ok(None) => true,
+            Err(_) => false,
+        }
+    } else {
+        false
+    };
+    let port_open = is_port_open("127.0.0.1:8765");
+    if port_open {
+        Ok("reachable".to_string())
+    } else if managed_running {
+        Ok("starting".to_string())
+    } else {
+        Ok("stopped".to_string())
     }
 }
 
@@ -233,6 +298,17 @@ fn start_local_engine(state: State<EngineState>) -> Result<String, String> {
 }
 
 #[tauri::command]
+fn stop_local_engine(state: State<EngineState>) -> Result<String, String> {
+    let mut guard = state.child.lock().map_err(|e| e.to_string())?;
+    if let Some(mut child) = guard.take() {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Ok("stopped".to_string());
+    }
+    Ok("not_managed".to_string())
+}
+
+#[tauri::command]
 fn get_companion_state() -> CompanionState {
     load_companion_state()
 }
@@ -240,6 +316,11 @@ fn get_companion_state() -> CompanionState {
 #[tauri::command]
 fn set_provider_pref(provider: String, connected: bool, backup_enabled: bool) -> Result<CompanionState, String> {
     let mut st = load_companion_state();
+    if connected || backup_enabled {
+        if !has_approved_action(&st, "external_request") {
+            return Err("Approval required: approve 'external_request' in the queue before enabling cloud/external sync.".to_string());
+        }
+    }
     let mut found = false;
     for p in &mut st.providers {
         if p.provider == provider {
@@ -289,7 +370,9 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             probe_system,
+            get_engine_status,
             start_local_engine,
+            stop_local_engine,
             get_companion_state,
             set_provider_pref,
             queue_approval,
