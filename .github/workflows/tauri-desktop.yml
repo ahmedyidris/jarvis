@@ -3,6 +3,9 @@ name: tauri-desktop
 on:
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build-desktop:
     strategy:
@@ -62,12 +65,32 @@ jobs:
             cargo build --manifest-path src-tauri/Cargo.toml --release --locked
           fi
 
-      - name: Upload desktop build artifacts
-        uses: actions/upload-artifact@v6
-        if: ${{ always() }}
-        with:
-          name: jarvis-desktop-${{ matrix.target-label }}
-          path: |
-            desktop/src-tauri/target/release/jarvis-desktop*
-            desktop/src-tauri/target/release/bundle/**/*
-          if-no-files-found: ignore
+      - name: Upload installers to GitHub Release
+        if: ${{ success() }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: desktop-latest
+          TARGET_LABEL: ${{ matrix.target-label }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          FILES=()
+          while IFS= read -r -d '' f; do
+            FILES+=("$f")
+          done < <(find desktop/src-tauri/target/release/bundle -type f \( -name "*.deb" -o -name "*.AppImage" -o -name "*.msi" -o -name "*.exe" -o -name "*.dmg" -o -name "*.app.tar.gz" -o -name "*.sig" \) -print0 2>/dev/null || true)
+
+          if [ "${#FILES[@]}" -eq 0 ]; then
+            echo "No bundle files found under desktop/src-tauri/target/release/bundle"
+            exit 0
+          fi
+
+          for attempt in 1 2 3; do
+            if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+              break
+            fi
+            gh release create "$TAG" --repo "$REPO" \
+              --title "Jarvis Desktop (${TAG})" \
+              --notes "Automated Tauri v2 desktop builds (${TAG})." >/dev/null 2>&1 || sleep 2
+          done
+
+          gh release upload "$TAG" "${FILES[@]}" --repo "$REPO" --clobber
