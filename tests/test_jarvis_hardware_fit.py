@@ -58,10 +58,11 @@ class HardwareFitTests(unittest.TestCase):
         self.assertEqual(len(results), 2)
 
     def test_recommend_prefers_larger_quant_at_same_tier(self):
-        # 8000 MB available, both fit "perfect" (well below 60% threshold is 4800).
-        # 2700 MB weights → required ~3600 MB; 3100 MB weights → required ~4000 MB.
-        # Both should be perfect; larger (3100) wins.
-        hw = {"ram_total_mb": 8192, "ram_available_mb": 8000, "disk_free_gb": 100}
+        # Need both quants in "perfect" tier (<= 60% of available) so larger wins.
+        # Q4_K_M: 2700 + 1200 + 256 + 350 = 4506 MB
+        # Q5_K_M: 3100 + 1200 + 256 + 350 = 4906 MB
+        # At 10000 MB available: 45% and 49% — both perfect. Q5_K_M wins.
+        hw = {"ram_total_mb": 12288, "ram_available_mb": 10000, "disk_free_gb": 100}
         catalog = {"models": [{
             "id": "dual", "name": "Dual", "params_b": 4.0, "categories": ["chat"],
             "quants": {"Q4_K_M": {"size_mb": 2700}, "Q5_K_M": {"size_mb": 3100}},
@@ -69,6 +70,18 @@ class HardwareFitTests(unittest.TestCase):
         }]}
         results = hardware_fit.recommend(hw, catalog)
         self.assertEqual(results[0]["quant"], "Q5_K_M")
+
+    def test_smaller_quant_wins_when_larger_is_different_tier(self):
+        # At 8000 MB: Q4_K_M=4506 (56%, perfect), Q5_K_M=4906 (61%, good)
+        # Perfect beats good, so smaller quant wins despite worse quality
+        hw = {"ram_total_mb": 8192, "ram_available_mb": 8000, "disk_free_gb": 100}
+        catalog = {"models": [{
+            "id": "dual", "name": "Dual", "params_b": 4.0, "categories": ["chat"],
+            "quants": {"Q4_K_M": {"size_mb": 2700}, "Q5_K_M": {"size_mb": 3100}},
+            "license": "MIT",
+        }]}
+        results = hardware_fit.recommend(hw, catalog)
+        self.assertEqual(results[0]["quant"], "Q4_K_M")
 
     def test_recommend_skips_too_tight(self):
         hw = {"ram_total_mb": 4096, "ram_available_mb": 3500, "disk_free_gb": 50}
