@@ -1,0 +1,199 @@
+{
+  "schema_version": "jarvis.model_catalog.v1",
+  "models": [
+    {
+      "id": "qwen3.5-4b",
+      "name": "Qwen 3.5 4B",
+      "params_b": 4.0,
+      "categories": [
+        "chat",
+        "code"
+      ],
+      "license": "Apache-2.0",
+      "uncensored": false,
+      "min_ram_mb": 4096,
+      "quants": {
+        "Q4_K_M": {
+          "size_mb": 2700,
+          "url": "https://huggingface.co/turintech/qwen3.5-4b-artemis/resolve/main/qwen3.5-4b-artemis-Q4_K_M.gguf",
+          "ollama": "turintech/qwen3.5-4b-artemis:q4_k_m"
+        },
+        "Q5_K_M": {
+          "size_mb": 3100,
+          "url": ""
+        }
+      }
+    },
+    {
+      "id": "qwen3.5-9b",
+      "name": "Qwen 3.5 9B",
+      "params_b": 9.0,
+      "categories": [
+        "chat",
+        "code"
+      ],
+      "license": "Apache-2.0",
+      "uncensored": false,
+      "min_ram_mb": 8192,
+      "quants": {
+        "Q4_K_M": {
+          "size_mb": 5800,
+          "url": ""
+        },
+        "Q5_K_M": {
+          "size_mb": 6800,
+          "url": ""
+        }
+      }
+    },
+    {
+      "id": "llama-3.1-8b",
+      "name": "Llama 3.1 8B Instruct",
+      "params_b": 8.0,
+      "categories": [
+        "chat",
+        "code"
+      ],
+      "license": "Llama-Community",
+      "uncensored": false,
+      "min_ram_mb": 8192,
+      "quants": {
+        "Q4_K_M": {
+          "size_mb": 4900,
+          "url": ""
+        },
+        "Q5_K_M": {
+          "size_mb": 5600,
+          "url": ""
+        }
+      }
+    },
+    {
+      "id": "llama-3.1-8b-abliterated",
+      "name": "Llama 3.1 8B Abliterated",
+      "params_b": 8.0,
+      "categories": [
+        "chat",
+        "code"
+      ],
+      "license": "Llama-Community",
+      "uncensored": true,
+      "min_ram_mb": 8192,
+      "quants": {
+        "Q4_K_M": {
+          "size_mb": 4900,
+          "url": ""
+        }
+      }
+    },
+    {
+      "id": "phi-4-mini",
+      "name": "Phi-4 Mini (3.8B)",
+      "params_b": 3.8,
+      "categories": [
+        "chat"
+      ],
+      "license": "MIT",
+      "uncensored": false,
+      "min_ram_mb": 4096,
+      "quants": {
+        "Q4_K_M": {
+          "size_mb": 2500,
+          "url": ""
+        }
+      }
+    },
+    {
+      "id": "phi-4-14b",
+      "name": "Phi-4 14B",
+      "params_b": 14.0,
+      "categories": [
+        "chat",
+        "code"
+      ],
+      "license": "MIT",
+      "uncensored": false,
+      "min_ram_mb": 12288,
+      "quants": {
+        "Q4_K_M": {
+          "size_mb": 9100,
+          "url": ""
+        }
+      }
+    },
+    {
+      "id": "gemma-4-e4b",
+      "name": "Gemma 4 E4B",
+      "params_b": 4.0,
+      "categories": [
+        "chat",
+        "vision"
+      ],
+      "license": "Apache-2.0",
+      "uncensored": false,
+      "min_ram_mb": 8192,
+      "quants": {
+        "Q4_0": {
+          "size_mb": 5150,
+          "url": ""
+        }
+      }
+    },
+    {
+      "id": "qwen3.6-27b-abliterated",
+      "name": "Qwen 3.6 27B Abliterated",
+      "params_b": 27.0,
+      "categories": [
+        "chat"
+      ],
+      "license": "Apache-2.0",
+      "uncensored": true,
+      "min_ram_mb": 24576,
+      "quants": {
+        "Q4_K_M": {
+          "size_mb": 16500,
+          "url": ""
+        },
+        "Q5_K_M": {
+          "size_mb": 19500,
+          "url": ""
+        }
+      }
+    },
+    {
+      "id": "lfm2.5-1.2b-heretic",
+      "name": "LFM2.5 1.2B Heretic (edge)",
+      "params_b": 1.2,
+      "categories": [
+        "chat"
+      ],
+      "license": "Apache-2.0",
+      "uncensored": true,
+      "min_ram_mb": 2048,
+      "quants": {
+        "IQ4_XS": {
+          "size_mb": 750,
+          "url": ""
+        }
+      }
+    },
+    {
+      "id": "gpt-oss-20b",
+      "name": "GPT-OSS 20B (MoE, 3.6B active)",
+      "params_b": 20.0,
+      "categories": [
+        "chat",
+        "code"
+      ],
+      "license": "Apache-2.0",
+      "uncensored": false,
+      "min_ram_mb": 16384,
+      "quants": {
+        "MXFP4": {
+          "size_mb": 12800,
+          "url": ""
+        }
+      }
+    }
+  ]
+}
