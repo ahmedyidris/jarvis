@@ -15,7 +15,7 @@ import os
 from pathlib import Path
 from typing import Any, Callable
 
-from jarvis.companion_state import has_approved_companion_action, is_offline_first
+from jarvis.companion_state import companion_state_path, has_approved_companion_action, is_offline_first
 from jarvis.config import ensure_runtime_dirs, get_path, load_config
 from jarvis.diagnostics import validate_cleanable_file
 from jarvis.posts import add_post, list_posts
@@ -193,7 +193,16 @@ def execute_approved_request(
             "message": f"Already approved and executed: {req_id} (executor not run twice).",
         }
 
-    if action_type in OUTBOUND_ACTION_TYPES and is_offline_first() and not has_approved_companion_action(action_type):
+    reg = EXECUTORS if registry is None else registry
+    executor = reg.get(action_type)
+
+    if (
+        executor is not None
+        and action_type in OUTBOUND_ACTION_TYPES
+        and companion_state_path().is_file()
+        and is_offline_first()
+        and not has_approved_companion_action(action_type)
+    ):
         append_action(
             action=f"executor_{action_type}",
             risk_level="risky",
@@ -211,9 +220,6 @@ def execute_approved_request(
             "approved_file": str(approved_path),
             "message": f"Blocked {req_id}: offline_first is enabled and '{action_type}' has no approved companion action.",
         }
-
-    reg = EXECUTORS if registry is None else registry
-    executor = reg.get(action_type)
     if executor is None:
         data["status"] = "approved_no_executor"
         _atomic_write_json(approved_path, data)
