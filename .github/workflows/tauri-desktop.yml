@@ -18,13 +18,13 @@ jobs:
           - os: ubuntu-24.04
             target-label: linux-x64
             bundles: deb,appimage
-            install-deps: "sudo apt-get update && sudo apt-get install -y libwebkit2tgk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libsoup-3.0-dev"
+            install-deps: "sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libsoup-3.0-dev"
           - os: windows-2022
             target-label: windows-x64
             bundles: msi,nsis
             install-deps: ""
           - os: macos-14
-            target-lable: macos-arm64
+            target-label: macos-arm64
             bundles: app,dmg
             install-deps: ""
 
@@ -63,14 +63,14 @@ jobs:
         run: |
           if [ -f package.json ]; then
             npm ci || npm install
-            npx --yes @tauri-apps/cli@2 build --bundles "${{ matrix.bundles })}"
+            npx --yes @tauri-apps/cli@2 build --bundles "${{ matrix.bundles }}"
           else
             cargo build --manifest-path src-tauri/Cargo.toml --release --locked
           fi
 
       - name: Upload desktop build artifacts
-        uses: actions/upload-artifact@v8
-        if: {always()}
+        uses: actions/upload-artifact@v7
+        if: always()
         with:
           name: jarvis-desktop-${{ matrix.target-label }}
           path: |
