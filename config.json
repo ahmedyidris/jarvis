@@ -31,7 +31,7 @@
       }
     },
     "ollama_enabled": true,
-    "ollama_model": "qwen3.5:4b",
+    "ollama_model": "turintech/qwen3.5-4b-artemis:q4_k_m",
     "ollama_timeout_seconds": 90
   },
   "clips": {
