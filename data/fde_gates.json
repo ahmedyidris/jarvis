@@ -1,0 +1,35 @@
+{
+  "gates": [
+    {
+      "id": "domain_email",
+      "name": "Business domain email (tech@yourdomain.com)",
+      "status": "not_started",
+      "blocking": [
+        "cyberx",
+        "caisec27"
+      ],
+      "action": "Register a domain, then Cloudflare Email Routing to forward tech@... to your Gmail. ~$10/yr. OR ask a friend for a subdomain. Required before CyberX (Mar 23) and CAISEC (Apr 19)."
+    },
+    {
+      "id": "linkedin_headline",
+      "name": "LinkedIn headline updated to FDE positioning",
+      "status": "not_started",
+      "blocking": [],
+      "action": "Update to: 'Forward Deployed AI & Security Engineer | Senior Multi-OS Support (macOS, Linux, iOS, ChromeOS) | Industrial Maintenance (CNA-Q) | Flight & Travel AI Automation'"
+    },
+    {
+      "id": "demo_video",
+      "name": "90-second English demo video",
+      "status": "not_started",
+      "blocking": [],
+      "action": "Screen recording: pip install on fresh venv -> jarvis-diag bundle -> kill API keys -> Artemis answers in 1.6s. Upload to LinkedIn + GitHub."
+    },
+    {
+      "id": "case_studies",
+      "name": "Three FDE case study documents",
+      "status": "not_started",
+      "blocking": [],
+      "action": "Write: (1) Multi-OS IT Support FDE, (2) Travel & Flight Pricing FDE, (3) Industrial Maintenance & OT Security FDE. ~1000 words each + diagram."
+    }
+  ]
+}

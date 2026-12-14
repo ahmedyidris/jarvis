@@ -1,0 +1,128 @@
+{
+  "events": [
+    {
+      "id": "itida_gigs",
+      "name": "ITIDA Gigs + Creativa membership",
+      "date_start": "2026-12-15",
+      "date_end": "2026-12-17",
+      "location": "Online + Cairo",
+      "url": "https://itida.gov.eg/English/Programs/itida-gigs-freelancing-program",
+      "format": "hybrid",
+      "tier": "foundational"
+    },
+    {
+      "id": "devsecops_crash",
+      "name": "DevSecOps crash course",
+      "date_start": "2026-12-15",
+      "date_end": "2026-12-17",
+      "location": "Online",
+      "url": "https://dev.events/AF/EG/Cairo/security",
+      "format": "online",
+      "tier": "learning"
+    },
+    {
+      "id": "iccscc27",
+      "name": "ICCSCC 2027 (Cybersecurity & Cloud)",
+      "date_start": "2027-01-09",
+      "date_end": "2027-01-10",
+      "location": "Cairo",
+      "format": "in_person",
+      "tier": "learning"
+    },
+    {
+      "id": "icaidset27",
+      "name": "ICAIDSET 2027 (AI & Data Science)",
+      "date_start": "2027-01-11",
+      "date_end": "2027-01-13",
+      "location": "Cairo",
+      "format": "hybrid",
+      "tier": "learning"
+    },
+    {
+      "id": "icltdg27",
+      "name": "ICLTDG 2027 + GCHRCLI (Legal & Governance)",
+      "date_start": "2027-01-13",
+      "date_end": "2027-01-13",
+      "location": "Cairo",
+      "format": "in_person",
+      "tier": "learning"
+    },
+    {
+      "id": "linux_security",
+      "name": "Linux Security Summits (eBPF + Security)",
+      "date_start": "2027-01-20",
+      "date_end": "2027-01-27",
+      "location": "Online",
+      "format": "online",
+      "tier": "learning"
+    },
+    {
+      "id": "aisec_global",
+      "name": "AI-SEC Global Virtual Summit",
+      "date_start": "2027-02-13",
+      "date_end": "2027-02-13",
+      "location": "Online",
+      "format": "online",
+      "tier": "learning"
+    },
+    {
+      "id": "cairo_dreamin27",
+      "name": "Cairo Dreamin' 2027 (CRM)",
+      "date_start": "2027-02-20",
+      "date_end": "2027-02-20",
+      "location": "Cairo",
+      "format": "in_person",
+      "tier": "learning"
+    },
+    {
+      "id": "cyberx",
+      "name": "CyberX Egypt (IT/OT + AI Security)",
+      "date_start": "2027-03-23",
+      "date_end": "2027-03-23",
+      "location": "New Cairo",
+      "url": "https://egypt.cyberxglobal.com",
+      "format": "in_person",
+      "tier": "strategic"
+    },
+    {
+      "id": "caisec27",
+      "name": "CAISEC '27 + MEA AI Summit (flagship)",
+      "date_start": "2027-04-19",
+      "date_end": "2027-04-20",
+      "location": "St Regis, New Capital",
+      "url": "https://caisec.org/plan-your-visit",
+      "format": "in_person",
+      "tier": "flagship"
+    },
+    {
+      "id": "itc_egypt27",
+      "name": "ITC-Egypt 2027 + Innovation Competition",
+      "date_start": "2027-07-26",
+      "date_end": "2027-07-29",
+      "location": "New Capital",
+      "url": "https://itc-egypt-adc.org",
+      "format": "hybrid",
+      "tier": "learning"
+    },
+    {
+      "id": "techne_summit27",
+      "name": "Techne Summit 2027",
+      "date_start": "2027-09-25",
+      "date_end": "2027-09-26",
+      "location": "Giza + Alexandria",
+      "url": "https://technesummit.com",
+      "format": "in_person",
+      "tier": "startup"
+    },
+    {
+      "id": "cairoict27",
+      "name": "Cairo ICT 2027 (Innovation Arena)",
+      "date_start": "2027-11-07",
+      "date_end": "2027-11-10",
+      "location": "EIEC, New Cairo",
+      "url": "https://cairoict.com",
+      "format": "in_person",
+      "tier": "flagship"
+    }
+  ]
+}
