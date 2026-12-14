@@ -352,6 +352,36 @@
     if ("serviceWorker" in navigator) {
       navigator.serviceWorker.register("/sw.js").catch(() => {});
     }
-  </script>
+  
+    async function refreshCompanionState() {
+      const bar = document.getElementById("companionStateBar");
+      if (!bar) return;
+      try {
+        const tok = (window.JARVIS_TOKEN || localStorage.getItem("jarvis_dashboard_token") || "").trim();
+        const headers = {};
+        if (tok) headers["Authorization"] = "Bearer " + tok;
+        const resp = await fetch("/api/companion_state", { headers });
+        if (!resp.ok) {
+          bar.textContent = `Companion state: HTTP ${resp.status}`;
+          return;
+        }
+        const payload = await resp.json();
+        const st = payload.companion_state || {};
+        const offline = st.offline_first !== false ? "ON" : "OFF";
+        const providers = Array.isArray(st.providers) ? st.providers : [];
+        const enabledProvs = providers.filter((x) => x && (x.connected || x.backup_enabled)).length;
+        const approvals = Array.isArray(st.approvals) ? st.approvals : [];
+        const pending = approvals.filter((a) => a && a.status === "pending").length;
+        const approved = approvals.filter((a) => a && a.status === "approved").length;
+        bar.textContent = `Offline-First: ${offline} · Cloud/Backup Active: ${enabledProvs}/${providers.length} · Approvals: ${pending} pending, ${approved} approved`;
+      } catch (_) {
+        bar.textContent = "Companion state: unavailable";
+      }
+    }
+    refreshCompanionState();
+</script>
+    <div id="companionStateBar" style="margin: 12px 0; padding: 10px 12px; border: 1px solid var(--border); border-radius: 12px; background: rgba(15, 23, 42, 0.7); font-size: 0.85rem; color: var(--muted);">
+      Companion state: loading…
+    </div>
 </body>
 </html>
