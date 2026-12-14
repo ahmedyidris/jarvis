@@ -41,7 +41,7 @@ from jarvis.safety import (
     redact_text,
     sanitize_record,
 )
-from jarvis.companion_state import load_companion_state
+from jarvis.companion_state import decide_companion_approval, load_companion_state
 
 DEFAULT_DASHBOARD_HOST = "127.0.0.1"
 DEFAULT_DASHBOARD_PORT = 8765
@@ -484,6 +484,23 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
             res = approvals.reject_request(req_id, cfg=cfg, actor="dashboard")
             status_tag = res.get("status")
             code = 404 if status_tag == "not_found" else (400 if status_tag == "invalid_id" else 200)
+            self._send_json(code, res)
+            return
+
+        if path == "/api/companion_state/decide":
+            app_id = str(body.get("id") or "").strip()
+            decision = str(body.get("decision") or "").strip().lower()
+            res = decide_companion_approval(app_id, decision)
+            status_tag = res.get("status")
+            if res.get("ok"):
+                append_action(
+                    action=f"companion_approval_{decision}",
+                    risk_level="safe_local",
+                    status="ok",
+                    detail={"id": app_id, "decision": decision},
+                    cfg=cfg,
+                )
+            code = 404 if status_tag == "not_found" else (400 if not res.get("ok") else 200)
             self._send_json(code, res)
             return
 

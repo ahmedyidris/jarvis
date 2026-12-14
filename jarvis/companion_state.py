@@ -63,3 +63,37 @@ def has_approved_companion_action(action: str, path: Path | None = None) -> bool
         if isinstance(item, dict) and item.get("action") == wanted and item.get("status") == "approved":
             return True
     return False
+
+
+def decide_companion_approval(
+    approval_id: str,
+    decision: str,
+    path: Path | None = None,
+) -> dict[str, Any]:
+    target = path or companion_state_path()
+    wanted_id = (approval_id or "").strip()
+    norm = (decision or "").strip().lower()
+    if norm not in ("approved", "rejected"):
+        return {"ok": False, "status": "invalid_decision", "error": "Decision must be approved or rejected."}
+    if not wanted_id:
+        return {"ok": False, "status": "invalid_id", "error": "Approval id is required."}
+    st = load_companion_state(target)
+    approvals = st.get("approvals")
+    if not isinstance(approvals, list):
+        return {"ok": False, "status": "not_found", "error": f"Companion approval '{wanted_id}' not found."}
+    updated = None
+    for idx, item in enumerate(approvals):
+        if not isinstance(item, dict):
+            continue
+        cand = str(item.get("id") or f"idx_{idx}")
+        if cand == wanted_id:
+            item["status"] = norm
+            updated = dict(item)
+            break
+    if updated is None:
+        return {"ok": False, "status": "not_found", "error": f"Companion approval '{wanted_id}' not found."}
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(st, indent=2) + "\n", encoding="utf-8")
+    tmp.replace(target)
+    return {"ok": True, "status": norm, "approval": updated, "companion_state": st}
