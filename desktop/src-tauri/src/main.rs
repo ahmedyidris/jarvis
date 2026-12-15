@@ -423,26 +423,19 @@ fn start_native_mic(state: State<EngineState>) -> Result<String, String> {
     let wav_path = "/tmp/jarvis_mic.wav";
     let _ = std::fs::remove_file(wav_path);
 
-    let child = if Command::new("parecord")
+    let child = match Command::new("parecord")
         .args(["--format=s16le", "--rate=16000", "--channels=1", "--file-format=wav", wav_path])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .is_ok()
     {
-        Command::new("parecord")
-            .args(["--format=s16le", "--rate=16000", "--channels=1", "--file-format=wav", wav_path])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|e| format!("parecord failed: {e}"))?
-    } else {
-        Command::new("arecord")
+        Ok(c) => c,
+        Err(_) => Command::new("arecord")
             .args(["-f", "S16_LE", "-r", "16000", "-c", "1", wav_path])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
-            .map_err(|e| format!("arecord failed: {e}"))?
+            .map_err(|e| format!("arecord failed: {e}"))?,
     };
 
     *guard = Some(child);
