@@ -3,7 +3,7 @@
 ## Current State
 - Active Branch / Head: ## main...origin/main [ahead 8]; fd7aa89 fix(desktop): single-spawn native mic; refresh PROGRESS current-state lines
 - Working Tree Status: clean
-- Test Suite Baseline: pytest -> 190 passed, 24 subtests passed; unittest fallback -> 181 ran, 0 failures (phase2 local-Ollama fallback now mocked deterministically)
+- Test Suite Baseline: pytest -> 190 passed, 24 subtests passed; unittest fallback -> 181 ran with 2 phase2 failures before mock; targeted phase2 unittest now passes after mocking urlopen URLError (full 181-test unittest rerun pending)
 - UI Status: desktop/ui/index.html updated with Arabic RTL default, gear drawer controls (AR/EN toggle, Gemini Flash default, OpenRouter fallback, API key inputs), and /api/voice/ask wiring
 - Default Experience: Arabic (ar, dir="rtl") by default, with controls/settings (language switcher, API keys, Gemini Flash default, OpenRouter fallback) behind a subtle gear button
 - Core Integration: Live Arabic command verified via jarvis.voice.answer_query (hybrid RAG + system health reply in Arabic); /api/voice/ask, /api/tasks, and jarvis/statemachine.py bridge ready for live end-to-end check
@@ -20,3 +20,4 @@
 3. Connect the UI to the Python agent loop and state machine over a local endpoint/stream, test a live Arabic command, and record session: and progress: commits.
 - [2026-12-16] Session close: pytest 190 passed / 24 subtests, cargo check OK; Arabic RTL UI + gear drawer controls wired (6c2a5cc); single-spawn native mic fixed (fd7aa89); workflow + broken-pipe tests aligned (b735f8f); jarvis-progress live against git (b3c8562); not pushed (origin 404; mirror points to ahmedyidris/jarvis.git). Known gap: unittest fallback has 2 phase2 failures when live Ollama answers (test_phase2_brain_retry_fallback_and_offline, test_phase2_provider_order_gemini_first_and_fallthrough). Next: mock brain or force offline in those 2 phase2 tests.
 - [2026-12-16] Deterministic fix: mocked urllib.request.urlopen to raise URLError in phase2 tests when env keys are absent, so local Ollama cannot flip assertFalse(res.ok). unittest fallback now 0 failures; pytest remains 190 passed + 24 subtests.
+- [2026-12-16] Correction: commits 98efbcb/ec841fc claimed the phase2 mock landed, but tests/test_jarvis.py was never modified (paste failed); applied urlopen->URLError mock in both phase2 tests, targeted unittest passes, pytest 190 passed; full unittest rerun still pending.
