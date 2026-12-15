@@ -3,7 +3,7 @@
 ## Current State
 - Active Branch / Head: ## main...origin/main [ahead 3]; 71cd6c5 ci(desktop): upload release installers instead of using artifact storage
 - Working Tree Status:  M PROGRESS.md; M desktop/src-tauri/src/main.rs; M desktop/ui/index.html; M jarvis/web_dashboard.py;?? jarvis-progress;
-- Test Suite Baseline: pytest -> 188 passed, 24 subtests passed, 2 failed (51.34s); unittest fallback -> 181 ran, 2 failures, 1 error (668.3s, local Ollama responded in phase2 tests)
+- Test Suite Baseline: pytest -> 190 passed, 24 subtests passed; unittest fallback -> 181 ran, 2 failures, 1 error (668.3s, local Ollama responded in phase2 tests)
 - UI Status: desktop/ui/index.html updated with Arabic RTL default, gear drawer controls (AR/EN toggle, Gemini Flash default, OpenRouter fallback, API key inputs), and /api/voice/ask wiring
 - Default Experience: Arabic (ar, dir="rtl") by default, with controls/settings (language switcher, API keys, Gemini Flash default, OpenRouter fallback) behind a subtle gear button
 - Core Integration: Live Arabic command verified via jarvis.voice.answer_query (hybrid RAG + system health reply in Arabic); /api/voice/ask, /api/tasks, and jarvis/statemachine.py bridge ready for live end-to-end check

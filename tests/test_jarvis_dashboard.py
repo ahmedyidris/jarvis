@@ -501,6 +501,7 @@ class WebDashboardApiTests(unittest.TestCase):
         h = DashboardRequestHandler.__new__(DashboardRequestHandler)
         h.send_response = h.send_header = lambda *a: None
         h.end_headers = lambda: None
+        h.headers = {}
         class _Dead: write = lambda self, b: (_ for _ in ()).throw(BrokenPipeError(32, "Broken pipe"))
         h.wfile = _Dead(); h._send_json(200, {"ok": True})
         self.assertTrue(h.close_connection)
