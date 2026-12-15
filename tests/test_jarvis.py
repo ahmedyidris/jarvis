@@ -120,7 +120,9 @@ class JarvisTestSuite(unittest.TestCase):
         brain = GroqBrain(self.cfg, logger=logger)
 
         with mock.patch.dict(os.environ, {}, clear=True):
-            res = brain.chat([{"role": "user", "content": "hi"}])
+            with mock.patch("urllib.request.urlopen",
+                            side_effect=urllib.error.URLError("offline")):
+                res = brain.chat([{"role": "user", "content": "hi"}])
             self.assertFalse(res.ok)
             self.assertTrue(res.offline)
 
@@ -360,7 +362,9 @@ class JarvisTestSuite(unittest.TestCase):
 
         # 5. Both keys absent -> local/offline fallback without crashing.
         with mock.patch.dict(os.environ, {}, clear=True):
-            res_local = brain.chat([{"role": "user", "content": "hi"}])
+            with mock.patch("urllib.request.urlopen",
+                            side_effect=urllib.error.URLError("offline")):
+                res_local = brain.chat([{"role": "user", "content": "hi"}])
         self.assertFalse(res_local.ok)
         self.assertTrue(res_local.offline)
         self.assertEqual(res_local.provider, "local")
