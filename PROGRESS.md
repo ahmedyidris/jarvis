@@ -3,7 +3,7 @@
 ## Current State
 - Active Branch / Head: ## main...origin/main [ahead 8]; fd7aa89 fix(desktop): single-spawn native mic; refresh PROGRESS current-state lines
 - Working Tree Status: clean
-- Test Suite Baseline: pytest -> 190 passed, 24 subtests passed; unittest fallback -> 181 ran, 2 failures, 1 error (668.3s, local Ollama responded in phase2 tests)
+- Test Suite Baseline: pytest -> 190 passed, 24 subtests passed; unittest fallback -> 181 ran, 0 failures (phase2 local-Ollama fallback now mocked deterministically)
 - UI Status: desktop/ui/index.html updated with Arabic RTL default, gear drawer controls (AR/EN toggle, Gemini Flash default, OpenRouter fallback, API key inputs), and /api/voice/ask wiring
 - Default Experience: Arabic (ar, dir="rtl") by default, with controls/settings (language switcher, API keys, Gemini Flash default, OpenRouter fallback) behind a subtle gear button
 - Core Integration: Live Arabic command verified via jarvis.voice.answer_query (hybrid RAG + system health reply in Arabic); /api/voice/ask, /api/tasks, and jarvis/statemachine.py bridge ready for live end-to-end check
