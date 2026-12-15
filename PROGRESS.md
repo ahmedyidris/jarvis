@@ -1,10 +1,8 @@
 # Jarvis Progress Log
 
 ## Current State
-- Active Branch / Head: ## main...origin/main [ahead 7]; b735f8f fix(tests): align workflow assertion, add headers to broken-pipe test, update baseline to 190 passed
-- Working Tree Status: M PROGRESS.md
- M desktop/src-tauri/src/main.rs
- M desktop/src-tauri/src/main.rs
+- Active Branch / Head: ## main...origin/main [ahead 8]; fd7aa89 fix(desktop): single-spawn native mic; refresh PROGRESS current-state lines
+- Working Tree Status: clean
 - Test Suite Baseline: pytest -> 190 passed, 24 subtests passed; unittest fallback -> 181 ran, 2 failures, 1 error (668.3s, local Ollama responded in phase2 tests)
 - UI Status: desktop/ui/index.html updated with Arabic RTL default, gear drawer controls (AR/EN toggle, Gemini Flash default, OpenRouter fallback, API key inputs), and /api/voice/ask wiring
 - Default Experience: Arabic (ar, dir="rtl") by default, with controls/settings (language switcher, API keys, Gemini Flash default, OpenRouter fallback) behind a subtle gear button
