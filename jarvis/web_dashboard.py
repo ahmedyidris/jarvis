@@ -270,6 +270,25 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
             rendered = str(format)
         self.server.logger.info("HTTP %s %s", self.client_address[0], redact_text(rendered))
 
+    def _send_cors_headers(self) -> None:
+        origin = (self.headers.get("Origin") or "").strip()
+        allow_origin = ""
+        if origin in ("http://tauri.localhost", "https://tauri.localhost", "tauri://localhost") or origin.startswith(("http://127.0.0.1", "http://localhost")):
+            allow_origin = origin
+        elif not origin:
+            allow_origin = "*"
+        if allow_origin:
+            self.send_header("Access-Control-Allow-Origin", allow_origin)
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+            self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type")
+            self.send_header("Vary", "Origin")
+
+    def do_OPTIONS(self) -> None:
+        self.send_response(204)
+        self._send_cors_headers()
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
     def _send_json(self, code: int, payload: Any) -> None:
         clean = sanitize_record(payload, preserve_home=True)
         raw = (json.dumps(clean, ensure_ascii=False) + "\n").encode("utf-8")
@@ -279,6 +298,7 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(raw)))
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
+            self._send_cors_headers()
             self.end_headers()
             self.wfile.write(raw)
         except (BrokenPipeError, ConnectionResetError):

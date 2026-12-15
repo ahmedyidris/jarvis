@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+echo "=== LAST COMMIT ==="
+git log -1 --oneline || echo "No git commits yet"
+
+echo ""
+echo "=== CURRENT STATE (FIRST 7 LINES) ==="
+if [[ -f PROGRESS.md ]]; then
+  awk '
+    /^## Current State/ { in_sec=1; next }
+    /^## / && in_sec { exit }
+    in_sec && NF { print; if (++count == 7) exit }
+  ' PROGRESS.md
+else
+  echo "PROGRESS.md not found"
+fi

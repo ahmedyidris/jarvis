@@ -12,6 +12,7 @@ use tauri::State;
 
 struct EngineState {
     child: Mutex<Option<Child>>,
+    mic_child: Mutex<Option<Child>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -382,10 +383,123 @@ fn clear_resolved_approvals() -> Result<CompanionState, String> {
     Ok(st)
 }
 
+#[tauri::command]
+fn get_dashboard_token() -> String {
+    if let Ok(tok) = std::env::var("JARVIS_DASHBOARD_TOKEN") {
+        let t = tok.trim().to_string();
+        if !t.is_empty() {
+            return t;
+        }
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        let env_path = PathBuf::from(home).join(".config/jarvis/.env");
+        if let Ok(content) = std::fs::read_to_string(env_path) {
+            for line in content.lines() {
+                let s = line.trim();
+                if s.starts_with('#') {
+                    continue;
+                }
+                if let Some(rest) = s.strip_prefix("JARVIS_DASHBOARD_TOKEN=") {
+                    return rest.trim().trim_matches('"').trim_matches('\'').to_string();
+                }
+            }
+        }
+    }
+    String::new()
+}
+
+#[tauri::command]
+fn start_native_mic(state: State<EngineState>) -> Result<String, String> {
+    let mut guard = state.mic_child.lock().map_err(|e| e.to_string())?;
+    if let Some(existing) = guard.as_mut() {
+        match existing.try_wait() {
+            Ok(None) => return Ok("already_recording".to_string()),
+            _ => {
+                *guard = None;
+            }
+        }
+    }
+
+    let wav_path = "/tmp/jarvis_mic.wav";
+    let _ = std::fs::remove_file(wav_path);
+
+    let child = if Command::new("parecord")
+        .args(["--format=s16le", "--rate=16000", "--channels=1", "--file-format=wav", wav_path])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .is_ok()
+    {
+        Command::new("parecord")
+            .args(["--format=s16le", "--rate=16000", "--channels=1", "--file-format=wav", wav_path])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("parecord failed: {e}"))?
+    } else {
+        Command::new("arecord")
+            .args(["-f", "S16_LE", "-r", "16000", "-c", "1", wav_path])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("arecord failed: {e}"))?
+    };
+
+    *guard = Some(child);
+    Ok("recording".to_string())
+}
+
+fn encode_base64_std(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(((input.len() + 2) / 3) * 4);
+    let mut i = 0;
+    while i + 3 <= input.len() {
+        let n = ((input[i] as u32) << 16) | ((input[i + 1] as u32) << 8) | (input[i + 2] as u32);
+        out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
+        out.push(TABLE[((n >> 6) & 0x3f) as usize] as char);
+        out.push(TABLE[(n & 0x3f) as usize] as char);
+        i += 3;
+    }
+    let rem = input.len() - i;
+    if rem == 1 {
+        let n = (input[i] as u32) << 16;
+        out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
+        out.push('=');
+        out.push('=');
+    } else if rem == 2 {
+        let n = ((input[i] as u32) << 16) | ((input[i + 1] as u32) << 8);
+        out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
+        out.push(TABLE[((n >> 6) & 0x3f) as usize] as char);
+        out.push('=');
+    }
+    out
+}
+
+#[tauri::command]
+fn stop_native_mic(state: State<EngineState>) -> Result<String, String> {
+    let mut guard = state.mic_child.lock().map_err(|e| e.to_string())?;
+    if let Some(mut child) = guard.take() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    std::thread::sleep(Duration::from_millis(120));
+    let wav_path = "/tmp/jarvis_mic.wav";
+    let bytes = std::fs::read(wav_path).map_err(|e| format!("Failed reading recorded audio: {e}"))?;
+    let _ = std::fs::remove_file(wav_path);
+    if bytes.len() < 64 {
+        return Err("Recorded audio clip was empty".to_string());
+    }
+    Ok(encode_base64_std(&bytes))
+}
+
 fn main() {
     tauri::Builder::default()
         .manage(EngineState {
             child: Mutex::new(None),
+            mic_child: Mutex::new(None),
         })
         .invoke_handler(tauri::generate_handler![
             probe_system,
@@ -397,7 +511,10 @@ fn main() {
             set_provider_pref,
             queue_approval,
             resolve_approval,
-            clear_resolved_approvals
+            clear_resolved_approvals,
+            get_dashboard_token,
+            start_native_mic,
+            stop_native_mic
         ])
         .run(tauri::generate_context!())
         .expect("error while running Jarvis Companion");

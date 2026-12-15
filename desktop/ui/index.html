@@ -1,282 +1,527 @@
 <!doctype html>
-<html lang="en">
+<html lang="ar" dir="rtl">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>J.A.R.V.I.S. — Standalone Companion</title>
+  <title>J.A.R.V.I.S.</title>
   <style>
     :root {
       color-scheme: dark;
-      --bg: #0b0f17;
-      --card: #131a26;
-      --border: #223047;
-      --text: #e6edf7;
-      --muted: #8fa3bf;
-      --accent: #38bdf8;
+      --bg: #070c14;
+      --panel: #0d1624;
+      --card: #122033;
+      --border: #1e3a5f;
+      --text: #e6f2ff;
+      --muted: #7fa2c7;
+      --cyan: #38bdf8;
       --ok: #34d399;
       --warn: #fbbf24;
       --bad: #f87171;
     }
     * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
-    body { margin: 0; background: var(--bg); color: var(--text); display: grid; place-items: center; min-height: 100vh; padding: 20px; }
-    .panel { width: 100%; max-width: 740px; background: var(--card); border: 1px solid var(--border); border-radius: 16px; padding: 24px; box-shadow: 0 20px 50px rgba(0,0,0,0.45); }
-    h1 { margin: 0 0 4px; font-size: 1.35rem; letter-spacing: 0.04em; }
-    h2 { margin: 20px 0 10px; font-size: 0.95rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
-    .sub { color: var(--muted); font-size: 0.88rem; margin-bottom: 18px; }
-    .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-bottom: 16px; }
-    .stat { background: rgba(255,255,255,0.03); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; }
-    .label { font-size: 0.72rem; text-transform: uppercase; color: var(--muted); letter-spacing: 0.05em; }
-    .val { font-size: 0.98rem; font-weight: 600; margin-top: 3px; }
-    .status-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 12px; border-radius: 10px; background: rgba(56,189,248,0.08); border: 1px solid rgba(56,189,248,0.25); margin-bottom: 14px; }
-    .badge { font-weight: 600; font-size: 0.88rem; }
-    .ok { color: var(--ok); }
-    .warn { color: var(--warn); }
-    .bad { color: var(--bad); }
-    .actions, .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
-    button { cursor: pointer; border: 0; border-radius: 8px; padding: 8px 12px; font-weight: 600; font-size: 0.84rem; }
-    .primary { background: var(--accent); color: #05101c; }
-    .secondary { background: #1e293b; color: var(--text); border: 1px solid var(--border); }
+    body {
+      margin: 0;
+      background: radial-gradient(circle at 50% 0%, rgba(56, 189, 248, 0.12), transparent 55%), var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+      padding: 16px;
+      overflow-y: auto;
+    }
+    .app {
+      max-width: 780px;
+      margin: 0 auto;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .top { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+    .brand { display: flex; align-items: center; gap: 12px; }
+    .arc {
+      width: 32px; height: 32px; border-radius: 50%;
+      border: 2px solid var(--cyan);
+      box-shadow: 0 0 12px rgba(56, 189, 248, 0.5);
+      display: grid; place-items: center;
+    }
+    .arc::after { content: ""; width: 10px; height: 10px; border-radius: 50%; background: var(--cyan); }
+    h1 { margin: 0; font-size: 1.2rem; letter-spacing: 0.14em; color: var(--cyan); }
+    .sub { font-size: 0.75rem; color: var(--muted); }
+    .pill { font-size: 0.76rem; font-weight: 600; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--border); background: var(--card); color: var(--warn); }
+    .pill.ok { color: var(--ok); border-color: rgba(52,211,153,0.4); }
+    .pill.bad { color: var(--bad); border-color: rgba(248,113,113,0.4); }
+    .bar { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; justify-content: space-between; }
+    select, input[type="text"] {
+      background: var(--bg); color: var(--text); border: 1px solid var(--border);
+      border-radius: 10px; padding: 9px 12px; font-size: 0.88rem; outline: none;
+    }
+    select:focus, input[type="text"]:focus { border-color: var(--cyan); }
+    .chat {
+      min-height: 290px; max-height: 55vh; overflow-y: auto;
+      background: #050911; border: 1px solid var(--border); border-radius: 12px;
+      padding: 14px; display: flex; flex-direction: column; gap: 10px;
+    }
+    .msg { max-width: 85%; padding: 10px 14px; border-radius: 12px; line-height: 1.45; font-size: 0.92rem; white-space: pre-wrap; word-break: break-word; }
+    .msg.user { align-self: flex-end; background: rgba(56,189,248,0.15); border: 1px solid rgba(56,189,248,0.35); }
+    .msg.jarvis { align-self: flex-start; background: var(--card); border: 1px solid rgba(56,189,248,0.22); }
+    .msg.sys { align-self: center; color: var(--muted); font-size: 0.8rem; padding: 4px 8px; }
+    .composer { display: flex; gap: 8px; align-items: center; }
+    .composer input[type="text"] { flex: 1; padding: 11px 13px; font-size: 0.94rem; }
+    button { cursor: pointer; border: 0; border-radius: 10px; padding: 10px 14px; font-weight: 600; font-size: 0.85rem; }
+    .send { background: var(--cyan); color: #04101d; }
+    .mic { background: #16263b; color: var(--text); border: 1px solid var(--border); }
+    .mic.rec { background: rgba(248,113,113,0.22); color: var(--bad); border-color: rgba(248,113,113,0.55); }
+    .ghost { background: transparent; color: var(--muted); border: 1px solid var(--border); padding: 7px 11px; font-size: 0.8rem; }
+    .drawer { display: none; background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 14px; gap: 10px; flex-direction: column; }
+    .drawer.open { display: flex; }
+    .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; justify-content: space-between; }
+    .small { font-size: 0.8rem; color: var(--muted); }
+    .secondary { background: #16263b; color: var(--text); border: 1px solid var(--border); }
     .approve { background: rgba(52,211,153,0.16); color: var(--ok); border: 1px solid rgba(52,211,153,0.4); }
     .reject { background: rgba(248,113,113,0.16); color: var(--bad); border: 1px solid rgba(248,113,113,0.4); }
-    .card-box { border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; background: rgba(255,255,255,0.02); margin-bottom: 8px; }
-    .small { font-size: 0.8rem; color: var(--muted); }
-    .notice { margin-top: 10px; font-size: 0.84rem; color: var(--warn); min-height: 18px; }
+    .card { border: 1px solid var(--border); border-radius: 10px; padding: 9px 11px; background: rgba(0,0,0,0.18); }
+  
+    .settings-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; }
+    .field { display: flex; flex-direction: column; gap: 4px; font-size: 0.78rem; color: var(--muted); }
+    .field input, .field select { padding: 7px 9px; border-radius: 8px; }
+
   </style>
 </head>
 <body>
-  <div class="panel">
-    <h1>J.A.R.V.I.S.</h1>
-    <div class="sub">Local-First Autonomous Companion · No Login Required · Approval-Gated Actions</div>
-    <div class="status-bar">
-      <span id="statusText" class="badge warn">Probing local hardware & runtime…</span>
-      <span id="tierBadge" class="label">OFFLINE-FIRST READY</span>
+  <div class="app">
+    <div class="top">
+      <div class="brand">
+        <div class="arc"></div>
+        <div>
+          <h1>J.A.R.V.I.S.</h1>
+          <div class="sub">Local-First Companion</div>
+        </div>
+      </div>
+      <span id="statusPill" class="pill">Checking…</span>
     </div>
-    <div class="grid">
-      <div class="stat"><div class="label">Platform</div><div id="hwPlatform" class="val">—</div></div>
-      <div class="stat"><div class="label">Available / Total RAM</div><div id="hwRam" class="val">—</div></div>
-      <div class="stat"><div class="label">Local Model / Ollama</div><div id="hwModel" class="val">—</div></div>
-      <div class="stat"><div class="label">Context Window</div><div id="hwCtx" class="val">—</div></div>
-    </div>
-    <div class="actions">
-      <button id="btnStart" class="primary">Start & Open Companion</button>
-      <button id="btnStop" class="secondary">Stop Managed Engine</button>
-      <button id="btnRefresh" class="secondary">Re-probe Hardware</button>
-      <button id="btnToggleOffline" class="secondary">Offline-First: ON</button>
-    </div>
-    <div id="noticeBox" class="notice"></div>
 
-    <h2>Optional Cloud Sign-In & Backup (Off by Default · Approval Required)</h2>
-    <div id="providersBox"></div>
-
-    <h2>Human-in-the-Loop Approval Queue</h2>
-    <div class="actions" style="margin-bottom: 10px;">
-      <button id="btnPresetFile" class="secondary">+ file_write</button>
-      <button id="btnPresetShell" class="secondary">+ shell_exec</button>
-      <button id="btnPresetExt" class="secondary">+ external_request</button>
-      <button id="btnClearResolved" class="secondary">Clear Resolved</button>
+    <div class="bar">
+      <div class="row">
+        <label for="voiceSelect" class="small">Voice:</label>
+        <select id="voiceSelect">
+          <option value="bm_george" selected>British / Alfred (bm_george)</option>
+          <option value="bm_fable">Old Brit / Elder (bm_fable)</option>
+          <option value="am_adam">Albert / Classic (am_adam)</option>
+          <option value="ahmed-clone-ar">Ahmed Clone — AR (ahmed-clone-ar)</option>
+          <option value="ar_JO-kareem-medium">Arabic Male (ar_JO-kareem-medium)</option>
+          <option value="auto">Auto</option>
+        </select>
+      </div>
+      <div class="row">
+        <label class="small" style="display:flex;align-items:center;gap:5px;cursor:pointer;">
+          <input id="chkSpeak" type="checkbox" checked /> Voice reply
+        </label>
+        <button id="btnDrawer" type="button" class="ghost">Controls</button>
+      </div>
     </div>
-    <div id="approvalsBox"></div>
+
+    <div id="chatBox" class="chat">
+      <div class="msg jarvis">Good evening, sir. All local systems are online and ready.</div>
+    </div>
+
+    <form id="chatForm" class="composer">
+      <input id="msgInput" type="text" placeholder="Message J.A.R.V.I.S.…" autocomplete="off" />
+      <button id="btnMic" type="button" class="mic">Voice</button>
+      <button id="btnSend" type="submit" class="send">Send</button>
+    </form>
+
+    <div id="drawer" class="drawer">
+      <div class="row">
+        <div>
+          <div id="hwSummary" class="small">Hardware: —</div>
+          <div id="modelSummary" class="small">Model: —</div>
+        </div>
+        <div class="row">
+          <button id="btnStartEngine" type="button" class="secondary">Start Engine</button>
+          <button id="btnStopEngine" type="button" class="secondary">Stop Engine</button>
+          <button id="btnToggleOffline" type="button" class="approve">Offline-First: ON</button>
+        </div>
+      </div>
+      <div class="settings-grid">
+        <label class="field">
+          <span id="lblLang">اللغة / Language</span>
+          <select id="langSelect">
+            <option value="ar" selected>العربية (AR)</option>
+            <option value="en">English (EN)</option>
+          </select>
+        </label>
+        <label class="field">
+          <span id="lblPrimaryModel">الافتراضي / Primary</span>
+          <select id="primaryModelSelect">
+            <option value="gemini-flash" selected>Gemini Flash (Default)</option>
+            <option value="openrouter-fallback">OpenRouter (Fallback)</option>
+          </select>
+        </label>
+        <label class="field">
+          <span id="lblFallbackModel">الاحتياطي / Fallback</span>
+          <select id="fallbackModelSelect">
+            <option value="openrouter" selected>OpenRouter</option>
+            <option value="gemini-flash">Gemini Flash</option>
+          </select>
+        </label>
+      </div>
+      <div class="settings-grid">
+        <label class="field">
+          <span id="lblGeminiKey">Gemini API Key</span>
+          <input id="geminiKeyInput" type="password" placeholder="AIza..." autocomplete="off" />
+        </label>
+        <label class="field">
+          <span id="lblOpenRouterKey">OpenRouter API Key</span>
+          <input id="openrouterKeyInput" type="password" placeholder="sk-or-..." autocomplete="off" />
+        </label>
+      </div>
+      <div id="providersBox"></div>
+      <div id="approvalsBox"></div>
+    </div>
   </div>
 
   <script>
     const invoke = window.__TAURI__?.core?.invoke;
-    let stateCache = {
-      offline_first: true,
-      require_login: false,
-      providers: [
-        { provider: "google", connected: false, backup_enabled: false },
-        { provider: "apple", connected: false, backup_enabled: false },
-        { provider: "microsoft", connected: false, backup_enabled: false }
-      ],
-      approvals: []
-    };
-
-    function setNotice(msg) {
-      document.getElementById("noticeBox").textContent = msg || "";
-    }
-
-    function renderOfflineToggle() {
-      const btn = document.getElementById("btnToggleOffline");
-      if (!btn) return;
-      const isOff = stateCache.offline_first !== false;
-      btn.textContent = isOff ? "Offline-First: ON" : "Offline-First: OFF";
-      btn.className = isOff ? "approve" : "reject";
-    }
-
-    function renderProviders() {
-      const box = document.getElementById("providersBox");
-      box.innerHTML = "";
-      (stateCache.providers || []).forEach(p => {
-        const div = document.createElement("div");
-        div.className = "card-box row";
-        div.style.justifyContent = "space-between";
-        const label = p.provider.charAt(0).toUpperCase() + p.provider.slice(1);
-        div.innerHTML = `
-          <div>
-            <strong>${label}</strong>
-            <div class="small">Status: ${p.connected ? "Connected (Optional)" : "Local Only"} · Backup: ${p.backup_enabled ? "Enabled" : "Off"}</div>
-          </div>
-          <div class="row">
-            <button class="secondary" onclick="toggleProvider('${p.provider}', ${!p.connected}, ${p.backup_enabled})">${p.connected ? "Disconnect" : "Connect"}</button>
-            <button class="secondary" onclick="toggleProvider('${p.provider}', ${p.connected || true}, ${!p.backup_enabled})">${p.backup_enabled ? "Disable Backup" : "Enable Backup"}</button>
-          </div>
-        `;
-        box.appendChild(div);
-      });
-    }
-
-    function renderApprovals() {
-      const box = document.getElementById("approvalsBox");
-      box.innerHTML = "";
-      const list = stateCache.approvals || [];
-      if (!list.length) {
-        box.innerHTML = `<div class="small">No pending or recent approval items.</div>`;
-        return;
+    const ENGINE_URL = "http://127.0.0.1:8765";
+    let cachedToken = "";
+    async function getAuthHeaders() {
+      const h = { "Content-Type": "application/json" };
+      if (!cachedToken && invoke) {
+        try {
+          cachedToken = String((await invoke("get_dashboard_token")) || "").trim();
+        } catch {}
       }
-      list.forEach(item => {
-        const div = document.createElement("div");
-        div.className = "card-box row";
-        div.style.justifyContent = "space-between";
-        const cls = item.status === "approved" ? "ok" : item.status === "rejected" ? "bad" : "warn";
-        div.innerHTML = `
-          <div>
-            <strong>${item.action}</strong> — <span class="${cls}">${item.status.toUpperCase()}</span>
-            <div class="small">${item.target}</div>
-          </div>
-          <div class="row">
-            <button class="approve" onclick="decide('${item.id}', true)">Approve</button>
-            <button class="reject" onclick="decide('${item.id}', false)">Reject</button>
-          </div>
-        `;
-        box.appendChild(div);
-      });
+      if (cachedToken) {
+        h["Authorization"] = `Bearer ${cachedToken}`;
+      }
+      return h;
     }
 
-    async function toggleProvider(provider, connected, backupEnabled) {
-      setNotice("");
-      try {
-        if (invoke) {
-          stateCache = await invoke("set_provider_pref", { provider, connected, backupEnabled });
-        } else {
-          stateCache.providers = stateCache.providers.map(p =>
-            p.provider === provider ? { ...p, connected, backup_enabled: connected ? backupEnabled : false } : p
-          );
-        }
-        renderProviders();
-      } catch (err) {
-        setNotice(String(err));
+    const chatBox = document.getElementById("chatBox");
+    const chatForm = document.getElementById("chatForm");
+    const msgInput = document.getElementById("msgInput");
+    const btnSend = document.getElementById("btnSend");
+    const btnMic = document.getElementById("btnMic");
+    const chkSpeak = document.getElementById("chkSpeak");
+    const voiceSelect = document.getElementById("voiceSelect");
+    const statusPill = document.getElementById("statusPill");
+    const drawer = document.getElementById("drawer");
+
+    let stateCache = { offline_first: true, providers: [], approvals: [] };
+    let mediaRecorder = null;
+    let audioChunks = [];
+    let busy = false;
+
+    function addMsg(role, text) {
+      const div = document.createElement("div");
+      div.className = `msg ${role}`;
+      div.textContent = text;
+      chatBox.appendChild(div);
+      chatBox.scrollTop = chatBox.scrollHeight;
+      return div;
+    }
+
+    function speakFallback(text, voiceKey) {
+      if (!("speechSynthesis" in window) || !text) return;
+      const u = new SpeechSynthesisUtterance(text);
+      const voices = window.speechSynthesis.getVoices() || [];
+      let chosen = null;
+      if (voiceKey === "ahmed-clone-ar" || voiceKey.startsWith("ar_")) {
+        chosen = voices.find(v => (v.lang || "").toLowerCase().startsWith("ar"));
+      } else if (voiceKey === "am_adam") {
+        chosen = voices.find(v => /albert|daniel|alex|us english/i.test(`${v.name || ""} ${v.lang || ""}`));
+      } else {
+        chosen = voices.find(v => /uk|british|daniel|george|oliver/i.test(`${v.name || ""} ${v.lang || ""}`));
+      }
+      if (chosen) u.voice = chosen;
+      window.speechSynthesis.speak(u);
+    }
+
+    function playReplyAudio(data, replyText, voiceKey) {
+      if (!chkSpeak.checked) return;
+      const b64 = data?.audio_b64 || data?.tts?.audio_b64;
+      const url = data?.audio_url || data?.tts?.audio_url;
+      if (b64) {
+        new Audio(`data:audio/wav;base64,${b64}`).play().catch(() => speakFallback(replyText, voiceKey));
+      } else if (url) {
+        const full = url.startsWith("http") ? url : `${ENGINE_URL}${url}`;
+        new Audio(full).play().catch(() => speakFallback(replyText, voiceKey));
+      } else {
+        speakFallback(replyText, voiceKey);
       }
     }
 
-    async function decide(id, approve) {
-      setNotice("");
-      try {
-        if (invoke) {
-          stateCache = await invoke("resolve_approval", { id, approve });
-        } else {
-          stateCache.approvals = stateCache.approvals.map(a =>
-            a.id === id ? { ...a, status: approve ? "approved" : "rejected" } : a
-          );
-        }
-        renderApprovals();
-      } catch (err) {
-        setNotice(String(err));
-      }
-    }
-
-    async function queuePreset(action, target) {
-      setNotice("");
-      try {
-        if (invoke) {
-          stateCache = await invoke("queue_approval", { action, target });
-        } else {
-          stateCache.approvals.unshift({
-            id: "local-" + Date.now(),
-            action,
-            target,
-            status: "pending",
-            created_at: Math.floor(Date.now() / 1000)
-          });
-        }
-        renderApprovals();
-      } catch (err) {
-        setNotice(String(err));
-      }
-    }
-
-    async function refreshAll() {
-      const st = document.getElementById("statusText");
+    async function ensureEngine() {
       if (invoke) {
         const rep = await invoke("probe_system");
-        const eng = await invoke("get_engine_status");
-        document.getElementById("hwPlatform").textContent = `${rep.os} (${rep.arch}) · ${rep.cpu_cores} cores`;
-        document.getElementById("hwRam").textContent = `${rep.ram_available_mb} / ${rep.ram_total_mb} MB`;
-        const ollamaCfg = rep.ollama_enabled ? "Ollama ON" : "Ollama OFF";
-        const ollamaLive = rep.ollama_reachable ? "11434 UP" : "11434 DOWN";
-        document.getElementById("hwModel").textContent = `${rep.recommended_model} · ${ollamaCfg} (${ollamaLive})`;
-        document.getElementById("hwCtx").textContent = `${rep.recommended_context} tokens`;
-        document.getElementById("tierBadge").textContent = `TIER: ${rep.profile_tier.toUpperCase()} · ENG: ${eng.toUpperCase()}`;
-        st.textContent = rep.engine_reachable
-          ? "Local engine reachable on 127.0.0.1:8765 (Offline-first active)"
-          : `Offline-first ready · Engine status: ${eng}`;
-        st.className = rep.engine_reachable ? "badge ok" : "badge warn";
-        stateCache = await invoke("get_companion_state");
-      } else {
-        st.textContent = "Preview mode (Tauri bridge not attached) · Offline-first active";
+        if (!rep.engine_reachable) await invoke("start_local_engine");
       }
-      renderOfflineToggle();
-      renderProviders();
-      renderApprovals();
     }
 
-    document.getElementById("btnRefresh").addEventListener("click", refreshAll);
-    document.getElementById("btnToggleOffline").addEventListener("click", async () => {
-      setNotice("");
-      const next = !(stateCache.offline_first !== false);
+    async function sendMessage(text) {
+      const clean = (text || "").trim();
+      if (!clean || busy) return;
+      busy = true;
+      btnSend.disabled = true;
+      addMsg("user", clean);
+      const wait = addMsg("sys", "Thinking…");
+      const voice = voiceSelect.value;
+
       try {
-        if (invoke) {
-          stateCache = await invoke("set_offline_first", { enabled: next });
+        await ensureEngine();
+        const headers = await getAuthHeaders();
+        const r = await fetch(`${ENGINE_URL}/api/voice/ask`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({
+            text: clean,
+            language: currentLang(),
+            voice,
+            speak: chkSpeak.checked,
+            primary_model: primaryModelSelect ? primaryModelSelect.value : "gemini-flash",
+            fallback_model: fallbackModelSelect ? fallbackModelSelect.value : "openrouter",
+            gemini_api_key: (geminiKeyInput && geminiKeyInput.value.trim()) || undefined,
+            openrouter_api_key: (openrouterKeyInput && openrouterKeyInput.value.trim()) || undefined
+          })
+        });
+        const d = await r.json().catch(() => ({}));
+        wait.remove();
+        if (!r.ok || d.ok === false) {
+          addMsg("sys", d.error || `Error ${r.status}`);
         } else {
-          stateCache.offline_first = next;
+          const reply = d.reply || d.response || d.answer || JSON.stringify(d);
+          addMsg("jarvis", reply);
+          playReplyAudio(d, reply, voice);
         }
-        renderOfflineToggle();
       } catch (err) {
-        setNotice(String(err));
+        wait.remove();
+        addMsg("sys", `Engine unreachable on 127.0.0.1:8765 (${err})`);
+      } finally {
+        busy = false;
+        btnSend.disabled = false;
+        await refreshStatus();
       }
-    });
-    document.getElementById("btnStart").addEventListener("click", async () => {
-      setNotice("");
-      if (invoke) await invoke("start_local_engine");
-      await refreshAll();
-    });
-    document.getElementById("btnStop").addEventListener("click", async () => {
-      setNotice("");
-      if (invoke) {
-        const res = await invoke("stop_local_engine");
-        setNotice(`Engine stop result: ${res}`);
+    }
+
+    let nativeRecording = false;
+    async function transcribeBase64(b64, mimeType = "audio/wav") {
+      if (!b64) return;
+      const note = addMsg("sys", "Transcribing…");
+      try {
+        const headers = await getAuthHeaders();
+        const r = await fetch(`${ENGINE_URL}/api/voice/transcribe`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ audio_b64: b64, mime_type: mimeType })
+        });
+        const d = await r.json().catch(() => ({}));
+        note.remove();
+        const heard = (d.text || d.transcript || "").trim();
+        if (heard) await sendMessage(heard);
+        else addMsg("sys", d.error || "No speech detected.");
+      } catch (err) {
+        note.remove();
+        addMsg("sys", `Transcribe error: ${err}`);
       }
-      await refreshAll();
-    });
-    document.getElementById("btnPresetFile").addEventListener("click", () =>
-      queuePreset("file_write", "Write or modify local workspace file")
-    );
-    document.getElementById("btnPresetShell").addEventListener("click", () =>
-      queuePreset("shell_exec", "Execute local shell command")
-    );
-    document.getElementById("btnPresetExt").addEventListener("click", () =>
-      queuePreset("external_request", "Outbound network or cloud request")
-    );
-    document.getElementById("btnClearResolved").addEventListener("click", async () => {
-      setNotice("");
-      if (invoke) {
-        stateCache = await invoke("clear_resolved_approvals");
-      } else {
-        stateCache.approvals = stateCache.approvals.filter(a => a.status === "pending");
+    }
+
+    async function startNativeFallback() {
+      if (!invoke) {
+        addMsg("sys", "Microphone permission denied in webview; use text input.");
+        return false;
       }
-      renderApprovals();
+      try {
+        await invoke("start_native_mic");
+        nativeRecording = true;
+        btnMic.classList.add("rec");
+        btnMic.textContent = "Stop";
+        addMsg("sys", "Recording via Linux audio capture… tap Stop when done.");
+        return true;
+      } catch (nativeErr) {
+        addMsg("sys", `Native mic fallback failed: ${nativeErr}`);
+        return false;
+      }
+    }
+
+    async function toggleVoice() {
+      if (nativeRecording && invoke) {
+        nativeRecording = false;
+        btnMic.classList.remove("rec");
+        btnMic.textContent = "Voice";
+        try {
+          const b64 = await invoke("stop_native_mic");
+          await transcribeBase64(b64, "audio/wav");
+        } catch (err) {
+          addMsg("sys", `Native mic stop error: ${err}`);
+        }
+        return;
+      }
+      if (mediaRecorder && mediaRecorder.state === "recording") {
+        mediaRecorder.stop();
+        btnMic.classList.remove("rec");
+        btnMic.textContent = "Voice";
+        return;
+      }
+      if (!navigator.mediaDevices?.getUserMedia) {
+        await startNativeFallback();
+        return;
+      }
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        audioChunks = [];
+        mediaRecorder = new MediaRecorder(stream);
+        mediaRecorder.ondataavailable = e => { if (e.data && e.data.size > 0) audioChunks.push(e.data); };
+        mediaRecorder.onstop = async () => {
+          stream.getTracks().forEach(t => t.stop());
+          const blob = new Blob(audioChunks, { type: mediaRecorder.mimeType || "audio/webm" });
+          const reader = new FileReader();
+          reader.onloadend = async () => {
+            const b64 = String(reader.result || "").split(",")[1] || "";
+            await transcribeBase64(b64, blob.type || "audio/webm");
+          };
+          reader.readAsDataURL(blob);
+        };
+        mediaRecorder.start();
+        btnMic.classList.add("rec");
+        btnMic.textContent = "Stop";
+      } catch (err) {
+        const errName = String(err?.name || "");
+        const errText = String(err || "");
+        if (errName === "NotAllowedError" || errText.includes("NotAllowedError")) {
+          await startNativeFallback();
+        } else {
+          addMsg("sys", `Mic error: ${err}`);
+        }
+      }
+    }
+
+    function renderDrawer() {
+      const offBtn = document.getElementById("btnToggleOffline");
+      const isOff = stateCache.offline_first !== false;
+      offBtn.textContent = isOff ? "Offline-First: ON" : "Offline-First: OFF";
+      offBtn.className = isOff ? "approve" : "reject";
+
+      const pBox = document.getElementById("providersBox");
+      pBox.innerHTML = "";
+      (stateCache.providers || []).forEach(p => {
+        const div = document.createElement("div");
+        div.className = "card row";
+        div.innerHTML = `
+          <div><strong>${p.provider}</strong> <span class="small">(${p.connected ? "Connected" : "Local"} · Backup ${p.backup_enabled ? "On" : "Off"})</span></div>
+          <div class="row">
+            <button type="button" class="secondary" onclick="setProv('${p.provider}', ${!p.connected}, ${p.backup_enabled})">${p.connected ? "Disconnect" : "Connect"}</button>
+            <button type="button" class="secondary" onclick="setProv('${p.provider}', ${p.connected || true}, ${!p.backup_enabled})">${p.backup_enabled ? "Backup Off" : "Backup On"}</button>
+          </div>`;
+        pBox.appendChild(div);
+      });
+
+      const aBox = document.getElementById("approvalsBox");
+      aBox.innerHTML = "";
+      (stateCache.approvals || []).forEach(a => {
+        const div = document.createElement("div");
+        div.className = "card row";
+        div.innerHTML = `
+          <div><strong>${a.action}</strong> (${a.status})<div class="small">${a.target}</div></div>
+          <div class="row">
+            <button type="button" class="approve" onclick="actApp('${a.id}', true)">Approve</button>
+            <button type="button" class="reject" onclick="actApp('${a.id}', false)">Reject</button>
+          </div>`;
+        aBox.appendChild(div);
+      });
+    }
+
+    async function setProv(provider, connected, backupEnabled) {
+      if (invoke) stateCache = await invoke("set_provider_pref", { provider, connected, backupEnabled });
+      renderDrawer();
+    }
+    async function actApp(id, approve) {
+      if (invoke) stateCache = await invoke("resolve_approval", { id, approve });
+      renderDrawer();
+    }
+
+    async function refreshStatus() {
+      if (!invoke) { statusPill.textContent = "Preview"; return; }
+      try {
+        const rep = await invoke("probe_system");
+        const eng = await invoke("get_engine_status");
+        stateCache = await invoke("get_companion_state");
+        statusPill.textContent = rep.engine_reachable ? "J.A.R.V.I.S. Online" : `Engine: ${eng}`;
+        statusPill.className = rep.engine_reachable ? "pill ok" : "pill";
+        document.getElementById("hwSummary").textContent = `${rep.os} (${rep.arch}) · RAM ${rep.ram_available_mb}/${rep.ram_total_mb} MB`;
+        document.getElementById("modelSummary").textContent = `Model: ${rep.recommended_model} · Ollama: ${rep.ollama_reachable ? "UP" : "DOWN"}`;
+        renderDrawer();
+      } catch {
+        statusPill.textContent = "Status error";
+        statusPill.className = "pill bad";
+      }
+    }
+
+    chatForm.addEventListener("submit", e => {
+      e.preventDefault();
+      const v = msgInput.value;
+      msgInput.value = "";
+      sendMessage(v);
+    });
+    btnMic.addEventListener("click", toggleVoice);
+    document.getElementById("btnDrawer").addEventListener("click", () => drawer.classList.toggle("open"));
+
+    const langSelect = document.getElementById("langSelect");
+    const primaryModelSelect = document.getElementById("primaryModelSelect");
+    const fallbackModelSelect = document.getElementById("fallbackModelSelect");
+    const geminiKeyInput = document.getElementById("geminiKeyInput");
+    const openrouterKeyInput = document.getElementById("openrouterKeyInput");
+    const btnDrawerEl = document.getElementById("btnDrawer");
+    const msgInputEl = document.getElementById("msgInput");
+    const btnMicEl = document.getElementById("btnMic");
+    const btnSendEl = document.getElementById("btnSend");
+
+    function currentLang() {
+      return (langSelect && langSelect.value === "en") ? "en" : "ar";
+    }
+
+    function applyLanguageUI() {
+      const isAr = currentLang() === "ar";
+      document.documentElement.lang = isAr ? "ar" : "en";
+      document.documentElement.dir = isAr ? "rtl" : "ltr";
+      if (btnDrawerEl) btnDrawerEl.textContent = isAr ? "⚙ الإعدادات" : "⚙ Settings";
+      if (msgInputEl) msgInputEl.placeholder = isAr ? "اكتب أمراً لـ J.A.R.V.I.S…" : "Message J.A.R.V.I.S.…";
+      if (btnMicEl && !nativeRecording) btnMicEl.textContent = isAr ? "صوت" : "Voice";
+      if (btnSendEl) btnSendEl.textContent = isAr ? "إرسال" : "Send";
+      localStorage.setItem("jarvis_ui_lang", currentLang());
+    }
+
+    function loadSavedPrefs() {
+      const savedLang = localStorage.getItem("jarvis_ui_lang");
+      if (langSelect && (savedLang === "ar" || savedLang === "en")) langSelect.value = savedLang;
+      const savedPrimary = localStorage.getItem("jarvis_primary_model");
+      if (primaryModelSelect && savedPrimary) primaryModelSelect.value = savedPrimary;
+      const savedFallback = localStorage.getItem("jarvis_fallback_model");
+      if (fallbackModelSelect && savedFallback) fallbackModelSelect.value = savedFallback;
+      const savedGem = localStorage.getItem("jarvis_gemini_key");
+      if (geminiKeyInput && savedGem) geminiKeyInput.value = savedGem;
+      const savedOr = localStorage.getItem("jarvis_openrouter_key");
+      if (openrouterKeyInput && savedOr) openrouterKeyInput.value = savedOr;
+      applyLanguageUI();
+    }
+
+    if (langSelect) langSelect.addEventListener("change", applyLanguageUI);
+    if (primaryModelSelect) primaryModelSelect.addEventListener("change", () => localStorage.setItem("jarvis_primary_model", primaryModelSelect.value));
+    if (fallbackModelSelect) fallbackModelSelect.addEventListener("change", () => localStorage.setItem("jarvis_fallback_model", fallbackModelSelect.value));
+    if (geminiKeyInput) geminiKeyInput.addEventListener("input", () => localStorage.setItem("jarvis_gemini_key", geminiKeyInput.value.trim()));
+    if (openrouterKeyInput) openrouterKeyInput.addEventListener("input", () => localStorage.setItem("jarvis_openrouter_key", openrouterKeyInput.value.trim()));
+    loadSavedPrefs();
+
+    document.getElementById("btnStartEngine").addEventListener("click", async () => { if (invoke) await invoke("start_local_engine"); await refreshStatus(); });
+    document.getElementById("btnStopEngine").addEventListener("click", async () => { if (invoke) await invoke("stop_local_engine"); await refreshStatus(); });
+    document.getElementById("btnToggleOffline").addEventListener("click", async () => {
+      const next = !(stateCache.offline_first !== false);
+      if (invoke) stateCache = await invoke("set_offline_first", { enabled: next });
+      renderDrawer();
     });
 
-    refreshAll();
+    refreshStatus();
   </script>
 </body>
 </html>
