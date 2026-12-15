@@ -1,17 +1,12 @@
 #!/usr/bin/env bash
-set -euo pipefail
-
+set -e
+cd "$(dirname "$0")"
 echo "=== LAST COMMIT ==="
-git log -1 --oneline || echo "No git commits yet"
-
-echo ""
-echo "=== CURRENT STATE (FIRST 7 LINES) ==="
-if [[ -f PROGRESS.md ]]; then
-  awk '
-    /^## Current State/ { in_sec=1; next }
-    /^## / && in_sec { exit }
-    in_sec && NF { print; if (++count == 7) exit }
-  ' PROGRESS.md
-else
-  echo "PROGRESS.md not found"
-fi
+git log -1 --oneline
+echo
+echo "=== BRANCH / TREE ==="
+git status -sb | head -1
+git status -s | sed 's/^/  /' | head -10
+echo
+echo "=== CURRENT STATE (PROGRESS.md) ==="
+head -12 PROGRESS.md | tail -8
