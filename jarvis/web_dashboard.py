@@ -471,6 +471,15 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(400, {"ok": False, "error": "Task text exceeds 1000 characters."})
                 return
             task = task_queue.add(raw_text, cfg=cfg)
+            try:
+                from jarvis.statemachine import TaskStateMachine
+                sm_db = get_path(cfg, "data_dir") / "tasks.db"
+                TaskStateMachine(sm_db).create_task(
+                    raw_text,
+                    reason=f"dashboard_enqueue:{task['id']}",
+                )
+            except Exception as exc:
+                self.server.logger.warning("TaskStateMachine mirror failed for %s: %s", task.get("id"), exc)
             append_action(
                 action="dashboard_enqueue",
                 risk_level="safe_local",
