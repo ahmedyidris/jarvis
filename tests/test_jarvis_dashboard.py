@@ -665,49 +665,59 @@ class CompanionStateApiTests(unittest.TestCase):
             thread.join(timeout=2)
 
     def test_post_tasks_mirrors_into_statemachine(self) -> None:
-        from jarvis.config import get_path
+        import json as _json, tempfile, urllib.request as _ur
+        from jarvis.config import load_config, get_path
         from jarvis.statemachine import TaskStateMachine
 
-        token = "jdb_test_mirror_token_1234"
-        server = web_dashboard.create_dashboard_server(
-            self.cfg,
-            host="127.0.0.1",
-            port=0,
-            token=token,
-            logger=setup_logger("test.dash.mirror", self.tmp / "logs" / "mirror.log"),
-        )
-        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
-        thread.start()
-        base = f"http://127.0.0.1:{server.server_port}"
-        auth_h = {"Authorization": f"Bearer {token}"}
         goal = "اختبار مزامنة المهام العربية"
-        try:
-            code, body = _http_json(
-                base + "/api/tasks",
-                method="POST",
-                body={"text": goal},
-                headers=auth_h,
+        tok = "jdb_test_mirror_token_1234"
+        with tempfile.TemporaryDirectory(prefix="jarvis_mirror_") as td:
+            tmp = Path(td)
+            cfg = load_config()
+            cfg["_resolved_paths"] = dict(cfg.get("_resolved_paths") or {})
+            cfg["_resolved_paths"].update({
+                "data_dir": tmp / "data",
+                "approvals_pending_dir": tmp / "p",
+                "approvals_approved_dir": tmp / "a",
+                "task_queue_file": tmp / "queue.json",
+                "tasks_file": tmp / "tasks.json",
+                "audit_file": tmp / "audit.jsonl",
+            })
+            (tmp / "data").mkdir(parents=True, exist_ok=True)
+            (tmp / "p").mkdir(parents=True, exist_ok=True)
+            (tmp / "a").mkdir(parents=True, exist_ok=True)
+            server = web_dashboard.create_dashboard_server(
+                cfg, host="127.0.0.1", port=0, token=tok,
+                logger=setup_logger("test.dash.mirror", tmp / "mirror.log"),
             )
-            self.assertEqual(code, 201)
-            self.assertTrue(body.get("ok"))
-            q_id = body["task"]["id"]
+            thread = threading.Thread(target=server.serve_forever,
+                                      kwargs={"poll_interval": 0.05}, daemon=True)
+            thread.start()
+            base = f"http://127.0.0.1:{server.server_port}"
+            try:
+                code, body = _http_json(
+                    base + "/api/tasks", method="POST",
+                    body={"text": goal},
+                    headers={"Authorization": f"Bearer {tok}"},
+                )
+                self.assertEqual(code, 201)
+                self.assertTrue(body.get("ok"))
+                q_id = body["task"]["id"]
 
-            sm = TaskStateMachine(get_path(self.cfg, "data_dir") / "tasks.db")
-            row = sm.next_resumable_or_queued()
-            self.assertIsNotNone(row)
-            self.assertEqual(row["goal"], goal)
-            self.assertEqual(row["state"], "queued")
+                sm = TaskStateMachine(get_path(cfg, "data_dir") / "tasks.db")
+                row = sm.next_resumable_or_queued()
+                self.assertIsNotNone(row)
+                self.assertEqual(row["goal"], goal)
+                self.assertEqual(row["state"], "queued")
 
-            journal = sm.recent_journal(row["id"], limit=10)
-            self.assertTrue(
-                any(
-                    j["from_state"] == "new"
-                    and j["to_state"] == "queued"
+                journal = sm.recent_journal(row["id"], limit=10)
+                self.assertTrue(any(
+                    j["from_state"] == "new" and j["to_state"] == "queued"
                     and f"dashboard_enqueue:{q_id}" in j["reason"]
                     for j in journal
-                )
-            )
-        finally:
-            server.shutdown()
-            server.server_close()
-            thread.join(timeout=2)
+                ))
+            finally:
+                server.shutdown()
+                server.server_close()
+                thread.join(timeout=2)
+
