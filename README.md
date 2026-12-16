@@ -108,3 +108,9 @@ Run commands from the repository root (`~/jarvis`):
 - **[DECISIONS.md](DECISIONS.md)** — Full chronological log of Architecture Decision Records (ADRs) across Stages 1–9.
 - **[docs/ROADMAP.md](docs/ROADMAP.md)** — 3-phase trajectory from local sovereign core to cross-platform remote-support agent and multi-tenant SaaS control plane.
 - **[docs/PHASE3_SPEC.md](docs/PHASE3_SPEC.md)** — Phase III Multi-Tenant SaaS Control Plane specification (PostgreSQL RLS schema, outbound-only enrollment, dual-control approvals, and REST API contract).
+
+## Stage 9: Portfolio Overview & Credits
+
+- **Verified Baseline (2026-12-16 02:43EET):** `191 passed, 24 subtests passed in 53.29s` on branch `main` at commit `d3bce72`.
+- **Local-First Scope:** Runs offline-first with SQLite/JSON persistence, fail-closed approvals, loopback dashboard (`127.0.0.1:8765`), and standard-library-first tooling.
+- **Credits:** See [CREDITS.md](CREDITS.md) and [docs/STATE.md](docs/STATE.md).
