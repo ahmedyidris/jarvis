@@ -1348,18 +1348,22 @@ def run_task(
             return {"ok": False, "status": "failed", "task_id": task_id, "error": last_error, "attempts": current_attempt}
 
 
+def _resolve_tasks_db_path(cfg: dict[str, Any], db_path: Path | str | None = None) -> Path:
+    """Resolve the TaskStateMachine SQLite database path under the active Jarvis workspace."""
+    if db_path is not None:
+        return Path(db_path)
+    try:
+        return get_path(cfg, "data_dir") / "tasks.db"
+    except Exception:
+        home = Path((cfg.get("paths") or {}).get("jarvis_home") or ".")
+        return home / "data" / "tasks.db"
+
+
 def _has_db_work(cfg: dict[str, Any], db_path: Path | str | None = None) -> bool:
     """Return True if tasks.db exists and has a queued, planning, or acting task."""
     from jarvis.statemachine import TaskStateMachine
 
-    if db_path is not None:
-        resolved_db = Path(db_path)
-    else:
-        try:
-            resolved_db = get_path(cfg, "data_dir") / "tasks.db"
-        except Exception:
-            home = Path((cfg.get("paths") or {}).get("jarvis_home") or ".")
-            resolved_db = home / "data" / "tasks.db"
+    resolved_db = _resolve_tasks_db_path(cfg, db_path)
     if not resolved_db.exists():
         return False
     try:
@@ -1530,11 +1534,12 @@ def run_db_task_cycle(
     max_wall_clock_sec: float = 300.0,
 ) -> dict[str, Any] | None:
     """Pick up any in-flight (planning/acting) or queued task from data/tasks.db and step it."""
-    from jarvis.statemachine import DEFAULT_STEP_BUDGET, TaskStateMachine, call_tool_with_retry, run_task_from_db
+    from jarvis.core import build_default_registry, execute_step, plan_goal
+    from jarvis.statemachine import TaskStateMachine, call_tool_with_retry, run_task_from_db
 
     config = cfg or load_config()
     assert_not_stopped(config, "db runner cycle")
-    resolved_db = Path(db_path) if db_path is not None else (get_jarvis_home(config) / "data" / "tasks.db")
+    resolved_db = _resolve_tasks_db_path(config, db_path)
     sm = TaskStateMachine(resolved_db)
     task = sm.next_resumable_or_queued()
     if task is None:
@@ -1552,7 +1557,84 @@ def run_db_task_cycle(
             if not ok:
                 return {"failed": True, "reason": err or f"tool_failed step={next_step}"}
             return out or {"done": True, "reason": f"completed step={next_step}"}
-        return {"done": True, "reason": f"completed_goal step={next_step}"}
+
+        registry = build_default_registry()
+        payload = cur_task.get("payload") if isinstance(cur_task.get("payload"), dict) else {}
+        plan = payload.get("plan")
+        payload_patch: dict[str, Any] = {}
+        if not isinstance(plan, list):
+            planned = plan_goal(str(cur_task.get("goal") or ""), registry, config)
+            if isinstance(planned, list):
+                plan = list(planned)
+            elif isinstance(planned, dict):
+                raw_steps = planned.get("steps")
+                if not isinstance(raw_steps, list):
+                    raw_steps = planned.get("plan")
+                plan = list(raw_steps) if isinstance(raw_steps, list) else []
+            else:
+                plan = []
+            payload_patch["plan"] = plan
+
+        if not plan:
+            return {
+                "done": True,
+                "reason": f"no_steps_planned step={next_step}",
+                "payload_patch": payload_patch,
+                "result_patch": {"status": "done", "steps_executed": 0},
+            }
+
+        idx = next_step - 1
+        if idx >= len(plan):
+            return {
+                "done": True,
+                "reason": f"completed_plan step={next_step} total={len(plan)}",
+                "result_patch": {"status": "done", "steps_executed": len(plan)},
+            }
+
+        step_spec = plan[idx] if isinstance(plan[idx], dict) else {}
+        tool_name = str(step_spec.get("tool") or f"step_{next_step}")
+        assert_not_stopped(config, f"db step {next_step} {tool_name}")
+
+        ok, out, err = call_tool_with_retry(
+            sm,
+            cur_task["id"],
+            tool_name,
+            lambda: execute_step(step_spec, registry, config),
+        )
+        if not ok:
+            return {
+                "failed": True,
+                "reason": err or f"tool_failed step={next_step}",
+                "payload_patch": payload_patch,
+                "result_patch": {f"step_{next_step}": {"ok": False, "error": err}},
+            }
+
+        if isinstance(out, dict) and (out.get("waiting_approval") or out.get("status") == "pending_approval"):
+            return {
+                "waiting_approval": True,
+                "reason": str(out.get("reason") or f"approval_required step={next_step} tool={tool_name}"),
+                "payload_patch": payload_patch,
+                "result_patch": {f"step_{next_step}": out},
+            }
+
+        if isinstance(out, dict) and out.get("ok") is False:
+            out_err = out.get("error")
+            if not out_err and isinstance(out.get("output"), dict):
+                out_err = out["output"].get("error")
+            return {
+                "failed": True,
+                "reason": str(out.get("reason") or out_err or out.get("status") or f"step_failed step={next_step}"),
+                "payload_patch": payload_patch,
+                "result_patch": {f"step_{next_step}": out},
+            }
+
+        is_last = (idx + 1) >= len(plan)
+        return {
+            "done": is_last,
+            "reason": f"executed_step {next_step}/{len(plan)}",
+            "payload_patch": payload_patch,
+            "result_patch": {f"step_{next_step}": out},
+        }
 
     return run_task_from_db(
         sm,

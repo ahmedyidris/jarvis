@@ -3,11 +3,11 @@
 ## Current State
 - Active Branch / Head: ## main...origin/main [ahead 8]; fd7aa89 fix(desktop): single-spawn native mic; refresh PROGRESS current-state lines
 - Working Tree Status: clean
-- Test Suite Baseline: pytest -> 191 passed, 24 subtests passed; unittest fallback -> 181 ran with 2 phase2 failures before mock; targeted phase2 unittest now passes after mocking urlopen URLError (full 181-test unittest rerun pending)
+- Test Suite Baseline: pytest -> 196 passed, 24 subtests passed, 1 pre-existing failure (test_security_md_and_github_ci_workflow_present_and_clean from 3b7b1fd ci.yml narrowing)
 - UI Status: desktop/ui/index.html updated with Arabic RTL default, gear drawer controls (AR/EN toggle, Gemini Flash default, OpenRouter fallback, API key inputs), and /api/voice/ask wiring
 - Default Experience: Arabic (ar, dir="rtl") by default, with controls/settings (language switcher, API keys, Gemini Flash default, OpenRouter fallback) behind a subtle gear button
 - Core Integration: Live Arabic command verified via jarvis.voice.answer_query (hybrid RAG + system health reply in Arabic); /api/voice/ask, /api/tasks, and jarvis/statemachine.py E2E verified 2026-12-16 (dashboard 201/200 + SM journal chain)
-- Next step (one item): Wire a real step_fn into run_db_task_cycle (jarvis/runner.py:1543) so SM tasks picked up from tasks.db invoke brain + tool calls instead of the current no-op _default_step stub. Design: what does one step do? (brain.plan -> registry.execute -> sm.transition with result_patch). Needs decision from Ahmed before coding.
+- Next step (one item): Restart ./jarvis-daemon and run a live Arabic /api/tasks goal end-to-end through the wired Option A ToolRegistry single-step runner.
 - Cross-Model Handoff: Shared across Gemini, DeepSeek, and Claude sessions
 
 ## Session Log
@@ -27,3 +27,4 @@
 - [2026-12-16] Bridge Option A landed: POST /api/tasks also creates a TaskStateMachine row at get_path(cfg,data_dir)/tasks.db (defensive try/except); permanent test test_post_tasks_mirrors_into_statemachine verifies row + journal new->queued with reason dashboard_enqueue:<qid>. 191 tests. KNOWN GAP: run_db_task_cycle (runner.py:1525) passes a no-op _default_step when step_fn is None, so runner picks up SM rows and moves queued->planning->done without executing goal work. Real step_fn wiring is the next item.
 - [2026-12-16] Correction: dcad337 message said "add mirror test" but only web_dashboard.py + PROGRESS.md were in that commit (bash paste of test failed); the permanent test landed in b20473e (48 insertions, dashboard file 12 passed). Full suite baseline updated to 191 after b20473e.
 - [2026-12-16] Fixed test_post_tasks_mirrors_into_statemachine isolation using a dedicated TemporaryDirectory + _resolved_paths; verified 191 passed, 24 subtests passed across back-to-back pytest runs.
+- [2026-12-17] Wired Option A (ToolRegistry single-step) into run_db_task_cycle._default_step + _resolve_tasks_db_path (jarvis/runner.py) and forwarded payload_patch/result_patch across run_task_from_db transitions (jarvis/statemachine.py); added tests/test_runner_db_step.py (6 tests); full pytest: 196 passed, 24 subtests passed, 1 pre-existing ci.yml assertion failure (3b7b1fd).

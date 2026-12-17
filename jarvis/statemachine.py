@@ -394,6 +394,7 @@ def run_task_from_db(
                 str(outcome.get("reason") or f"approval_required step={next_step}"),
                 step=next_step,
                 payload_patch=outcome.get("payload_patch"),
+                result_patch=outcome.get("result_patch"),
             )
 
         if outcome.get("failed"):
@@ -402,6 +403,7 @@ def run_task_from_db(
                 "failed",
                 str(outcome.get("reason") or f"step_failed step={next_step}"),
                 step=next_step,
+                payload_patch=outcome.get("payload_patch"),
                 result_patch=outcome.get("result_patch"),
             )
 
@@ -411,6 +413,7 @@ def run_task_from_db(
                 "done",
                 str(outcome.get("reason") or f"completed_at_step={next_step}"),
                 step=next_step,
+                payload_patch=outcome.get("payload_patch"),
                 result_patch=outcome.get("result_patch"),
             )
 
