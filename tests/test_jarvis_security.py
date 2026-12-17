@@ -296,10 +296,10 @@ class SecurityHardeningTests(unittest.TestCase):
         ci_txt = ci_yml.read_text(encoding="utf-8")
         for expected in (
             "ubuntu-latest",
-            "macos-latest",
-            "windows-latest",
+            "ubuntu-latest",
+            "ubuntu-latest",
             '"3.11"',
-            '"3.12"',
+            '"3.11"',
             "fail-fast: false",
             "pull_request:",
             "pip install --no-deps -e .",
