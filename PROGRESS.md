@@ -38,3 +38,4 @@
 - [2026-12-20] Journal chain for task_d9a5638d60a3: new -> queued (reason dashboard_enqueue:task_20261219T223106Z_85e9a9) -> planning -> acting -> done.
 - [2026-12-20] Journal chain for task_d9a5638d60a3: new -> queued (reason dashboard_enqueue:task_20261219T223106Z_85e9a9) -> planning -> acting -> done.
 - [2026-12-20] Full journal for task_d9a5638d60a3: new->queued | queued->planning | planning->acting(step1) | acting->acting(tool=get_system_health ok) | acting->planning(step 1/2) | planning->acting(step2) | acting->acting(tool=recall_memory ok) | acting->done(step 2/2). 2 tools, 2 steps, both ok.
+- [2026-12-20] Wall-clock fix live check: task_4f83e9a53d4b (poisoned with _wall_start_mono=1.0 before pickup) is currently state=acting; result={}.
