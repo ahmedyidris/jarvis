@@ -178,8 +178,37 @@ def format_dashboard_status_line(dashboard_status: dict[str, Any] | None) -> str
 
 def _collect_tasks_payload(cfg: dict[str, Any]) -> dict[str, Any]:
     all_tasks = task_queue.list(cfg=cfg)
-    queued = [t for t in all_tasks if t.get("status") in ("queued", "running", "bridged")]
-    recent = [t for t in all_tasks if t.get("status") in ("completed", "failed")][-20:]
+    sm_db = get_path(cfg, "data_dir") / "tasks.db"
+    sm = None
+    if sm_db.exists():
+        try:
+            from jarvis.statemachine import TaskStateMachine
+            sm = TaskStateMachine(sm_db)
+        except Exception:
+            sm = None
+    display_tasks: list[dict[str, Any]] = []
+    for item in all_tasks:
+        row = dict(item)
+        sm_id = row.get("bridged_sm_id")
+        if row.get("status") == "bridged" and sm is not None and sm_id:
+            try:
+                sm_task = sm.get_task(str(sm_id))
+            except Exception:
+                sm_task = None
+            if sm_task:
+                sm_state = str(sm_task.get("state") or "")
+                row["sm_state"] = sm_state
+                if sm_state == "done":
+                    row["status"] = "completed"
+                    if sm_task.get("result"):
+                        row["result"] = sm_task.get("result")
+                elif sm_state in ("failed", "abandoned"):
+                    row["status"] = "failed"
+                    if sm_task.get("result"):
+                        row["result"] = sm_task.get("result")
+        display_tasks.append(row)
+    queued = [t for t in display_tasks if t.get("status") in ("queued", "running", "bridged")]
+    recent = [t for t in display_tasks if t.get("status") in ("completed", "failed")][-20:]
     recent.reverse()
 
     pending_dir = get_path(cfg, "approvals_pending_dir")
