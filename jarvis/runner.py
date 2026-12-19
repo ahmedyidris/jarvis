@@ -1522,8 +1522,6 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
 
-if __name__ == "__main__":
-    raise SystemExit(main())
 
 
 def run_db_task_cycle(
@@ -1642,3 +1640,7 @@ def run_db_task_cycle(
         _default_step,
         max_wall_clock_sec=max_wall_clock_sec,
     )
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
