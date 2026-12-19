@@ -64,3 +64,9 @@ data/drafts/
 sync_report_ar.txt
 sync_test_ar_result.txt
 test_sync_ar_summary.txt
+
+# task-generated artifacts
+data/drafts/
+sync_report_ar.txt
+sync_test_ar_result.txt
+test_sync_ar_summary.txt
