@@ -249,6 +249,9 @@ class TaskStateMachine:
             new_attempts = int(row["attempts"]) if attempts is None else int(attempts)
 
             payload_obj = json.loads(row["payload"] or "{}")
+            if from_state == "queued" and to_state == "planning":
+                payload_obj["_wall_start_mono"] = time.monotonic()
+                payload_obj["_wall_start_iso"] = now
             if payload_patch:
                 payload_obj.update(payload_patch)
 
