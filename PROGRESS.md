@@ -7,7 +7,7 @@
 - UI Status: desktop/ui/index.html updated with Arabic RTL default, gear drawer controls (AR/EN toggle, Gemini Flash default, OpenRouter fallback, API key inputs), and /api/voice/ask wiring
 - Default Experience: Arabic (ar, dir="rtl") by default, with controls/settings (language switcher, API keys, Gemini Flash default, OpenRouter fallback) behind a subtle gear button
 - Core Integration: Live Arabic command verified via jarvis.voice.answer_query (hybrid RAG + system health reply in Arabic); /api/voice/ask, /api/tasks, and jarvis/statemachine.py E2E verified 2026-12-16 (dashboard 201/200 + SM journal chain)
-- Next step (one item): Fix wall-clock budget in TaskStateMachine / run_task_from_db so elapsed time starts at pickup (queued->planning), not at creation — task_7d2dfe02b36c failed wall_clock_limit_exceeded elapsed=1192s > 300s after waiting ~20min in queue. Fix = reset payload._wall_start_mono in transition queued->planning (or compute elapsed from updated_at of the queued->planning journal row). Fresh E2E already verified post-fix target: task_d9a5638d60a3 done with real get_system_health output.
+- Next step (one item): Live-verify the wall-clock fix end-to-end — stop daemon, POST a fresh Arabic task, wait >5min so its _wall_start_mono is old, then start daemon. Expected: task reaches done (not failed with wall_clock_limit_exceeded) because queued->planning resets the clock. If it still fails wall_clock_limit, the reset placement is wrong.
 - Cross-Model Handoff: Shared across Gemini, DeepSeek, and Claude sessions
 
 ## Session Log
