@@ -58,3 +58,9 @@ voices/ahmed/*.aac
 build/
 desktop/src-tauri/target/
 desktop/src-tauri/gen/
+
+# task-generated artifacts (runtime outputs, not source)
+data/drafts/
+sync_report_ar.txt
+sync_test_ar_result.txt
+test_sync_ar_summary.txt
