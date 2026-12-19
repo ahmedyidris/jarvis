@@ -323,6 +323,27 @@ def update_progress(
     raise KeyError(f"Task {task_id!r} not found in {path}")
 
 
+def mark_bridged(
+    task_id: str,
+    sm_id: str,
+    *,
+    cfg: Dict[str, Any] | None = None,
+    queue_path: Path | str | None = None,
+) -> Dict[str, Any]:
+    """Mark a queued task as bridged to a TaskStateMachine row so next() skips it."""
+    path = resolve_queue_path(cfg, queue_path=queue_path)
+    with _queue_lock(path):
+        tasks = _read_unlocked(path)
+        for item in tasks:
+            if item.get("id") == task_id:
+                item["status"] = "bridged"
+                item["bridged_sm_id"] = str(sm_id)
+                item["updated_at"] = _utc_now()
+                _atomic_write_unlocked(path, tasks)
+                return dict(item)
+    raise KeyError(f"Task {task_id!r} not found in {path}")
+
+
 def _default_pid_alive(pid: int | None) -> bool:
     return is_pid_alive(pid)
 

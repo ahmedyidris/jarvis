@@ -474,10 +474,11 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
             try:
                 from jarvis.statemachine import TaskStateMachine
                 sm_db = get_path(cfg, "data_dir") / "tasks.db"
-                TaskStateMachine(sm_db).create_task(
+                sm_row = TaskStateMachine(sm_db).create_task(
                     raw_text,
                     reason=f"dashboard_enqueue:{task['id']}",
                 )
+                task_queue.mark_bridged(task["id"], sm_row["id"], cfg=cfg)
             except Exception as exc:
                 self.server.logger.warning("TaskStateMachine mirror failed for %s: %s", task.get("id"), exc)
             append_action(

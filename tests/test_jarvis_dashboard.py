@@ -716,6 +716,18 @@ class CompanionStateApiTests(unittest.TestCase):
                     and f"dashboard_enqueue:{q_id}" in j["reason"]
                     for j in journal
                 ))
+
+                # Bridge fix: queue entry must be marked bridged and skipped by next().
+                from jarvis import queue as task_queue
+                q_tasks = task_queue.list(cfg=cfg)
+                matches = [t for t in q_tasks if t.get("id") == q_id]
+                self.assertEqual(len(matches), 1, "queue entry for POSTed task not found")
+                self.assertEqual(matches[0].get("status"), "bridged")
+                self.assertEqual(matches[0].get("bridged_sm_id"), row["id"])
+                self.assertIsNone(
+                    task_queue.next(max_attempts=3, cfg=cfg),
+                    "bridged queue entry must not be claimable by next()",
+                )
             finally:
                 server.shutdown()
                 server.server_close()
