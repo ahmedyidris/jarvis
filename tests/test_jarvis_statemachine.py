@@ -80,7 +80,13 @@ class StateMachineTests(unittest.TestCase):
         self.assertIn("step_budget_exceeded", res_steps["result"]["failure_reason"])
 
         t_wall = self.sm.create_task("slow wall clock task", budget=20)
-        time.sleep(0.03)
+        self.sm.transition(t_wall["id"], "planning", "manual pickup")
+        self.sm.transition(
+            t_wall["id"],
+            "planning",
+            "poison clock for wall-limit test",
+            payload_patch={"_wall_start_mono": 1.0},
+        )
         res_wall = run_task_from_db(
             self.sm,
             t_wall["id"],
