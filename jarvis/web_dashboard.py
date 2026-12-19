@@ -178,7 +178,7 @@ def format_dashboard_status_line(dashboard_status: dict[str, Any] | None) -> str
 
 def _collect_tasks_payload(cfg: dict[str, Any]) -> dict[str, Any]:
     all_tasks = task_queue.list(cfg=cfg)
-    queued = [t for t in all_tasks if t.get("status") in ("queued", "running")]
+    queued = [t for t in all_tasks if t.get("status") in ("queued", "running", "bridged")]
     recent = [t for t in all_tasks if t.get("status") in ("completed", "failed")][-20:]
     recent.reverse()
 
