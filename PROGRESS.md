@@ -7,7 +7,7 @@
 - UI Status: desktop/ui/index.html updated with Arabic RTL default, gear drawer controls (AR/EN toggle, Gemini Flash default, OpenRouter fallback, API key inputs), and /api/voice/ask wiring
 - Default Experience: Arabic (ar, dir="rtl") by default, with controls/settings (language switcher, API keys, Gemini Flash default, OpenRouter fallback) behind a subtle gear button
 - Core Integration: Live Arabic command verified via jarvis.voice.answer_query (hybrid RAG + system health reply in Arabic); /api/voice/ask, /api/tasks, and jarvis/statemachine.py E2E verified 2026-12-16 (dashboard 201/200 + SM journal chain)
-- Next step (one item): Restart ./jarvis-daemon and run a live Arabic /api/tasks goal end-to-end through the wired Option A ToolRegistry single-step runner.
+- Next step (one item): Fix wall-clock budget in TaskStateMachine / run_task_from_db so elapsed time starts at pickup (queued->planning), not at creation — task_7d2dfe02b36c failed wall_clock_limit_exceeded elapsed=1192s > 300s after waiting ~20min in queue. Then rerun a fresh Arabic /api/tasks goal with daemon running to confirm done + non-empty result.
 - Cross-Model Handoff: Shared across Gemini, DeepSeek, and Claude sessions
 
 ## Session Log
