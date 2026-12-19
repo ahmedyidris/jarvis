@@ -3,7 +3,7 @@
 ## Current State
 - Active Branch / Head: ## main...origin/main [ahead 8]; fd7aa89 fix(desktop): single-spawn native mic; refresh PROGRESS current-state lines
 - Working Tree Status: clean
-- Test Suite Baseline: pytest -> 197 passed, 24 subtests passed, 0 failures (verified 2026-12-19; the earlier 196+1 failure claim was false — test_security_md_and_github_ci_workflow_present_and_clean passes)
+- Test Suite Baseline: pytest -> 197 passed, 24 subtests passed, 0 failures (verified 2026-12-20 after test update for wall-clock reset fix)
 - UI Status: desktop/ui/index.html updated with Arabic RTL default, gear drawer controls (AR/EN toggle, Gemini Flash default, OpenRouter fallback, API key inputs), and /api/voice/ask wiring
 - Default Experience: Arabic (ar, dir="rtl") by default, with controls/settings (language switcher, API keys, Gemini Flash default, OpenRouter fallback) behind a subtle gear button
 - Core Integration: Live Arabic command verified via jarvis.voice.answer_query (hybrid RAG + system health reply in Arabic); /api/voice/ask, /api/tasks, and jarvis/statemachine.py E2E verified 2026-12-16 (dashboard 201/200 + SM journal chain)
