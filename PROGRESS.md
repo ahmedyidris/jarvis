@@ -7,7 +7,7 @@
 - UI Status: desktop/ui/index.html updated with Arabic RTL default, gear drawer controls (AR/EN toggle, Gemini Flash default, OpenRouter fallback, API key inputs), and /api/voice/ask wiring
 - Default Experience: Arabic (ar, dir="rtl") by default, with controls/settings (language switcher, API keys, Gemini Flash default, OpenRouter fallback) behind a subtle gear button
 - Core Integration: Live Arabic command verified via jarvis.voice.answer_query (hybrid RAG + system health reply in Arabic); /api/voice/ask, /api/tasks, and jarvis/statemachine.py E2E verified 2026-12-16 (dashboard 201/200 + SM journal chain)
-- Next step (one item): Live-verify double-execution fix — stop daemon, POST a fresh /api/tasks goal, confirm queue entry status=bridged + bridged_sm_id BEFORE daemon starts, then start daemon and confirm SM row reaches done while queue entry stays bridged (no second run in daemon report).
+- Next step (one item): Cross-reference SM state in _collect_tasks_payload — for each bridged queue entry, look up TaskStateMachine.get_task(bridged_sm_id) and map terminal states (done -> completed, failed -> failed) for display, or have SM terminal transition write status=completed back to queue.json. Currently bridged entries stay status=bridged forever and appear in /api/tasks queued indefinitely after SM finishes.
 - Cross-Model Handoff: Shared across Gemini, DeepSeek, and Claude sessions
 
 ## Session Log
