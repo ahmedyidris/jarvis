@@ -7,7 +7,7 @@
 - UI Status: desktop/ui/index.html updated with Arabic RTL default, gear drawer controls (AR/EN toggle, Gemini Flash default, OpenRouter fallback, API key inputs), and /api/voice/ask wiring
 - Default Experience: Arabic (ar, dir="rtl") by default, with controls/settings (language switcher, API keys, Gemini Flash default, OpenRouter fallback) behind a subtle gear button
 - Core Integration: Live Arabic command verified via jarvis.voice.answer_query (hybrid RAG + system health reply in Arabic); /api/voice/ask, /api/tasks, and jarvis/statemachine.py E2E verified 2026-12-16 (dashboard 201/200 + SM journal chain)
-- Next step (one item): Fix wall-clock budget in TaskStateMachine / run_task_from_db so elapsed time starts at pickup (queued->planning), not at creation — task_7d2dfe02b36c failed wall_clock_limit_exceeded elapsed=1192s > 300s after waiting ~20min in queue. Then rerun a fresh Arabic /api/tasks goal with daemon running to confirm done + non-empty result.
+- Next step (one item): Fix wall-clock budget in TaskStateMachine / run_task_from_db so elapsed time starts at pickup (queued->planning), not at creation — task_7d2dfe02b36c failed wall_clock_limit_exceeded elapsed=1192s > 300s after waiting ~20min in queue. Fix = reset payload._wall_start_mono in transition queued->planning (or compute elapsed from updated_at of the queued->planning journal row). Fresh E2E already verified post-fix target: task_d9a5638d60a3 done with real get_system_health output.
 - Cross-Model Handoff: Shared across Gemini, DeepSeek, and Claude sessions
 
 ## Session Log
@@ -37,3 +37,4 @@
 - [2026-12-20] FULL E2E VERIFIED: fresh POST /api/tasks Arabic goal فحص حالة النظام المحلي والذاكرة -> queue task_20261219T223106Z_85e9a9 -> SM task_d9a5638d60a3 -> state=done in ~17s; result contains real ToolRegistry output: step_1 tool=get_system_health risk_level=read_only status=ok output.timestamp=2026-12-19T22:31:23+00:00. Journal chain verified (see next entry if not yet). Wall-clock bug remains for tasks waiting >300s in queue — fix stays as next step.
 - [2026-12-20] Journal chain for task_d9a5638d60a3: new -> queued (reason dashboard_enqueue:task_20261219T223106Z_85e9a9) -> planning -> acting -> done.
 - [2026-12-20] Journal chain for task_d9a5638d60a3: new -> queued (reason dashboard_enqueue:task_20261219T223106Z_85e9a9) -> planning -> acting -> done.
+- [2026-12-20] Full journal for task_d9a5638d60a3: new->queued | queued->planning | planning->acting(step1) | acting->acting(tool=get_system_health ok) | acting->planning(step 1/2) | planning->acting(step2) | acting->acting(tool=recall_memory ok) | acting->done(step 2/2). 2 tools, 2 steps, both ok.
