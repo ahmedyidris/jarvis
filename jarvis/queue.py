@@ -517,7 +517,7 @@ def sync_bridged_status(
     if not path.exists():
         return None
     with _queue_lock(path):
-        tasks = _read_tasks_unlocked(path)
+        tasks = _read_unlocked(path)
         for item in tasks:
             if item.get("bridged_sm_id") == sm_id and item.get("status") == "bridged":
                 item["status"] = new_status
