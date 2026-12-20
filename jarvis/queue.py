@@ -519,12 +519,13 @@ def sync_bridged_status(
     with _queue_lock(path):
         tasks = _read_unlocked(path)
         for item in tasks:
-            if item.get("bridged_sm_id") == sm_id and item.get("status") == "bridged":
-                item["status"] = new_status
-                item["sm_state"] = sm_state
-                if result is not None:
-                    item["result"] = sanitize_record(result, preserve_home=True)
-                item["updated_at"] = _utc_now()
-                _atomic_write_unlocked(path, tasks)
+            if item.get("bridged_sm_id") == sm_id:
+                if item.get("status") == "bridged":
+                    item["status"] = new_status
+                    item["sm_state"] = sm_state
+                    if result is not None:
+                        item["result"] = sanitize_record(result, preserve_home=True)
+                    item["updated_at"] = _utc_now()
+                    _atomic_write_unlocked(path, tasks)
                 return dict(item)
     return None

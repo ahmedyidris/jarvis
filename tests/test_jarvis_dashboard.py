@@ -728,6 +728,19 @@ class CompanionStateApiTests(unittest.TestCase):
                     task_queue.next(max_attempts=3, cfg=cfg),
                     "bridged queue entry must not be claimable by next()",
                 )
+
+                # Write-back: SM terminal transition flips queue.json entry to completed.
+                sm.transition(row["id"], "planning", "test pickup")
+                sm.transition(row["id"], "acting", "test act")
+                sm.transition(
+                    row["id"], "done", "test done",
+                    result_patch={"step_1": {"ok": True, "tool": "test"}},
+                )
+                q_after = [t for t in task_queue.list(cfg=cfg) if t.get("id") == q_id]
+                self.assertEqual(len(q_after), 1)
+                self.assertEqual(q_after[0].get("status"), "completed")
+                self.assertEqual(q_after[0].get("sm_state"), "done")
+                self.assertIsInstance(q_after[0].get("result"), dict)
             finally:
                 server.shutdown()
                 server.server_close()
