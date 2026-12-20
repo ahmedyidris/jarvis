@@ -7,7 +7,7 @@
 - UI Status: desktop/ui/index.html updated with Arabic RTL default, gear drawer controls (AR/EN toggle, Gemini Flash default, OpenRouter fallback, API key inputs), and /api/voice/ask wiring
 - Default Experience: Arabic (ar, dir="rtl") by default, with controls/settings (language switcher, API keys, Gemini Flash default, OpenRouter fallback) behind a subtle gear button
 - Core Integration: Live Arabic command verified via jarvis.voice.answer_query (hybrid RAG + system health reply in Arabic); /api/voice/ask, /api/tasks, and jarvis/statemachine.py E2E verified 2026-12-16 (dashboard 201/200 + SM journal chain)
-- Next step (one item): No open defects. queue.json write-back on SM terminal verified (bf6a2cf) — SM transition flips bridged queue entry to completed/failed with sm_state + result; mirror test asserts this. CI green (run 50628020726, 31s ✓). Next candidate direction: voice->SM bridge — answer_query action hints currently run sync via JarvisCore.run_goal; route them through task_queue+SM+mark_bridged path so voice commands appear in /api/tasks + journal.
+- Next step (one item): No open defects. Voice->SM bridge landed (Option C hybrid: info hints sync via core.run_goal, task hints via task_queue+SM+mark_bridged); test_voice_ask_task_hint_creates_sm_bridge passes. CI green. Next candidate directions: (a) live-verify voice->SM on real /api/voice/ask with an Arabic task-y goal through daemon; (b) companion UI task list + auto-poll (bigger scope — no task section exists yet); (c) tighten _TASK_HINTS Arabic equivalents (افحص/اعمل/شغّل) if voice-driven Arabic tasks are desired.
 - Cross-Model Handoff: Shared across Gemini, DeepSeek, and Claude sessions
 
 ## Session Log
