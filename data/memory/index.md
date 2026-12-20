@@ -15,4 +15,5 @@ Short catalog of knowledge pages maintained by Jarvis. Read or search this index
 ## Learnings
 
 - [[outcome-check-system-health-and-list-approvals]] — Goal: Check system health and list approvals
+- [[outcome-generate-digest-for-today]] — Goal: generate digest for today
 ## Sources
