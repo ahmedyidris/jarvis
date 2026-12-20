@@ -664,6 +664,75 @@ class CompanionStateApiTests(unittest.TestCase):
             server.server_close()
             thread.join(timeout=2)
 
+    def test_voice_ask_task_hint_creates_sm_bridge(self) -> None:
+        import tempfile
+        from unittest import mock
+        from jarvis import queue as task_queue
+        from jarvis.brain import BrainResult
+        from jarvis.config import load_config, get_path
+        from jarvis.statemachine import TaskStateMachine
+
+        goal = "generate digest"
+        tok = "jdb_test_voice_bridge_tok"
+        with tempfile.TemporaryDirectory(prefix="jarvis_vb_") as td:
+            tmp = Path(td)
+            cfg = load_config()
+            cfg["_resolved_paths"] = dict(cfg.get("_resolved_paths") or {})
+            cfg["_resolved_paths"].update({
+                "data_dir": tmp / "data",
+                "approvals_pending_dir": tmp / "p",
+                "approvals_approved_dir": tmp / "a",
+                "task_queue_file": tmp / "queue.json",
+                "tasks_file": tmp / "tasks.json",
+                "audit_file": tmp / "audit.jsonl",
+            })
+            (tmp / "data").mkdir(parents=True, exist_ok=True)
+            (tmp / "p").mkdir(parents=True, exist_ok=True)
+            (tmp / "a").mkdir(parents=True, exist_ok=True)
+            server = web_dashboard.create_dashboard_server(
+                cfg, host="127.0.0.1", port=0, token=tok,
+                logger=setup_logger("test.dash.vb", tmp / "vb.log"),
+            )
+            thread = threading.Thread(target=server.serve_forever,
+                                      kwargs={"poll_interval": 0.05}, daemon=True)
+            thread.start()
+            base = f"http://127.0.0.1:{server.server_port}"
+            try:
+                with mock.patch("jarvis.voice.GroqBrain") as FakeBrain:
+                    FakeBrain.return_value.chat.return_value = BrainResult(
+                        ok=False, offline=True, content="", model=None,
+                    )
+                    code, body = _http_json(
+                        base + "/api/voice/ask",
+                        method="POST",
+                        body={"text": goal, "speak": False},
+                        headers={"Authorization": f"Bearer {tok}"},
+                    )
+                self.assertEqual(code, 200)
+                self.assertTrue(body.get("ok"))
+                reply = body.get("reply") or ""
+                self.assertIn("Queued as task task_", reply)
+
+                q_tasks = task_queue.list(cfg=cfg)
+                matches = [t for t in q_tasks if "generate digest" in str(t.get("goal", "")).lower()]
+                self.assertEqual(len(matches), 1)
+                self.assertEqual(matches[0].get("status"), "bridged")
+                self.assertTrue(str(matches[0].get("bridged_sm_id", "")).startswith("task_"))
+
+                sm = TaskStateMachine(get_path(cfg, "data_dir") / "tasks.db")
+                sm_row = sm.get_task(matches[0]["bridged_sm_id"])
+                self.assertIsNotNone(sm_row)
+                self.assertEqual(sm_row["state"], "queued")
+                journal = sm.recent_journal(sm_row["id"], limit=5)
+                self.assertTrue(any(
+                    j["from_state"] == "new" and j["to_state"] == "queued"
+                    for j in journal
+                ))
+            finally:
+                server.shutdown()
+                server.server_close()
+                thread.join(timeout=2)
+
     def test_post_tasks_mirrors_into_statemachine(self) -> None:
         import json as _json, tempfile, urllib.request as _ur
         from jarvis.config import load_config, get_path

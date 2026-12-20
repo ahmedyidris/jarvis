@@ -49,24 +49,27 @@ DEFAULT_KOKORO_VOICES = "~/jarvis-x/models/kokoro/voices-v1.0.bin"
 _KOKORO_CACHE: dict[tuple[str, str, int], Any] = {}
 
 _ARABIC_RE = re.compile(r"[\u0600-\u06FF]")
-_ACTION_HINTS = (
+_INFO_HINTS = (
     "check health",
     "system health",
-    "run paper",
     "list clips",
     "list approvals",
-    "generate digest",
-    "remember ",
-    "draft ",
     "weather",
     "temperature",
     "forecast",
     "الطقس",
     "الحرارة",
+)
+_TASK_HINTS = (
+    "run paper",
+    "generate digest",
+    "remember ",
+    "draft ",
     "url watcher",
     "file intel",
     "backup clutter",
 )
+_ACTION_HINTS = _INFO_HINTS + _TASK_HINTS  # backward compat
 
 
 def is_voice_layer_enabled(cfg: dict[str, Any] | None = None) -> bool:
@@ -887,7 +890,21 @@ def answer_query(
 
     q_lower = clean_query.lower()
     core_summary = ""
-    if any(hint in q_lower for hint in _ACTION_HINTS):
+    if any(hint in q_lower for hint in _TASK_HINTS):
+        from jarvis import queue as _task_queue
+        from jarvis.statemachine import TaskStateMachine
+        _task = _task_queue.add(clean_query, cfg=config)
+        _sm_db = get_path(config, "data_dir") / "tasks.db"
+        _sm_row = TaskStateMachine(_sm_db).create_task(
+            clean_query,
+            reason=f"voice_enqueue:{_task['id']}",
+        )
+        _task_queue.mark_bridged(_task["id"], _sm_row["id"], cfg=config)
+        if contains_arabic(clean_query) or _is_arabic_lang(language):
+            core_summary = f"تم وضع المهمة في قائمة الانتظار: {_task['id']}."
+        else:
+            core_summary = f"Queued as task {_task['id']}."
+    elif any(hint in q_lower for hint in _INFO_HINTS):
         core = JarvisCore(config, brain=brain)
         core_out = core.run_goal(clean_query, enqueue=False)
         core_summary = f"Completed task ({core_out['status']}) using {len(core_out['results'])} step(s)."
