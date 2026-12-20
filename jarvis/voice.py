@@ -68,6 +68,16 @@ _TASK_HINTS = (
     "url watcher",
     "file intel",
     "backup clutter",
+    "افحص",
+    "اعمل",
+    "شغّل",
+    "شغل",
+    "لخص",
+    "احفظ",
+    "تذكر",
+    "اكتب مسودة",
+    "نسخ احتياطي",
+    "ملخص اليوم",
 )
 _ACTION_HINTS = _INFO_HINTS + _TASK_HINTS  # backward compat
 
@@ -890,6 +900,7 @@ def answer_query(
 
     q_lower = clean_query.lower()
     core_summary = ""
+    queued_task_reply: str | None = None
     if any(hint in q_lower for hint in _TASK_HINTS):
         from jarvis import queue as _task_queue
         from jarvis.statemachine import TaskStateMachine
@@ -902,8 +913,10 @@ def answer_query(
         _task_queue.mark_bridged(_task["id"], _sm_row["id"], cfg=config)
         if contains_arabic(clean_query) or _is_arabic_lang(language):
             core_summary = f"تم وضع المهمة في قائمة الانتظار: {_task['id']}."
+            queued_task_reply = core_summary
         else:
             core_summary = f"Queued as task {_task['id']}."
+            queued_task_reply = core_summary
     elif any(hint in q_lower for hint in _INFO_HINTS):
         core = JarvisCore(config, brain=brain)
         core_out = core.run_goal(clean_query, enqueue=False)
@@ -931,6 +944,8 @@ def answer_query(
 
     if diag_out is not None:
         reply_text, source = diag_out["reply"], "local_diagnostics"
+    elif queued_task_reply is not None:
+        reply_text, source = queued_task_reply, "voice_sm_bridge"
     else:
         brain_res = client.chat([{"role": "system", "content": sys_prompt}, {"role": "user", "content": user_prompt}])
         if brain_res.ok and brain_res.content:
