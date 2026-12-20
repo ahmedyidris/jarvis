@@ -947,7 +947,7 @@ def answer_query(
     elif queued_task_reply is not None:
         reply_text, source = queued_task_reply, "voice_sm_bridge"
     else:
-        brain_res = client.chat([{"role": "system", "content": sys_prompt}, {"role": "user", "content": user_prompt}])
+        brain_res = client.chat([{"role": "system", "content": sys_prompt}, {"role": "user", "content": user_prompt}], max_tokens=1024)
         if brain_res.ok and brain_res.content:
             reply_text = brain_res.content
             prov = brain_res.provider if isinstance(getattr(brain_res, "provider", None), str) and brain_res.provider else "groq"

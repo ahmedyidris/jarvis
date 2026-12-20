@@ -268,6 +268,9 @@ def _extract_candidate_text(data: dict[str, Any]) -> str:
             chunks.append(part_text)
 
     text = "".join(chunks).strip()
+    if finish_reason == "MAX_TOKENS" and text:
+        import logging
+        logging.getLogger(__name__).warning("Gemini response truncated (finishReason=MAX_TOKENS, chars=%d)", len(text))
     if not text:
         raise ValueError(
             f"Gemini response candidate contained no text (finishReason={finish_reason}, parts={len(parts)})"
