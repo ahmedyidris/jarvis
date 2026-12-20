@@ -494,3 +494,37 @@ def main(argv: List[str] | None = None) -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
+
+def sync_bridged_status(
+    sm_id: str,
+    sm_state: str,
+    *,
+    result: Any = None,
+    cfg: Dict[str, Any] | None = None,
+    queue_path: Path | str | None = None,
+) -> Dict[str, Any] | None:
+    """Sync a terminal TaskStateMachine state back to a bridged queue.json entry."""
+    if not sm_id:
+        return None
+    if sm_state == "done":
+        new_status = "completed"
+    elif sm_state in ("failed", "abandoned"):
+        new_status = "failed"
+    else:
+        return None
+    path = resolve_queue_path(cfg, queue_path=queue_path)
+    if not path.exists():
+        return None
+    with _file_lock(path):
+        tasks = _read_tasks_unlocked(path)
+        for item in tasks:
+            if item.get("bridged_sm_id") == sm_id and item.get("status") == "bridged":
+                item["status"] = new_status
+                item["sm_state"] = sm_state
+                if result is not None:
+                    item["result"] = sanitize_record(result, preserve_home=True)
+                item["updated_at"] = _utc_now()
+                _atomic_write_unlocked(path, tasks)
+                return dict(item)
+    return None

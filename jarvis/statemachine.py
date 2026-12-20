@@ -285,7 +285,18 @@ class TaskStateMachine:
                 (task_id, now, from_state, to_state, line_reason),
             )
             updated = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
-        return self._row_to_dict(updated)
+        updated_dict = self._row_to_dict(updated)
+        if to_state in TERMINAL_STATES:
+            try:
+                from jarvis import queue as task_queue
+                task_queue.sync_bridged_status(
+                    task_id,
+                    to_state,
+                    result=updated_dict.get("result"),
+                )
+            except Exception:
+                pass
+        return updated_dict
 
     def log_journal(self, task_id: str, reason: str, *, state_override: str | None = None) -> None:
         line_reason = _one_line_reason(reason)
