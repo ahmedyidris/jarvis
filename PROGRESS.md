@@ -7,7 +7,7 @@
 - UI Status: desktop/ui/index.html updated with Arabic RTL default, gear drawer controls (AR/EN toggle, Gemini Flash default, OpenRouter fallback, API key inputs), and /api/voice/ask wiring
 - Default Experience: Arabic (ar, dir="rtl") by default, with controls/settings (language switcher, API keys, Gemini Flash default, OpenRouter fallback) behind a subtle gear button
 - Core Integration: Live Arabic command verified via jarvis.voice.answer_query (hybrid RAG + system health reply in Arabic); /api/voice/ask, /api/tasks, and jarvis/statemachine.py E2E verified 2026-12-16 (dashboard 201/200 + SM journal chain)
-- Next step (one item): No open defects from this session. Next candidate work: [decide — e.g. add SM-state auto-refresh on companion UI, or build out the bridged→completed write-back so queue.json itself reflects terminal state rather than only the /api/tasks view].
+- Next step (after Jan 1 2026): CI Actions free minutes reset on the 1st — re-enable ci.yml (git mv .github/workflows/ci.yml.disabled .github/workflows/ci.yml), push, wait 90s, check gh run list --limit 3 → expect green. If still blocked by billing annotation, fix at github.com/settings/billing or make repo public (Actions free for public repos). Until then ci.yml stays disabled so pushes do not spam failure emails.
 - Cross-Model Handoff: Shared across Gemini, DeepSeek, and Claude sessions
 
 ## Session Log
