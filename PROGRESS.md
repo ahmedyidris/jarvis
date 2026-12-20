@@ -1,7 +1,7 @@
 # Jarvis Progress Log
 
 ## Current State
-- Active Branch / Head: ## main...origin/main; 91b8deb (voice->SM bridge live-verified, Arabic _TASK_HINTS + direct voice_sm_bridge reply, companion UI #jarvis-tasks-panel + scoped /api/tasks auto-poll; CI green)
+- Active Branch / Head: ## main...origin/main; 97e62b5 chore(memory): commit digest-task runtime writes (facts.jsonl, index.md, log.md, memory.sqlite, wiki outcome)
 - Working Tree Status: clean
 - Test Suite Baseline: pytest -> 200 passed, 24 subtests passed, 0 failures (verified 2026-12-20 after bumping voice max_tokens to 2048)
 - UI Status: desktop/ui/index.html updated with Arabic RTL default, gear drawer controls (AR/EN toggle, Gemini Flash default, OpenRouter fallback, API key inputs), and /api/voice/ask wiring
