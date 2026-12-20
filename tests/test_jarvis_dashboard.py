@@ -815,3 +815,10 @@ class CompanionStateApiTests(unittest.TestCase):
                 server.server_close()
                 thread.join(timeout=2)
 
+
+    def test_companion_ui_includes_tasks_panel(self):
+        from pathlib import Path
+        ui_html = (Path(__file__).resolve().parent.parent / "desktop" / "ui" / "index.html").read_text(encoding="utf-8")
+        self.assertIn("jarvis-tasks-panel", ui_html)
+        self.assertIn("refreshJarvisTasks", ui_html)
+        self.assertIn("/api/tasks", ui_html)
