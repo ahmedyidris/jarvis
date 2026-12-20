@@ -733,3 +733,73 @@ class CompanionStateApiTests(unittest.TestCase):
                 server.server_close()
                 thread.join(timeout=2)
 
+    def test_bridged_sm_state_mapping_and_writeback(self) -> None:
+        from jarvis import queue as task_queue
+        from jarvis.config import get_path
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            cfg = {
+                "data_dir": str(tmp / "data"),
+                "queue_path": str(tmp / "queue.json"),
+                "dashboard_host": "127.0.0.1",
+                "dashboard_port": 0,
+            }
+            (tmp / "data").mkdir(parents=True, exist_ok=True)
+            tok = "test-dashboard-token-xyz"
+            from jarvis.web_dashboard import DashboardServer
+            server = DashboardServer(
+                ("127.0.0.1", 0),
+                cfg=cfg,
+                token=tok,
+                logger=setup_logger("test.dash.bridge", tmp / "bridge.log"),
+            )
+            thread = threading.Thread(
+                target=server.serve_forever,
+                kwargs={"poll_interval": 0.05},
+                daemon=True,
+            )
+            thread.start()
+            base = f"http://127.0.0.1:{server.server_port}"
+            try:
+                code, body = _http_json(
+                    base + "/api/tasks",
+                    method="POST",
+                    body={"text": "bridge mapping check"},
+                    headers={"Authorization": f"Bearer {tok}"},
+                )
+                self.assertEqual(code, 201)
+                q_id = body["task"]["id"]
+
+                sm = TaskStateMachine(get_path(cfg, "data_dir") / "tasks.db")
+                row = sm.next_resumable_or_queued()
+                self.assertIsNotNone(row)
+                sm_id = row["id"]
+
+                sm.transition(sm_id, "planning", "start")
+                done_row = sm.transition(sm_id, "done", "completed", result_patch={"summary": "ok"})
+
+                synced = task_queue.sync_bridged_status(
+                    sm_id,
+                    "done",
+                    result=done_row.get("result"),
+                    cfg=cfg,
+                )
+                self.assertIsNotNone(synced)
+                self.assertEqual(synced["status"], "completed")
+                self.assertEqual(synced["sm_state"], "done")
+                self.assertEqual(synced["bridged_sm_id"], sm_id)
+
+                code, tasks_body = _http_json(
+                    base + "/api/tasks",
+                    headers={"Authorization": f"Bearer {tok}"},
+                )
+                self.assertEqual(code, 200)
+                recent_by_id = {t["id"]: t for t in tasks_body.get("recent", [])}
+                self.assertIn(q_id, recent_by_id)
+                self.assertEqual(recent_by_id[q_id]["status"], "completed")
+                self.assertEqual(recent_by_id[q_id]["sm_state"], "done")
+            finally:
+                server.shutdown()
+                server.server_close()
+                thread.join(timeout=2)
