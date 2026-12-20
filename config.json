@@ -17,14 +17,14 @@
     "endpoint": "https://api.groq.com/openai/v1/chat/completions",
     "primary_model": "openai/gpt-oss-120b",
     "fallback_model": "llama-3.3-70b-versatile",
-    "timeout_seconds": 30,
+    "timeout_seconds": 15,
     "max_retries": 3,
     "backoff_base_seconds": 1.5,
     "temperature": 0.2,
     "max_tokens": 512,
     "circuit_breaker": {
       "failure_threshold": 3,
-      "cooldown_seconds": 300,
+      "cooldown_seconds": 90,
       "daily_caps": {
         "gemini": 200,
         "groq": 500
