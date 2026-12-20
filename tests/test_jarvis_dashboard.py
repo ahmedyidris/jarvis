@@ -822,3 +822,13 @@ class CompanionStateApiTests(unittest.TestCase):
         self.assertIn("jarvis-tasks-panel", ui_html)
         self.assertIn("refreshJarvisTasks", ui_html)
         self.assertIn("/api/tasks", ui_html)
+
+    def test_tasks_panel_markup_and_controls(self):
+        from pathlib import Path
+        import re
+        ui_html = (Path(__file__).resolve().parent.parent / "desktop" / "ui" / "index.html").read_text(encoding="utf-8")
+        m = re.search(r'<section id="jarvis-tasks-panel"[^>]*>.*?</section>', ui_html, flags=re.S)
+        self.assertIsNotNone(m, "#jarvis-tasks-panel section missing")
+        panel = m.group(0)
+        self.assertIn('aria-live="polite"', panel)
+        self.assertIn("button", panel)
