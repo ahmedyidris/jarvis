@@ -516,7 +516,7 @@ def sync_bridged_status(
     path = resolve_queue_path(cfg, queue_path=queue_path)
     if not path.exists():
         return None
-    with _file_lock(path):
+    with _queue_lock(path):
         tasks = _read_tasks_unlocked(path)
         for item in tasks:
             if item.get("bridged_sm_id") == sm_id and item.get("status") == "bridged":
