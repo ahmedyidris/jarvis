@@ -293,6 +293,9 @@
         } else {
           const reply = d.reply || d.response || d.answer || JSON.stringify(d);
           addMsg("jarvis", reply);
+          if (d.source === "voice_sm_bridge" && typeof window.refreshJarvisTasks === "function") {
+            window.refreshJarvisTasks(true);
+          }
           playReplyAudio(d, reply, voice);
         }
       } catch (err) {
@@ -522,6 +525,92 @@
     });
 
     refreshStatus();
+  </script>
+
+  <style>
+    #jarvis-tasks-panel {
+      position: fixed; bottom: 16px; inset-inline-end: 16px; width: 320px; max-height: 280px;
+      overflow-y: auto; background: rgba(15, 23, 42, 0.92); color: #e2e8f0;
+      border: 1px solid rgba(148, 163, 184, 0.25); border-radius: 12px; padding: 10px 12px;
+      font-family: system-ui, -apple-system, sans-serif; font-size: 12px; z-index: 40;
+      backdrop-filter: blur(8px);
+    }
+    #jarvis-tasks-panel header {
+      display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;
+    }
+    #jarvis-tasks-panel button {
+      background: #1e293b; color: #e2e8f0; border: 1px solid #334155; border-radius: 6px;
+      padding: 2px 8px; cursor: pointer; font-size: 11px;
+    }
+    .jt-item {
+      padding: 5px 0; border-top: 1px solid rgba(148, 163, 184, 0.15);
+      display: flex; justify-content: space-between; gap: 8px;
+    }
+    .jt-goal { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+    .jt-badge { font-weight: 600; font-size: 11px; white-space: nowrap; }
+    .jt-queued, .jt-bridged, .jt-acting { color: #fbbf24; }
+    .jt-completed, .jt-done { color: #34d399; }
+    .jt-failed, .jt-abandoned { color: #f87171; }
+  </style>
+  <section id="jarvis-tasks-panel" aria-live="polite">
+    <header>
+      <strong id="jt-title">Tasks</strong>
+      <button type="button" id="jt-refresh">Refresh</button>
+    </header>
+    <div id="jt-list"><span style="opacity:.6">—</span></div>
+  </section>
+  <script>
+    (() => {
+      let pollTimer = null;
+      const listEl = document.getElementById("jt-list");
+      const titleEl = document.getElementById("jt-title");
+      const btnEl = document.getElementById("jt-refresh");
+
+      const statusText = (t) => t.sm_state || t.status || "queued";
+      const isTerminal = (s) => ["completed", "done", "failed", "abandoned"].includes(s);
+
+      async function refreshJarvisTasks(forcePoll = false) {
+        try {
+          if (typeof currentLang === "function") {
+            const ar = currentLang() === "ar";
+            titleEl.textContent = ar ? "المهام" : "Tasks";
+            btnEl.textContent = ar ? "تحديث" : "Refresh";
+          }
+          if (typeof ensureEngine === "function") await ensureEngine();
+          const headers = typeof getAuthHeaders === "function" ? await getAuthHeaders() : {};
+          const r = await fetch(`${ENGINE_URL}/api/tasks`, { headers });
+          if (!r.ok) return;
+          const d = await r.json();
+          const queued = Array.isArray(d.queued) ? d.queued : [];
+          const recent = Array.isArray(d.recent) ? d.recent : [];
+          const items = [...queued, ...recent].slice(0, 6);
+
+          if (!items.length) {
+            listEl.innerHTML = `<span style="opacity:.6">${typeof currentLang === "function" && currentLang() === "ar" ? "لا توجد مهام" : "No tasks"}</span>`;
+          } else {
+            listEl.innerHTML = items.map((t) => {
+              const st = statusText(t);
+              const goal = String(t.text || t.goal || t.id || "").replace(/[<>&]/g, "");
+              return `<div class="jt-item"><span class="jt-goal" title="${goal}">${goal}</span><span class="jt-badge jt-${st}">${st}</span></div>`;
+            }).join("");
+          }
+
+          const hasActive = queued.length > 0 || items.some((t) => !isTerminal(statusText(t)));
+          if (hasActive || forcePoll) {
+            if (!pollTimer) {
+              pollTimer = setInterval(() => refreshJarvisTasks(false), 3000);
+            }
+          } else if (pollTimer) {
+            clearInterval(pollTimer);
+            pollTimer = null;
+          }
+        } catch (_) {}
+      }
+
+      window.refreshJarvisTasks = refreshJarvisTasks;
+      btnEl.addEventListener("click", () => refreshJarvisTasks(false));
+      refreshJarvisTasks(false);
+    })();
   </script>
 </body>
 </html>
