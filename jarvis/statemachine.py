@@ -293,6 +293,7 @@ class TaskStateMachine:
                     task_id,
                     to_state,
                     result=updated_dict.get("result"),
+                    queue_path=self.db_path.parent / "queue.json",
                 )
             except Exception:
                 pass
