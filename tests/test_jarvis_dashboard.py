@@ -736,6 +736,7 @@ class CompanionStateApiTests(unittest.TestCase):
     def test_bridged_sm_state_mapping_and_writeback(self) -> None:
         from jarvis import queue as task_queue
         from jarvis.config import get_path
+        from jarvis.statemachine import TaskStateMachine
 
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp = Path(tmpdir)
