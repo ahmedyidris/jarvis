@@ -1,10 +1,10 @@
 # Jarvis Machine & Project State
 
-> Verified from the machine 2026-12-16 02:43EET: HEAD `d3bce72` on `main`. Full suite: 191 passed, 24 subtests passed.
-> pytest tail: `191 passed, 24 subtests passed in 53.29s`
+> Verified from the machine 2026-12-20: HEAD `15c5dc9 progress: SUPERSEDING CORRECTION — 4 lines in e036cb7 were placeholder or wrong; actual verdict: proof ladder is seeded data (clip_20261220T154727Z_b7d398 paid, payout=0.0, template URL), not real income` on `main`. Full suite: 200 passed, 24 subtests passed.
+> For full change history since 2026-12-16, see PROGRESS.md Session Log (PROGRESS.md = append-only audit log; this file = current state summary).
 
 
-Updated: 2026-12-05T20:15Z (`2026-12-05 EET`) | Branch: `autonomy-1206` | Repo: `/home/ahmedyidris/jarvis`
+Updated: 2026-12-20 | Branch: `main` | Repo: `/home/ahmedyidris/jarvis`
 
 ## 1. Environment & Resource State (Task B & Current Host Check)
 
