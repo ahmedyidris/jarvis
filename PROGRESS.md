@@ -3,11 +3,11 @@
 ## Current State
 - Active Branch / Head: ## main...origin/main; 91b8deb (voice->SM bridge live-verified, Arabic _TASK_HINTS + direct voice_sm_bridge reply, companion UI #jarvis-tasks-panel + scoped /api/tasks auto-poll; CI green)
 - Working Tree Status: clean
-- Test Suite Baseline: pytest -> 200 passed, 24 subtests passed, 0 failures (verified 2026-12-20 after #jarvis-tasks-panel smoke test)
+- Test Suite Baseline: pytest -> 200 passed, 24 subtests passed, 0 failures (verified 2026-12-20 after bumping voice max_tokens to 2048)
 - UI Status: desktop/ui/index.html updated with Arabic RTL default, gear drawer controls (AR/EN toggle, Gemini Flash default, OpenRouter fallback, API key inputs), and /api/voice/ask wiring
 - Default Experience: Arabic (ar, dir="rtl") by default, with controls/settings (language switcher, API keys, Gemini Flash default, OpenRouter fallback) behind a subtle gear button
 - Core Integration: Live Arabic command verified via jarvis.voice.answer_query (hybrid RAG + system health reply in Arabic); /api/voice/ask, /api/tasks, and jarvis/statemachine.py E2E verified 2026-12-16 (dashboard 201/200 + SM journal chain)
-- Next step (one item): Investigate non-task Gemini reply truncation if seen in normal chat (or post one campaign clip to advance the jarvisd Proof Ladder).
+- Next step (one item): Restart jarvisd if needed to pick up max_tokens=2048, or advance the jarvisd Proof Ladder by posting one campaign clip.
 - Cross-Model Handoff: Shared across Gemini, DeepSeek, and Claude sessions
 
 ## Session Log
