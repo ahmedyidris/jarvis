@@ -289,13 +289,16 @@
       busy = true;
       btnSend.disabled = true;
       addMsg("user", clean);
-      const wait = addMsg("sys", "Thinking…");
+      const wait = addMsg("sys", currentLang() === "ar" ? "جاري التفكير…" : "Thinking…");
       const voice = voiceSelect.value;
+      const ac = new AbortController();
+      const timer = setTimeout(() => ac.abort(), 45000);
 
       try {
         await ensureEngine();
         const headers = await getAuthHeaders();
         const r = await fetch(`${ENGINE_URL}/api/voice/ask`, {
+          signal: ac.signal,
           method: "POST",
           headers,
           body: JSON.stringify({
@@ -326,6 +329,7 @@
         wait.remove();
         addMsg("sys", `Engine unreachable on 127.0.0.1:8765 (${err})`);
       } finally {
+        clearTimeout(timer);
         busy = false;
         btnSend.disabled = false;
         await refreshStatus();
@@ -516,6 +520,10 @@
       if (msgInputEl) msgInputEl.placeholder = isAr ? "اكتب أمراً لـ J.A.R.V.I.S…" : "Message J.A.R.V.I.S.…";
       if (btnMicEl && !nativeRecording) btnMicEl.textContent = isAr ? "صوت" : "Voice";
       if (btnSendEl) btnSendEl.textContent = isAr ? "إرسال" : "Send";
+      const sBtn = document.getElementById("btnStartEngine");
+      const xBtn = document.getElementById("btnStopEngine");
+      if (sBtn) sBtn.textContent = isAr ? "تشغيل المحرك" : "Start Engine";
+      if (xBtn) xBtn.textContent = isAr ? "إيقاف المحرك" : "Stop Engine";
       localStorage.setItem("jarvis_ui_lang", currentLang());
     }
 
