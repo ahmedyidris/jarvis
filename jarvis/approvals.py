@@ -260,6 +260,20 @@ def reject_request(
     tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
     os.replace(tmp, dest)
     pending_path.unlink(missing_ok=True)
+    task_id = (data.get("payload") or {}).get("task_id")
+    if task_id:
+        try:
+            from . import queue as _task_queue
+            for t in _task_queue.list(cfg=config):
+                if t.get("id") == task_id and t.get("status") == "waiting_approval":
+                    _task_queue.fail(
+                        task_id,
+                        {"reason": f"approval {clean_id} rejected by {actor}"},
+                        cfg=config,
+                    )
+                    break
+        except Exception:
+            pass  # never let queue sync break rejection
     return {"ok": True, "status": "rejected", "id": clean_id, "action_type": data.get("action_type"), "message": f"Rejected {clean_id} ({data.get('action_type', 'unknown')})."}
 
 
