@@ -931,10 +931,21 @@ def answer_query(
         if is_ar
         else "Reply in 1 to 3 clear spoken sentences, no markdown bullets or code blocks."
     )
+    _bc = config.get("brain") or {}
+    _local_model = str(_bc.get("ollama_model") or "qwen3.5:4b")
+    _gem_model = str(_bc.get("gemini_model") or "gemini-3.5-flash")
+    _runtime_facts = (
+        " Ground truth about you (never contradict): you are Jarvis running locally on this Chromebook. "
+        f"Configured providers: primary Gemini '{_gem_model}', fallback Groq/OpenRouter, local Ollama '{_local_model}'. "
+        "You are NOT GPT-4o and NOT an OpenAI model — never claim to be GPT-4o or give a knowledge cutoff. "
+        "Capabilities: local memory/RAG, task queue + state machine (enqueues run via daemon), system health, weather skill, "
+        "URL watcher, file intel, digest generation. You are local-first; outbound requests/skills that touch the internet "
+        "(weather, URL watcher) exist but require approval via the approvals gate."
+    )
     sys_prompt = (
         "You are J.A.R.V.I.S., a sharp, calm, and resourceful personal AI assistant. "
         "Be direct, insightful, and practical across technical tasks, problem-solving, and daily life without sounding robotic. "
-        + lang_rule
+        + lang_rule + _runtime_facts
     )
     user_prompt = clean_query
     if memory_context:
