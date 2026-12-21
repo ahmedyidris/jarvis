@@ -436,10 +436,10 @@
         const div = document.createElement("div");
         div.className = "card row";
         div.innerHTML = `
-          <div><strong>${p.provider}</strong> <span class="small">(${p.connected ? "Connected" : "Local"} · Backup ${p.backup_enabled ? "On" : "Off"})</span></div>
+          <div><strong>${p.provider}</strong> <span class="small">(${p.connected ? "Connected" : "Not connected"} · Backup ${p.connected && p.backup_enabled ? "On" : "Off"})</span></div>
           <div class="row">
-            <button type="button" class="secondary" onclick="setProv('${p.provider}', ${!p.connected}, ${p.backup_enabled})">${p.connected ? "Disconnect" : "Connect"}</button>
-            <button type="button" class="secondary" onclick="setProv('${p.provider}', ${p.connected || true}, ${!p.backup_enabled})">${p.backup_enabled ? "Backup Off" : "Backup On"}</button>
+            <button type="button" class="secondary" disabled title="OAuth not configured yet">${p.connected ? "Disconnect" : "Not connected"}</button>
+            <button type="button" class="secondary" disabled title="Requires real OAuth connection">${p.connected && p.backup_enabled ? "Backup Off" : "Backup Off"}</button>
           </div>`;
         pBox.appendChild(div);
       });
@@ -552,6 +552,9 @@
   </script>
 
   <style>
+    #jarvis-tasks-panel.dock-start { inset-inline-start: 16px; inset-inline-end: auto; }
+    #jarvis-tasks-panel.dock-end { inset-inline-end: 16px; inset-inline-start: auto; }
+    #jarvis-tasks-panel.hidden { display: none; }
     #jarvis-tasks-panel {
       position: fixed; bottom: 16px; inset-inline-end: 16px; width: 320px; max-height: 280px;
       overflow-y: auto; background: rgba(15, 23, 42, 0.92); color: #e2e8f0;
@@ -636,5 +639,40 @@
       refreshJarvisTasks(false);
     })();
   </script>
+
+  <script>
+    (function () {
+      const panel = document.getElementById("jarvis-tasks-panel");
+      if (!panel) return;
+      const head = panel.querySelector("header");
+      const savedDock = localStorage.getItem("jarvis_tasks_dock") || "end";
+      const savedClosed = localStorage.getItem("jarvis_tasks_closed") === "1";
+      panel.classList.add(savedDock === "start" ? "dock-start" : "dock-end");
+      if (savedClosed) panel.classList.add("hidden");
+
+      if (head) {
+        const moveBtn = document.createElement("button");
+        moveBtn.type = "button";
+        moveBtn.textContent = "⇄";
+        moveBtn.title = "Move left/right";
+        moveBtn.onclick = () => {
+          const isStart = panel.classList.contains("dock-start");
+          panel.classList.toggle("dock-start", !isStart);
+          panel.classList.toggle("dock-end", isStart);
+          localStorage.setItem("jarvis_tasks_dock", isStart ? "end" : "start");
+        };
+        const closeBtn = document.createElement("button");
+        closeBtn.type = "button";
+        closeBtn.textContent = "×";
+        closeBtn.title = "Close tasks panel";
+        closeBtn.onclick = () => {
+          panel.classList.add("hidden");
+          localStorage.setItem("jarvis_tasks_closed", "1");
+        };
+        head.append(moveBtn, closeBtn);
+      }
+    })();
+  </script>
+
 </body>
 </html>
