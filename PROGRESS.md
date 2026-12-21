@@ -1,13 +1,14 @@
 # Jarvis Progress Log
 
 ## Current State
-- Active Branch / Head: ## main...origin/main; 97e62b5 chore(memory): commit digest-task runtime writes (facts.jsonl, index.md, log.md, memory.sqlite, wiki outcome)
-- Working Tree Status: clean
-- Test Suite Baseline: pytest -> 200 passed, 24 subtests passed, 0 failures (verified 2026-12-20 after bumping voice max_tokens to 2048)
+- Active Branch / Head: ## main...origin/main; 381963a progress: CORRECT 4309cf1/aa19188 false 201 claim; test added in next commit
+- Working Tree Status: M PROGRESS.md
+ M docs/STATE.md
+- Test Suite Baseline: pytest -> 201 passed, 24 subtests passed, 0 failures (verified 2026-12-21 after ApprovalRejectWriteBackTests added)
 - UI Status: desktop/ui/index.html updated with Arabic RTL default, gear drawer controls (AR/EN toggle, Gemini Flash default, OpenRouter fallback, API key inputs), and /api/voice/ask wiring
 - Default Experience: Arabic (ar, dir="rtl") by default, with controls/settings (language switcher, API keys, Gemini Flash default, OpenRouter fallback) behind a subtle gear button
 - Core Integration: Live Arabic command verified via jarvis.voice.answer_query (hybrid RAG + system health reply in Arabic); /api/voice/ask, /api/tasks, and jarvis/statemachine.py E2E verified 2026-12-16 (dashboard 201/200 + SM journal chain)
-- Next step (one item): Restart jarvisd if needed to pick up max_tokens=2048, or advance the jarvisd Proof Ladder by posting one campaign clip.
+- Next step (one item): No open code defects. All Gemini plan items 1-4 closed (docs header, parity, reject write-back, disk 80%). Remaining: (5) human action — post one real campaign clip so proof ladder reads genuine posted>0 with a real URL; (6) cross-platform build dry-run (tauri-desktop.yml) after (5) or independently. Optional cleanups: 6 tiny HF stub dirs (~20K), STATE.md body §3 test count refresh. Full state snapshot before any new direction: ./jarvis-progress + python -m pytest -q.
 - Cross-Model Handoff: Shared across Gemini, DeepSeek, and Claude sessions
 
 ## Session Log

@@ -1,6 +1,6 @@
 # Jarvis Machine & Project State
 
-> Verified from the machine 2026-12-20: HEAD `15c5dc9 progress: SUPERSEDING CORRECTION — 4 lines in e036cb7 were placeholder or wrong; actual verdict: proof ladder is seeded data (clip_20261220T154727Z_b7d398 paid, payout=0.0, template URL), not real income` on `main`. Full suite: 200 passed, 24 subtests passed.
+> Verified from the machine 2026-12-21: HEAD `381963a progress: CORRECT 4309cf1/aa19188 false 201 claim; test added in next commit` on `main`. Full suite: 201 passed, 24 subtests passed.
 > For full change history since 2026-12-16, see PROGRESS.md Session Log (PROGRESS.md = append-only audit log; this file = current state summary).
 
 
