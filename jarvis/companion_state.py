@@ -108,3 +108,39 @@ def set_companion_offline_first(enabled: bool, path: Path | None = None) -> dict
     tmp.write_text(json.dumps(st, indent=2) + "\n", encoding="utf-8")
     tmp.replace(target)
     return {"ok": True, "offline_first": st["offline_first"], "companion_state": st}
+
+
+def load_ui_prefs(path: Path | None = None) -> dict[str, Any]:
+    st = load_companion_state(path)
+    ui = st.get("ui") if isinstance(st.get("ui"), dict) else {}
+    lang = str(ui.get("language") or "ar").lower()
+    if lang not in ("ar", "en"):
+        lang = "ar"
+    return {
+        "language": lang,
+        "tasks_dock": "start" if str(ui.get("tasks_dock") or "end") == "start" else "end",
+        "tasks_closed": bool(ui.get("tasks_closed", False)),
+    }
+
+
+def set_ui_prefs(*, language: str | None = None, tasks_dock: str | None = None,
+                 tasks_closed: bool | None = None, path: Path | None = None) -> dict[str, Any]:
+    target = path or companion_state_path()
+    st = load_companion_state(target)
+    ui = dict(st.get("ui") or {}) if isinstance(st.get("ui"), dict) else {}
+    if language is not None:
+        v = str(language).lower()
+        if v not in ("ar", "en"):
+            return {"ok": False, "error": "language must be ar or en"}
+        ui["language"] = v
+    if tasks_dock is not None:
+        v = "start" if str(tasks_dock) == "start" else "end"
+        ui["tasks_dock"] = v
+    if tasks_closed is not None:
+        ui["tasks_closed"] = bool(tasks_closed)
+    st["ui"] = ui
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(st, indent=2) + "\n", encoding="utf-8")
+    tmp.replace(target)
+    return {"ok": True, **load_ui_prefs(target)}

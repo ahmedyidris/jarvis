@@ -216,6 +216,53 @@
     let audioChunks = [];
     let busy = false;
 
+
+    // ---- STEP 1: hard timeout on every fetch so the UI can never sit on "Thinking..." forever
+    const _origFetch = window.fetch.bind(window);
+    window.fetch = function (input, init) {
+      init = Object.assign({}, init || {});
+      const ctrl = new AbortController();
+      const ms = 60000;
+      const timer = setTimeout(() => ctrl.abort(), ms);
+      init.signal = ctrl.signal;
+      return _origFetch(input, init).catch(err => {
+        if (err && (err.name === "AbortError" || String(err).includes("aborted"))) {
+          const e = new Error("TIMEOUT after " + (ms / 1000) + "s"); e.name = "AbortError"; throw e;
+        }
+        throw err;
+      }).finally(() => clearTimeout(timer));
+    };
+
+    // ---- STEP 2: i18n dictionary + DOM translation pass
+    const I18N = {
+      en: { thinking: "Thinking…", transcribing: "Transcribing…", online: "J.A.R.V.I.S. Online", engine: "Engine:",
+            start: "Start Engine", stop: "Stop Engine", voice_reply: "Voice reply", controls: "Controls", voice: "صوت",
+            send: "Send", model: "Model:", offline_on: "Offline-First: ON", offline_off: "Offline-First: OFF",
+            connected: "Connected", not_connected: "Not connected", backup_on: "Backup On", backup_off: "Backup Off",
+            approve: "Approve", reject: "Reject", tasks_title: "Tasks", refresh: "Refresh", timeout: "Timed out after 60s — the model did not answer (see jarvis/logs/dashboard.log)" },
+      ar: { thinking: "جاري التفكير…", transcribing: "جاري التفريغ…", online: "J.A.R.V.I.S. متصل", engine: "المحرك:",
+            start: "تشغيل المحرك", stop: "إيقاف المحرك", voice_reply: "رد صوتي", controls: "التحكم", voice: "صوت",
+            send: "إرسال", model: "الموديل:", offline_on: "وضع أوفلاين أولاً: ON", offline_off: "وضع أوفلاين أولاً: OFF",
+            connected: "متصل", not_connected: "غير متصل", backup_on: "نسخ احتياطي: On", backup_off: "نسخ احتياطي: Off",
+            approve: "موافقة", reject: "رفض", tasks_title: "المهام", refresh: "تحديث", timeout: "انتهت المهلة (60 ثانية) — الموديل لم يرد (راجع jarvis/logs/dashboard.log)" }
+    };
+    function T(key) {
+      const lang = (document.getElementById("langSelect") && document.getElementById("langSelect").value === "en") ? "en" : "ar";
+      return (I18N[lang] && I18N[lang][key]) || I18N.en[key] || key;
+    }
+    const STATIC_MAP = {
+      en: { "Start Engine": "Start Engine", "Stop Engine": "Stop Engine", "Voice reply": "Voice reply", "Controls": "Controls" },
+      ar: { "Start Engine": "تشغيل المحرك", "Stop Engine": "إيقاف المحرك", "Voice reply": "رد صوتي", "Controls": "التحكم" }
+    };
+    function translateDom() {
+      const lang = (document.getElementById("langSelect") && document.getElementById("langSelect").value === "en") ? "en" : "ar";
+      const map = STATIC_MAP[lang] || {};
+      const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+      let n; while ((n = walker.nextNode())) {
+        const t = n.nodeValue.trim(); if (map[t]) n.nodeValue = n.nodeValue.replace(t, map[t]);
+      }
+    }
+
     function addMsg(role, text) {
       const div = document.createElement("div");
       div.className = `msg ${role}`;
@@ -289,13 +336,16 @@
       busy = true;
       btnSend.disabled = true;
       addMsg("user", clean);
-      const wait = addMsg("sys", "Thinking…");
+      const wait = addMsg("sys", currentLang() === "ar" ? "جاري التفكير…" : "Thinking…");
       const voice = voiceSelect.value;
+      const ac = new AbortController();
+      const timer = setTimeout(() => ac.abort(), 45000);
 
       try {
         await ensureEngine();
         const headers = await getAuthHeaders();
         const r = await fetch(`${ENGINE_URL}/api/voice/ask`, {
+          signal: ac.signal,
           method: "POST",
           headers,
           body: JSON.stringify({
@@ -324,8 +374,17 @@
         }
       } catch (err) {
         wait.remove();
-        addMsg("sys", `Engine unreachable on 127.0.0.1:8765 (${err})`);
+        if (err && (err.name === "AbortError" || String(err).includes("TIMEOUT"))) {
+          addMsg("sys", T("timeout"));
+        } else {
+          if (err && (err.name === "AbortError" || String(err).includes("TIMEOUT"))) {
+          addMsg("sys", T("timeout"));
+        } else {
+          addMsg("sys", `Engine unreachable on 127.0.0.1:8765 (${err})`);
+        }
+        }
       } finally {
+        clearTimeout(timer);
         busy = false;
         btnSend.disabled = false;
         await refreshStatus();
@@ -335,7 +394,7 @@
     let nativeRecording = false;
     async function transcribeBase64(b64, mimeType = "audio/wav") {
       if (!b64) return;
-      const note = addMsg("sys", "Transcribing…");
+      const note = addMsg("sys", T("transcribing"));
       try {
         const headers = await getAuthHeaders();
         const r = await fetch(`${ENGINE_URL}/api/voice/transcribe`, {
@@ -427,7 +486,7 @@
     function renderDrawer() {
       const offBtn = document.getElementById("btnToggleOffline");
       const isOff = stateCache.offline_first !== false;
-      offBtn.textContent = isOff ? "Offline-First: ON" : "Offline-First: OFF";
+      offBtn.textContent = isOff ? T("offline_on") : T("offline_off");
       offBtn.className = isOff ? "approve" : "reject";
 
       const pBox = document.getElementById("providersBox");
@@ -436,10 +495,10 @@
         const div = document.createElement("div");
         div.className = "card row";
         div.innerHTML = `
-          <div><strong>${p.provider}</strong> <span class="small">(${p.connected ? "Connected" : "Local"} · Backup ${p.backup_enabled ? "On" : "Off"})</span></div>
+          <div><strong>${p.provider}</strong> <span class="small">(${p.connected ? T("connected") : T("not_connected")} · ${p.connected && p.backup_enabled ? T("backup_on") : T("backup_off")})</span></div>
           <div class="row">
-            <button type="button" class="secondary" onclick="setProv('${p.provider}', ${!p.connected}, ${p.backup_enabled})">${p.connected ? "Disconnect" : "Connect"}</button>
-            <button type="button" class="secondary" onclick="setProv('${p.provider}', ${p.connected || true}, ${!p.backup_enabled})">${p.backup_enabled ? "Backup Off" : "Backup On"}</button>
+            <button type="button" class="secondary" disabled title="OAuth not configured yet">${p.connected ? "Disconnect" : "Not connected"}</button>
+            <button type="button" class="secondary" disabled title="Requires real OAuth connection">${p.connected && p.backup_enabled ? "Backup Off" : "Backup Off"}</button>
           </div>`;
         pBox.appendChild(div);
       });
@@ -516,9 +575,16 @@
       if (msgInputEl) msgInputEl.placeholder = isAr ? "اكتب أمراً لـ J.A.R.V.I.S…" : "Message J.A.R.V.I.S.…";
       if (btnMicEl && !nativeRecording) btnMicEl.textContent = isAr ? "صوت" : "Voice";
       if (btnSendEl) btnSendEl.textContent = isAr ? "إرسال" : "Send";
+      const sBtn = document.getElementById("btnStartEngine");
+      const xBtn = document.getElementById("btnStopEngine");
+      if (sBtn) sBtn.textContent = isAr ? "تشغيل المحرك" : "Start Engine";
+      if (xBtn) xBtn.textContent = isAr ? "إيقاف المحرك" : "Stop Engine";
       localStorage.setItem("jarvis_ui_lang", currentLang());
     }
 
+    ["primaryModelSelect","fallbackModelSelect","geminiKeyInput","openrouterKeyInput"].forEach(id => {
+      const el = document.getElementById(id); if (el) { const lab = el.closest("label") || el.parentElement; if (lab) lab.style.display = "none"; }
+    });
     function loadSavedPrefs() {
       const savedLang = localStorage.getItem("jarvis_ui_lang");
       if (langSelect && (savedLang === "ar" || savedLang === "en")) langSelect.value = savedLang;
@@ -533,7 +599,7 @@
       applyLanguageUI();
     }
 
-    if (langSelect) langSelect.addEventListener("change", applyLanguageUI);
+    if (langSelect) langSelect.addEventListener("change", () => { applyLanguageUI(); saveUiPrefs({ language: currentLang() }); });
     if (primaryModelSelect) primaryModelSelect.addEventListener("change", () => localStorage.setItem("jarvis_primary_model", primaryModelSelect.value));
     if (fallbackModelSelect) fallbackModelSelect.addEventListener("change", () => localStorage.setItem("jarvis_fallback_model", fallbackModelSelect.value));
     if (geminiKeyInput) geminiKeyInput.addEventListener("input", () => localStorage.setItem("jarvis_gemini_key", geminiKeyInput.value.trim()));
@@ -548,10 +614,14 @@
       renderDrawer();
     });
 
+    syncLangFromConfig();
     refreshStatus();
   </script>
 
   <style>
+    #jarvis-tasks-panel.dock-start { inset-inline-start: 16px; inset-inline-end: auto; }
+    #jarvis-tasks-panel.dock-end { inset-inline-end: 16px; inset-inline-start: auto; }
+    #jarvis-tasks-panel.hidden { display: none; }
     #jarvis-tasks-panel {
       position: fixed; bottom: 16px; inset-inline-end: 16px; width: 320px; max-height: 280px;
       overflow-y: auto; background: rgba(15, 23, 42, 0.92); color: #e2e8f0;
@@ -636,5 +706,40 @@
       refreshJarvisTasks(false);
     })();
   </script>
+
+  <script>
+    (function () {
+      const panel = document.getElementById("jarvis-tasks-panel");
+      if (!panel) return;
+      const head = panel.querySelector("header");
+      const savedDock = localStorage.getItem("jarvis_tasks_dock") || "end";
+      const savedClosed = localStorage.getItem("jarvis_tasks_closed") === "1";
+      panel.classList.add(savedDock === "start" ? "dock-start" : "dock-end");
+      if (savedClosed) panel.classList.add("hidden");
+
+      if (head) {
+        const moveBtn = document.createElement("button");
+        moveBtn.type = "button";
+        moveBtn.textContent = "⇄";
+        moveBtn.title = "Move left/right";
+        moveBtn.onclick = () => {
+          const isStart = panel.classList.contains("dock-start");
+          panel.classList.toggle("dock-start", !isStart);
+          panel.classList.toggle("dock-end", isStart);
+          localStorage.setItem("jarvis_tasks_dock", isStart ? "end" : "start"); try { (async()=>{ const headers = await getAuthHeaders(); await fetch(`${ENGINE_URL}/api/ui_prefs`, {method:"POST", headers, body: JSON.stringify({tasks_dock: isStart ? "end" : "start"})}); })(); } catch(_){} try { (async()=>{ const headers = await getAuthHeaders(); await fetch(`${ENGINE_URL}/api/ui_prefs`, {method:"POST", headers, body: JSON.stringify({tasks_dock: isStart ? "end" : "start"})}); })(); } catch(_){}
+        };
+        const closeBtn = document.createElement("button");
+        closeBtn.type = "button";
+        closeBtn.textContent = "×";
+        closeBtn.title = "Close tasks panel";
+        closeBtn.onclick = () => {
+          panel.classList.add("hidden");
+          localStorage.setItem("jarvis_tasks_closed", "1"); try { (async()=>{ const headers = await getAuthHeaders(); await fetch(`${ENGINE_URL}/api/ui_prefs`, {method:"POST", headers, body: JSON.stringify({tasks_closed: true})}); })(); } catch(_){} try { (async()=>{ const headers = await getAuthHeaders(); await fetch(`${ENGINE_URL}/api/ui_prefs`, {method:"POST", headers, body: JSON.stringify({tasks_closed: true})}); })(); } catch(_){}
+        };
+        head.append(moveBtn, closeBtn);
+      }
+    })();
+  </script>
+
 </body>
 </html>

@@ -1,132 +1,405 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" dir="ltr" data-state="idle">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <meta name="theme-color" content="#0b0f17" />
+  <meta name="theme-color" content="#05080c" />
   <link rel="manifest" href="/manifest.webmanifest" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="Jarvis" />
   <link rel="apple-touch-icon" href="/icon-192.png" />
   <link rel="icon" href="/icon.svg" type="image/svg+xml" />
-  <title>J.A.R.V.I.S. — Jarvis Control</title>
+  <title>J.A.R.V.I.S. — HUD</title>
   <style>
     :root {
-      --bg: #0b0f17;
-      --panel: #121826;
-      --ink: #eef2f7;
-      --muted: #94a3b8;
-      --accent: #38bdf8;
-      --border: #1e293b;
+      --bg: #05080c;
+      --cyan: #37e6ff;
+      --cyan-dim: rgba(55, 230, 255, 0.25);
+      --cyan-soft: rgba(55, 230, 255, 0.12);
+      --amber: #ffb347;
+      --amber-soft: rgba(255, 179, 71, 0.14);
+      --red: #ff4d4d;
+      --red-soft: rgba(255, 77, 77, 0.14);
+      --ink: #e6f6fa;
+      --muted: #7ea3b0;
+      --line: rgba(55, 230, 255, 0.22);
+      --panel: rgba(5, 12, 18, 0.78);
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+      --sans: system-ui, -apple-system, "Segoe UI", Tahoma, "Noto Sans Arabic", Arial, sans-serif;
     }
+
     * { box-sizing: border-box; }
-    body {
+
+    html, body {
       margin: 0;
-      min-height: 100vh;
-      background: radial-gradient(circle at top, #131c2e 0%, var(--bg) 65%);
-      color: var(--ink);
-      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      padding: 24px;
-    }
-    .companion {
+      padding: 0;
       width: 100%;
-      max-width: 680px;
-      background: rgba(18, 24, 38, 0.92);
-      border: 1px solid var(--border);
-      border-radius: 20px;
-      padding: 28px;
-      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
+      height: 100%;
+      overflow: hidden;
+      background: var(--bg);
+      color: var(--ink);
+      font-family: var(--sans);
     }
-    .header {
+
+    /* Full-screen HUD grid */
+    .hud-shell {
+      position: relative;
+      width: 100vw;
+      height: 100vh;
+      overflow: hidden;
+      background: radial-gradient(circle at 50% 48%, rgba(55, 230, 255, 0.08) 0%, #05080c 58%);
+    }
+
+    /* Top bar: status chip (start) & selectors (end) */
+    .hud-top {
+      position: fixed;
+      top: 14px;
+      left: 16px;
+      right: 16px;
+      z-index: 30;
       display: flex;
       align-items: center;
       justify-content: space-between;
-      margin-bottom: 18px;
+      gap: 12px;
+      pointer-events: none;
     }
-    .title {
-      font-size: 1.25rem;
-      font-weight: 600;
-      letter-spacing: 0.14em;
-      color: var(--accent);
-    }
-    .voice-toggle {
+    .hud-top > * { pointer-events: auto; }
+
+    .status-chip {
       display: inline-flex;
       align-items: center;
       gap: 8px;
-      font-size: 0.9rem;
+      padding: 6px 12px;
+      border: 1px solid var(--line);
+      background: var(--panel);
+      font-family: var(--mono);
+      font-size: 0.78rem;
+      letter-spacing: 0.14em;
+      text-transform: uppercase;
+      color: var(--cyan);
+      border-radius: 4px;
+    }
+    .status-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--cyan);
+    }
+    html[data-state="idle"] .status-chip { color: var(--cyan); border-color: var(--line); }
+    html[data-state="listening"] .status-chip { color: #7ef7ff; border-color: var(--cyan); }
+    html[data-state="thinking"] .status-chip { color: var(--amber); border-color: var(--amber); }
+    html[data-state="thinking"] .status-dot { background: var(--amber); }
+    html[data-state="speaking"] .status-chip { color: #7ef7ff; border-color: var(--cyan); }
+    html[data-state="error"] .status-chip { color: var(--red); border-color: var(--red); }
+    html[data-state="error"] .status-dot { background: var(--red); }
+
+    .hud-controls-top {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      justify-content: flex-end;
+    }
+
+    select, .hud-btn {
+      background: var(--panel);
+      color: var(--ink);
+      border: 1px solid var(--line);
+      border-radius: 4px;
+      padding: 6px 10px;
+      font-family: var(--mono);
+      font-size: 0.78rem;
+      cursor: pointer;
+      outline: none;
+    }
+    select:focus, .hud-btn:focus { border-color: var(--cyan); }
+    .hud-btn:hover { background: var(--cyan-soft); }
+
+    .voice-toggle {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 10px;
+      border: 1px solid var(--line);
+      border-radius: 4px;
+      background: var(--panel);
+      font-family: var(--mono);
+      font-size: 0.76rem;
       color: var(--muted);
       cursor: pointer;
     }
-    .stage {
-      min-height: 160px;
-      padding: 18px;
-      border-radius: 14px;
-      background: #0d1320;
-      border: 1px solid var(--border);
-      margin-bottom: 16px;
-      line-height: 1.6;
-      font-size: 1.05rem;
-      white-space: pre-wrap;
-    }
-    .controls {
+    .voice-toggle input { accent-color: var(--cyan); }
+
+    /* Centered Arc Core (never mirrored in RTL) */
+    .core-stage {
+      position: fixed;
+      inset: 0;
       display: flex;
-      gap: 10px;
       align-items: center;
+      justify-content: center;
+      pointer-events: none;
+      direction: ltr;
+    }
+    .core {
+      position: relative;
+      width: min(56vmin, 420px);
+      height: min(56vmin, 420px);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .ring {
+      position: absolute;
+      border-radius: 50%;
+      border: 1px solid var(--cyan-dim);
+      will-change: transform, opacity;
+    }
+    .ring-outer {
+      width: 100%;
+      height: 100%;
+      border-style: dashed;
+      border-color: rgba(55, 230, 255, 0.28);
+    }
+    .ring-mid {
+      width: 78%;
+      height: 78%;
+      border-color: rgba(55, 230, 255, 0.35);
+      border-top-color: transparent;
+      border-bottom-color: transparent;
+    }
+    .ring-inner {
+      width: 56%;
+      height: 56%;
+      border-color: rgba(55, 230, 255, 0.45);
+      border-left-color: transparent;
+    }
+    .core-center {
+      width: 34%;
+      height: 34%;
+      border-radius: 50%;
+      border: 1px solid var(--cyan);
+      background: radial-gradient(circle, rgba(55, 230, 255, 0.22) 0%, rgba(5, 8, 12, 0.1) 70%);
+      will-change: transform, opacity;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-family: var(--mono);
+      font-size: 0.72rem;
+      letter-spacing: 0.2em;
+      color: var(--cyan);
+    }
+
+    @keyframes spin-cw { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+    @keyframes spin-ccw { from { transform: rotate(360deg); } to { transform: rotate(0deg); } }
+    @keyframes pulse-breath {
+      0%, 100% { transform: scale(1); opacity: 0.78; }
+      50% { transform: scale(1.06); opacity: 1; }
+    }
+    @keyframes pulse-speak {
+      0%, 100% { transform: scale(0.97); opacity: 0.72; }
+      50% { transform: scale(1.09); opacity: 1; }
+    }
+
+    /* 5 Distinct Core States */
+    /* idle: dim teal ring, slow 8s rotation, low glow */
+    html[data-state="idle"] .ring-outer { animation: spin-cw 8s linear infinite; opacity: 0.45; }
+    html[data-state="idle"] .ring-mid { animation: spin-ccw 12s linear infinite; opacity: 0.35; }
+    html[data-state="idle"] .ring-inner { opacity: 0.3; }
+    html[data-state="idle"] .core-center { opacity: 0.6; }
+
+    /* listening: brighter, breathing 1.2s pulse */
+    html[data-state="listening"] .ring-outer { border-color: var(--cyan); animation: pulse-breath 1.2s ease-in-out infinite; }
+    html[data-state="listening"] .ring-mid { border-color: var(--cyan); animation: pulse-breath 1.2s ease-in-out infinite; }
+    html[data-state="listening"] .core-center { animation: pulse-breath 1.2s ease-in-out infinite; opacity: 1; }
+
+    /* thinking: three arcs counter-rotating at different speeds, no pulse */
+    html[data-state="thinking"] .ring-outer { border-color: var(--cyan); animation: spin-cw 2.2s linear infinite; }
+    html[data-state="thinking"] .ring-mid { border-color: var(--amber); animation: spin-ccw 1.5s linear infinite; }
+    html[data-state="thinking"] .ring-inner { border-color: var(--cyan); animation: spin-cw 1s linear infinite; }
+    html[data-state="thinking"] .core-center { border-color: var(--amber); color: var(--amber); opacity: 0.9; }
+
+    /* speaking: fast 0.4s pulse */
+    html[data-state="speaking"] .ring-outer { border-color: var(--cyan); animation: pulse-speak 0.4s ease-in-out infinite; }
+    html[data-state="speaking"] .ring-inner { border-color: var(--cyan); animation: pulse-speak 0.4s ease-in-out infinite; }
+    html[data-state="speaking"] .core-center { animation: pulse-speak 0.4s ease-in-out infinite; opacity: 1; }
+
+    /* error: red, static, no rotation */
+    html[data-state="error"] .ring,
+    html[data-state="error"] .core-center {
+      animation: none !important;
+      border-color: var(--red) !important;
+      color: var(--red);
+      opacity: 0.95;
+    }
+    html[data-state="error"] .core-center {
+      background: radial-gradient(circle, rgba(255, 77, 77, 0.25) 0%, rgba(5, 8, 12, 0.1) 70%);
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .ring, .core-center { animation: none !important; }
+    }
+
+    /* Scrolling semi-transparent conversation log over the stage */
+    .log-overlay {
+      position: fixed;
+      top: 64px;
+      bottom: 76px;
+      left: 50%;
+      transform: translateX(-50%);
+      width: min(760px, calc(100vw - 320px));
+      z-index: 10;
+      overflow-y: auto;
+      padding: 12px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      scrollbar-width: thin;
+      scrollbar-color: var(--line) transparent;
+    }
+    @media (max-width: 900px) {
+      .log-overlay { width: calc(100vw - 32px); }
+    }
+    .msg-line {
+      font-size: 0.94rem;
+      line-height: 1.5;
+      padding: 4px 8px;
+      background: rgba(5, 8, 12, 0.52);
+      border-bottom: 1px solid rgba(55, 230, 255, 0.12);
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .msg-user { text-align: end; color: var(--ink); }
+    .msg-jarvis { text-align: start; color: #bdf6ff; }
+
+    /* Left collapsible Tasks rail (mirrors to right in RTL) */
+    .tasks-rail {
+      position: fixed;
+      top: 64px;
+      bottom: 76px;
+      inset-inline-start: 16px;
+      width: 240px;
+      z-index: 20;
+      border: 1px solid var(--line);
+      background: var(--panel);
+      border-radius: 4px;
+      display: flex;
+      flex-direction: column;
+      transition: transform 0.2s ease, opacity 0.2s ease;
+    }
+    .tasks-rail.collapsed {
+      width: 42px;
+      overflow: hidden;
+    }
+    .tasks-rail-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 8px 10px;
+      border-bottom: 1px solid var(--line);
+      font-family: var(--mono);
+      font-size: 0.78rem;
+      color: var(--cyan);
+    }
+    .tasks-rail.collapsed .tasks-rail-title,
+    .tasks-rail.collapsed .tasks-rail-body { display: none; }
+    .tasks-rail-body {
+      padding: 10px;
+      overflow-y: auto;
+      font-size: 0.8rem;
+      color: var(--muted);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    /* Centered Amber Approval Card */
+    .approval-modal {
+      position: fixed;
+      top: 50%;
+      left: 50%;
+      transform: translate(-50%, -50%);
+      z-index: 40;
+      width: min(460px, calc(100vw - 32px));
+      border: 1px solid var(--amber);
+      background: rgba(12, 10, 6, 0.94);
+      border-radius: 4px;
+      padding: 16px;
+      display: none;
+    }
+    .approval-modal.open { display: block; }
+    .approval-title {
+      font-family: var(--mono);
+      font-size: 0.82rem;
+      letter-spacing: 0.14em;
+      color: var(--amber);
+      margin-bottom: 10px;
+      text-transform: uppercase;
+    }
+
+    /* Bottom centered 1-line input bar */
+    .hud-bottom {
+      position: fixed;
+      bottom: 16px;
+      left: 50%;
+      transform: translateX(-50%);
+      width: min(720px, calc(100vw - 32px));
+      z-index: 30;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .input-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 8px;
+      border: 1px solid var(--line);
+      background: var(--panel);
+      border-radius: 4px;
     }
     input[type="text"] {
       flex: 1;
-      padding: 12px 14px;
-      border-radius: 12px;
-      border: 1px solid var(--border);
-      background: #0b0f17;
+      background: transparent;
+      border: none;
       color: var(--ink);
-      font-size: 1rem;
+      font-size: 0.95rem;
       outline: none;
-    }
-    input[type="text"]:focus {
-      border-color: var(--accent);
-    }
-    button {
-      padding: 12px 18px;
-      border-radius: 12px;
-      border: 1px solid var(--border);
-      background: #182236;
-      color: var(--ink);
-      font-size: 0.98rem;
-      cursor: pointer;
-    }
-    button.primary {
-      background: var(--accent);
-      color: #06101a;
-      font-weight: 600;
-      border-color: transparent;
+      padding: 6px;
+      font-family: var(--sans);
     }
     .status {
-      margin-top: 10px;
-      font-size: 0.85rem;
+      font-family: var(--mono);
+      font-size: 0.72rem;
       color: var(--muted);
-      min-height: 1.2em;
+      text-align: center;
+      min-height: 1em;
+    }
+    .btn-primary {
+      background: var(--cyan-soft);
+      border-color: var(--cyan);
+      color: var(--cyan);
     }
   </style>
 </head>
 <body>
-  <main class="companion">
-    <div class="header">
-      <div class="title">J.A.R.V.I.S.</div>
-      <div style="display:flex;align-items:center;gap:10px;">
-        <select id="voiceAccent" aria-label="Voice Accent" style="background:#0d1320;color:var(--muted);border:1px solid var(--border);border-radius:10px;padding:6px 10px;font-size:0.85rem;max-width:250px;">
-          <option value="auto" selected>Bilingual Auto (EN + AR)</option>
+  <div class="hud-shell">
+    <!-- Top bar -->
+    <header class="hud-top">
+      <div class="status-chip" id="statusChip">
+        <span class="status-dot"></span>
+        <span id="statusChipText">ONLINE</span>
+      </div>
+      <div class="hud-controls-top">
+        <select id="voiceAccent" aria-label="Voice Accent">
+          <option value="auto">Bilingual Auto (EN + AR)</option>
           <optgroup label="Arabic">
-            <option value="ahmed-clone-ar">Arabic — Egyptian Male (Ahmed)</option>
+            <option value="ahmed-clone-ar" selected>Ahmed Clone - AR</option>
             <option value="ar_JO-kareem-medium">Arabic — Kareem (Male)</option>
             <option value="ar_JO-clartts-medium">Arabic — Clartts (Voice)</option>
           </optgroup>
           <optgroup label="British Male">
-            <option value="bm_george" selected>British Male — George</option>
+            <option value="bm_george">British Male — George</option>
             <option value="bm_daniel">British Male — Daniel</option>
             <option value="bm_fable">British Male — Fable</option>
             <option value="bm_lewis">British Male — Lewis</option>
@@ -178,18 +451,56 @@
           <input id="speakToggle" type="checkbox" checked />
           <span>Voice Reply</span>
         </label>
-        <button id="diagBtn" type="button" onclick="submitQuery('Run system diagnostic scan and export bundle')">Diag Scan</button>
+        <button id="langBtn" class="hud-btn" type="button" onclick="toggleLang()">AR / EN</button>
+        <button id="diagBtn" class="hud-btn" type="button" onclick="submitQuery('Run system diagnostic scan and export bundle')">Diag</button>
+      </div>
+    </header>
+
+    <!-- Centered Core Stage -->
+    <div class="core-stage" aria-hidden="true">
+      <div class="core">
+        <div class="ring ring-outer"></div>
+        <div class="ring ring-mid"></div>
+        <div class="ring ring-inner"></div>
+        <div class="core-center">J.A.R.V.I.S.</div>
       </div>
     </div>
-    <div id="replyStage" class="stage">Ready when you are. Speak or type below.</div>
-    <div class="controls">
-      <input id="promptInput" type="text" placeholder="Ask anything in English or Arabic..." autocomplete="off" />
-      <button id="micBtn" type="button" onclick="toggleMic()">Speak</button>
-      <button id="askBtn" class="primary" type="button" onclick="submitQuery()">Ask</button>
-    </div>
-    <div id="statusLine" class="status"></div>
+
+    <!-- Collapsible Tasks / State Rail -->
+    <aside class="tasks-rail" id="tasksRail">
+      <div class="tasks-rail-head">
+        <span class="tasks-rail-title" id="tasksTitle">TASKS / STATE</span>
+        <button class="hud-btn" type="button" onclick="document.getElementById('tasksRail').classList.toggle('collapsed')" style="padding:2px 6px;">≡</button>
+      </div>
+      <div class="tasks-rail-body">
+        <div id="companionStateBar">Companion state: loading…</div>
+        <button id="companionOfflineBtn" class="hud-btn" type="button" onclick="toggleCompanionOfflineFirst()">Offline-First: ON</button>
+      </div>
+    </aside>
+
+    <!-- Scrolling conversation log -->
+    <main class="log-overlay" id="replyStage" aria-live="polite">
+      <div class="msg-line msg-jarvis">Ready when you are. Speak or type below.</div>
+    </main>
+
+    <!-- Centered Amber Approval Card -->
+    <section class="approval-modal" id="approvalModal" aria-label="Approval Required">
+      <div class="approval-title">APPROVAL REQUIRED</div>
+      <div id="companionApprovalsList"></div>
+    </section>
+
+    <!-- Bottom input bar -->
+    <footer class="hud-bottom">
+      <div class="input-row">
+        <input id="promptInput" type="text" placeholder="Ask anything in English or Arabic..." autocomplete="off" />
+        <button id="micBtn" class="hud-btn" type="button" onclick="toggleMic()">Speak</button>
+        <button id="askBtn" class="hud-btn btn-primary" type="button" onclick="submitQuery()">Ask</button>
+      </div>
+      <div id="statusLine" class="status"></div>
+    </footer>
     <!-- endpoints kept accessible: /api/approve /api/stop /api/memory -->
-  </main>
+  </div>
+
   <script>
     (function(){
       const m = (window.location.hash || "").match(/token=([^&]+)/);
@@ -198,6 +509,43 @@
         history.replaceState(null, "", window.location.pathname + window.location.search);
       }
     })();
+
+    const STATE_LABELS = {
+      idle: "ONLINE",
+      listening: "LISTENING",
+      thinking: "THINKING",
+      speaking: "SPEAKING",
+      error: "ERROR"
+    };
+
+    function setHudState(state) {
+      const s = STATE_LABELS[state] ? state : "idle";
+      document.documentElement.setAttribute("data-state", s);
+      const chipText = document.getElementById("statusChipText");
+      if (chipText) chipText.textContent = STATE_LABELS[s];
+    }
+
+    function toggleLang() {
+      const root = document.documentElement;
+      const isAr = root.getAttribute("dir") === "rtl";
+      root.setAttribute("dir", isAr ? "ltr" : "rtl");
+      root.setAttribute("lang", isAr ? "en" : "ar");
+      const tasksTitle = document.getElementById("tasksTitle");
+      if (tasksTitle) tasksTitle.textContent = isAr ? "TASKS / STATE" : "المهام / الحالة";
+      const input = document.getElementById("promptInput");
+      if (input) input.placeholder = isAr ? "Ask anything in English or Arabic..." : "اسأل أي شيء بالعربية أو الإنجليزية...";
+    }
+
+    function appendLog(role, text) {
+      const stage = document.getElementById("replyStage");
+      if (!stage || !text) return;
+      const div = document.createElement("div");
+      div.className = "msg-line " + (role === "user" ? "msg-user" : "msg-jarvis");
+      div.textContent = text;
+      stage.appendChild(div);
+      stage.scrollTop = stage.scrollHeight;
+    }
+
     let activeRec = null;
 
     function detectLang(text) {
@@ -208,7 +556,10 @@
 
     function playReplyAudio(data) {
       const toggle = document.getElementById("speakToggle");
-      if (!toggle || !toggle.checked || !data || !data.reply) return;
+      if (!toggle || !toggle.checked || !data || !data.reply) {
+        setHudState("idle");
+        return;
+      }
       if (currentAudio) {
         try { currentAudio.pause(); } catch (_) {}
         currentAudio = null;
@@ -217,17 +568,28 @@
         try {
           const audio = new Audio("data:" + (data.audio_mime || "audio/wav") + ";base64," + data.audio_b64);
           currentAudio = audio;
-          audio.play().catch(() => {});
+          setHudState("speaking");
+          audio.onended = () => setHudState("idle");
+          audio.onerror = () => setHudState("idle");
+          audio.play().catch(() => setHudState("idle"));
           return;
         } catch (_) {}
       }
-      if (!("speechSynthesis" in window)) return;
+      if (!("speechSynthesis" in window)) {
+        setHudState("idle");
+        return;
+      }
       try {
         window.speechSynthesis.cancel();
         const utter = new SpeechSynthesisUtterance(data.reply);
         if (detectLang(data.reply) === "ar") utter.lang = "ar-EG";
+        setHudState("speaking");
+        utter.onend = () => setHudState("idle");
+        utter.onerror = () => setHudState("idle");
         window.speechSynthesis.speak(utter);
-      } catch (_) {}
+      } catch (_) {
+        setHudState("idle");
+      }
     }
 
     async function postAsk(text, tok) {
@@ -248,13 +610,14 @@
 
     async function submitQuery(explicitText) {
       const input = document.getElementById("promptInput");
-      const stage = document.getElementById("replyStage");
       const status = document.getElementById("statusLine");
       const text = (typeof explicitText === "string" ? explicitText : (input ? input.value : "")).trim();
       if (!text) return;
 
+      appendLog("user", text);
       let tok = (window.JARVIS_TOKEN || localStorage.getItem("jarvis_dashboard_token") || "").trim();
       if (status) status.textContent = "Thinking...";
+      setHudState("thinking");
       try {
         let res = await postAsk(text, tok);
         if (res.status === 401) {
@@ -267,12 +630,17 @@
         }
         const data = await res.json();
         const msg = data.reply || data.error || ("Response status " + res.status);
-        if (stage) stage.textContent = msg;
+        appendLog("jarvis", msg);
         if (input && typeof explicitText !== "string") input.value = "";
         if (status) status.textContent = data.ok ? "" : msg;
-        if (data.ok) playReplyAudio(data);
+        if (data.ok) {
+          playReplyAudio(data);
+        } else {
+          setHudState("error");
+        }
       } catch (_) {
         if (status) status.textContent = "Unable to reach Jarvis right now.";
+        setHudState("error");
       }
     }
 
@@ -282,6 +650,7 @@
       if (activeMR) { try { activeMR.stop(); } catch (_) {} return; }
       if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
         if (st) st.textContent = "Browser speech input is unavailable here; type your message.";
+        setHudState("error");
         return;
       }
       try {
@@ -289,21 +658,34 @@
         activeStream = stream;
         const chunks = [], rec = new MediaRecorder(stream);
         rec.ondataavailable = (e) => { if (e.data?.size > 0) chunks.push(e.data); };
-        rec.onstart = () => { if (btn) btn.textContent = "Stop"; if (st) st.textContent = "Recording (EN / AR)..."; };
+        rec.onstart = () => {
+          if (btn) btn.textContent = "Stop";
+          if (st) st.textContent = "Recording (EN / AR)...";
+          setHudState("listening");
+        };
         rec.onstop = async () => {
           activeMR = null; if (btn) btn.textContent = "Speak";
           activeStream?.getTracks().forEach((t) => t.stop()); activeStream = null;
           if (st) st.textContent = "Transcribing...";
+          setHudState("thinking");
           const bytes = new Uint8Array(await new Blob(chunks, { type: rec.mimeType || "audio/webm" }).arrayBuffer());
           let bin = ""; for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
           const tok = (window.JARVIS_TOKEN || localStorage.getItem("jarvis_dashboard_token") || "").trim();
           const h = { "Content-Type": "application/json" }; if (tok) h["Authorization"] = "Bearer " + tok;
           const r = await fetch("/api/voice/transcribe", { method: "POST", headers: h, body: JSON.stringify({ audio_b64: btoa(bin), language: "auto" }) });
           const d = await r.json();
-          if (d.ok && d.text) await submitQuery(d.text); else if (st) st.textContent = d.error || "Could not transcribe audio.";
+          if (d.ok && d.text) await submitQuery(d.text);
+          else {
+            if (st) st.textContent = d.error || "Could not transcribe audio.";
+            setHudState("error");
+          }
         };
         activeMR = rec; rec.start();
-      } catch (_) { if (btn) btn.textContent = "Speak"; if (st) st.textContent = "Microphone unavailable."; }
+      } catch (_) {
+        if (btn) btn.textContent = "Speak";
+        if (st) st.textContent = "Microphone unavailable.";
+        setHudState("error");
+      }
     }
 
     function toggleMic() {
@@ -315,6 +697,7 @@
         try { activeRec.stop(); } catch (_) {}
         activeRec = null;
         if (micBtn) micBtn.textContent = "Speak";
+        setHudState("idle");
         return;
       }
       const rec = new SR();
@@ -323,16 +706,19 @@
       rec.onstart = () => {
         if (micBtn) micBtn.textContent = "Listening...";
         if (status) status.textContent = "Speak now...";
+        setHudState("listening");
       };
       rec.onend = () => {
         activeRec = null;
         if (micBtn) micBtn.textContent = "Speak";
         if (status && status.textContent === "Speak now...") status.textContent = "";
+        if (document.documentElement.getAttribute("data-state") === "listening") setHudState("idle");
       };
       rec.onerror = () => {
         activeRec = null;
         if (micBtn) micBtn.textContent = "Speak";
         if (status) status.textContent = "Could not capture voice.";
+        setHudState("error");
       };
       rec.onresult = (ev) => {
         const spoken = ev.results && ev.results[0] && ev.results[0][0] ? ev.results[0][0].transcript : "";
@@ -352,7 +738,7 @@
     if ("serviceWorker" in navigator) {
       navigator.serviceWorker.register("/sw.js").catch(() => {});
     }
-  
+
     function getDashboardHeaders(extra) {
       const tok = (window.JARVIS_TOKEN || localStorage.getItem("jarvis_dashboard_token") || "").trim();
       const headers = Object.assign({}, extra || {});
@@ -399,6 +785,7 @@
     async function refreshCompanionState() {
       const bar = document.getElementById("companionStateBar");
       const list = document.getElementById("companionApprovalsList");
+      const modal = document.getElementById("approvalModal");
       if (!bar) return;
       try {
         const resp = await fetch("/api/companion_state", { headers: getDashboardHeaders() });
@@ -413,8 +800,8 @@
         const offBtn = document.getElementById("companionOfflineBtn");
         if (offBtn) {
           offBtn.textContent = `Offline-First: ${offline}`;
-          offBtn.style.borderColor = lastOfflineFirst ? "#22c55e" : "#ef4444";
-          offBtn.style.color = lastOfflineFirst ? "#bbf7d0" : "#fecaca";
+          offBtn.style.borderColor = lastOfflineFirst ? "#37e6ff" : "#ff4d4d";
+          offBtn.style.color = lastOfflineFirst ? "#37e6ff" : "#ff4d4d";
         }
         const providers = Array.isArray(st.providers) ? st.providers : [];
         const enabledProvs = providers.filter((x) => x && (x.connected || x.backup_enabled)).length;
@@ -423,25 +810,31 @@
           .map((a, idx) => Object.assign({ _resolvedId: (a && a.id) ? String(a.id) : `idx_${idx}` }, a || {}))
           .filter((a) => a.status === "pending");
         const approved = approvals.filter((a) => a && a.status === "approved").length;
-        bar.textContent = `Offline-First: ${offline} · Cloud/Backup Active: ${enabledProvs}/${providers.length} · Approvals: ${pendingItems.length} pending, ${approved} approved`;
+        bar.textContent = `Offline-First: ${offline} · Providers: ${enabledProvs}/${providers.length} · Approvals: ${pendingItems.length} pending, ${approved} approved`;
+        if (modal) modal.classList.toggle("open", pendingItems.length > 0);
         if (list) {
           list.innerHTML = "";
           for (const item of pendingItems) {
             const row = document.createElement("div");
-            row.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:8px;padding-top:8px;border-top:1px solid var(--border);";
+            row.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:8px;padding-top:8px;border-top:1px solid rgba(255,179,71,0.28);";
             const label = document.createElement("span");
+            label.style.fontSize = "0.86rem";
             label.textContent = `${item.action || "action"}: ${item.detail || item.target || item._resolvedId}`;
             const btns = document.createElement("span");
             btns.style.cssText = "display:flex;gap:6px;flex-shrink:0;";
             const okBtn = document.createElement("button");
             okBtn.type = "button";
+            okBtn.className = "hud-btn";
             okBtn.textContent = "Approve";
-            okBtn.style.cssText = "padding:4px 10px;border-radius:8px;border:1px solid #22c55e;background:rgba(34,197,94,0.18);color:#bbf7d0;cursor:pointer;font-size:0.8rem;";
+            okBtn.style.borderColor = "#37e6ff";
+            okBtn.style.color = "#37e6ff";
             okBtn.onclick = () => decideCompanionApproval(item._resolvedId, "approved");
             const noBtn = document.createElement("button");
             noBtn.type = "button";
+            noBtn.className = "hud-btn";
             noBtn.textContent = "Reject";
-            noBtn.style.cssText = "padding:4px 10px;border-radius:8px;border:1px solid #ef4444;background:rgba(239,68,68,0.18);color:#fecaca;cursor:pointer;font-size:0.8rem;";
+            noBtn.style.borderColor = "#ff4d4d";
+            noBtn.style.color = "#ff4d4d";
             noBtn.onclick = () => decideCompanionApproval(item._resolvedId, "rejected");
             btns.append(okBtn, noBtn);
             row.append(label, btns);
@@ -452,6 +845,7 @@
         bar.textContent = "Companion state: unavailable";
       }
     }
+
     refreshCompanionState();
     setInterval(() => {
       if (!document.hidden) refreshCompanionState();
@@ -459,13 +853,6 @@
     document.addEventListener("visibilitychange", () => {
       if (!document.hidden) refreshCompanionState();
     });
-</script>
-    <div style="margin: 12px 0; padding: 10px 12px; border: 1px solid var(--border); border-radius: 12px; background: rgba(15, 23, 42, 0.7); font-size: 0.85rem; color: var(--muted);">
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-        <div id="companionStateBar">Companion state: loading…</div>
-        <button id="companionOfflineBtn" type="button" onclick="toggleCompanionOfflineFirst()" style="padding:4px 10px;border-radius:8px;border:1px solid #22c55e;background:rgba(15,23,42,0.9);color:#bbf7d0;cursor:pointer;font-size:0.8rem;">Offline-First: ON</button>
-      </div>
-      <div id="companionApprovalsList"></div>
-    </div>
+  </script>
 </body>
 </html>

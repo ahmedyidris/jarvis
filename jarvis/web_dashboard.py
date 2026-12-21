@@ -41,7 +41,7 @@ from jarvis.safety import (
     redact_text,
     sanitize_record,
 )
-from jarvis.companion_state import decide_companion_approval, load_companion_state, set_companion_offline_first
+from jarvis.companion_state import decide_companion_approval, load_companion_state, set_companion_offline_first, load_ui_prefs, set_ui_prefs
 
 DEFAULT_DASHBOARD_HOST = "127.0.0.1"
 DEFAULT_DASHBOARD_PORT = 8765
@@ -398,6 +398,10 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
             if not self._require_auth():
                 return
 
+        if path == "/api/ui_prefs":
+            self._send_json(200, {"ok": True, **load_ui_prefs()})
+            return
+
         if path == "/api/status":
             st = collect_project_status(
                 self.server.cfg,
@@ -490,6 +494,17 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
             return
 
         cfg = self.server.cfg
+
+        if path == "/api/ui_prefs":
+            res = set_ui_prefs(
+                language=(str(body.get("language")).lower() if body.get("language") is not None else None),
+                tasks_dock=(str(body.get("tasks_dock")) if body.get("tasks_dock") is not None else None),
+                tasks_closed=(bool(body.get("tasks_closed")) if body.get("tasks_closed") is not None else None),
+            )
+            append_action(action="ui_prefs_update", risk_level="safe_local",
+                          status="ok" if res.get("ok") else "error", detail={k: res.get(k) for k in ("language","tasks_dock","tasks_closed")}, cfg=cfg)
+            self._send_json(200 if res.get("ok") else 400, res)
+            return
 
         if path == "/api/tasks":
             raw_text = str(body.get("text") or body.get("goal") or "").strip()
@@ -649,6 +664,14 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                     if p.is_file():
                         res["audio_b64"] = base64.b64encode(p.read_bytes()).decode("ascii")
                         res["audio_mime"] = "audio/wav"
+                try:
+                    self.server.logger.info(
+                        "voice/ask reply provider=%s model=%s ok=%s source=%s error=%s",
+                        res.get("provider") or "?", (res.get("model") or (res.get("source") or "?")),
+                        bool(res.get("ok")), res.get("source") or "?", str(res.get("error") or "")[:200],
+                    )
+                except Exception:
+                    pass
                 self._send_json(200 if res.get("ok") else 400, res)
             except KillSwitchActiveError as exc:
                 self._send_json(409, {"ok": False, "status": "stopped", "error": redact_text(str(exc))})
