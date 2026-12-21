@@ -55,6 +55,8 @@ struct CompanionState {
     require_login: bool,
     providers: Vec<CloudProviderState>,
     approvals: Vec<ApprovalItem>,
+    #[serde(flatten, default)]
+    extra: std::collections::BTreeMap<String, serde_json::Value>,
 }
 
 impl Default for CompanionState {
