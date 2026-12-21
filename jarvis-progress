@@ -9,4 +9,4 @@ git status -sb | head -1
 git status -s | sed 's/^/  /' | head -10
 echo
 echo "=== CURRENT STATE (PROGRESS.md) ==="
-head -12 PROGRESS.md | tail -8
+head -14 PROGRESS.md | tail -11
