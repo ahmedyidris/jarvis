@@ -610,8 +610,7 @@
       const el = document.getElementById(id); if (el) { const lab = el.closest("label") || el.parentElement; if (lab) lab.style.display = "none"; }
     });
     function loadSavedPrefs() {
-      const savedLang = localStorage.getItem("jarvis_ui_lang");
-      if (langSelect && (savedLang === "ar" || savedLang === "en")) langSelect.value = savedLang;
+      // language is owned by /api/ui_prefs (companion_state.json ui.language) — not localStorage
       const savedPrimary = localStorage.getItem("jarvis_primary_model");
       if (primaryModelSelect && savedPrimary) primaryModelSelect.value = savedPrimary;
       const savedFallback = localStorage.getItem("jarvis_fallback_model");
