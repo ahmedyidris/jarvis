@@ -649,6 +649,15 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                 req_cfg = {**cfg, "voice": v_cfg}
             try:
                 res = answer_query(raw_text, cfg=req_cfg, speak=want_tts, play=False, language=lang)
+                try:
+                    _tts = res.get("tts") or {}
+                    self.server.logger.info(
+                        "voice/ask tts ok=%s engine=%s wav=%s audio_b64_len=%d",
+                        bool(_tts.get("ok")), _tts.get("engine"),
+                        _tts.get("wav_path") or "", len(res.get("audio_b64") or ""),
+                    )
+                except Exception:
+                    pass
                 if piper_override and isinstance(res, dict):
                     # Ensure explicit Arabic Piper voice selection is honored when chatterbox/egtts are bypassed
                     from jarvis.voice import synthesize_speech
@@ -667,7 +676,7 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                 try:
                     self.server.logger.info(
                         "voice/ask reply provider=%s model=%s ok=%s source=%s error=%s",
-                        res.get("provider") or "?", (res.get("model") or (res.get("source") or "?")),
+                        (res.get("provider") or res.get("source") or "?"), (res.get("model") or (res.get("source") or "?")),
                         bool(res.get("ok")), res.get("source") or "?", str(res.get("error") or "")[:200],
                     )
                 except Exception:
