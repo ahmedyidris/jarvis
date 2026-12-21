@@ -1,9 +1,8 @@
 # Jarvis Progress Log
 
 ## Current State
-- Active Branch / Head: ## main...origin/main; 381963a progress: CORRECT 4309cf1/aa19188 false 201 claim; test added in next commit
-- Working Tree Status: M PROGRESS.md
- M docs/STATE.md
+- Active Branch: main (synced with origin/main); current HEAD = top line of ./jarvis-progress (git log -1)
+- Working Tree Status: clean
 - Test Suite Baseline: pytest -> 201 passed, 24 subtests passed, 0 failures (verified 2026-12-21 after ApprovalRejectWriteBackTests added)
 - UI Status: desktop/ui/index.html updated with Arabic RTL default, gear drawer controls (AR/EN toggle, Gemini Flash default, OpenRouter fallback, API key inputs), and /api/voice/ask wiring
 - Default Experience: Arabic (ar, dir="rtl") by default, with controls/settings (language switcher, API keys, Gemini Flash default, OpenRouter fallback) behind a subtle gear button

@@ -1,6 +1,6 @@
 # Jarvis Machine & Project State
 
-> Verified from the machine 2026-12-21: HEAD `381963a progress: CORRECT 4309cf1/aa19188 false 201 claim; test added in next commit` on `main`. Full suite: 201 passed, 24 subtests passed.
+> Verified 2026-12-21: full suite 201 passed, 24 subtests passed. Current HEAD via `git log -1 --oneline` (also shown at top of ./jarvis-progress).
 > For full change history since 2026-12-16, see PROGRESS.md Session Log (PROGRESS.md = append-only audit log; this file = current state summary).
 
 
