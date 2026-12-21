@@ -832,3 +832,49 @@ class CompanionStateApiTests(unittest.TestCase):
         panel = m.group(0)
         self.assertIn('aria-live="polite"', panel)
         self.assertIn("button", panel)
+
+class ApprovalRejectWriteBackTests(unittest.TestCase):
+    def test_reject_request_flips_waiting_approval_queue_entry(self) -> None:
+        import json as _json
+        import tempfile
+        from jarvis import approvals, queue
+        from jarvis.config import load_config
+
+        with tempfile.TemporaryDirectory(prefix="jarvis_rej_") as td:
+            tmp = Path(td)
+            cfg = load_config()
+            cfg["_resolved_paths"] = dict(cfg.get("_resolved_paths") or {})
+            cfg["_resolved_paths"].update({
+                "data_dir": tmp / "data",
+                "approvals_pending_dir": tmp / "p",
+                "approvals_approved_dir": tmp / "a",
+                "task_queue_file": tmp / "queue.json",
+                "tasks_file": tmp / "tasks.json",
+                "audit_file": tmp / "audit.jsonl",
+            })
+            (tmp / "data").mkdir(parents=True, exist_ok=True)
+            (tmp / "p").mkdir(parents=True, exist_ok=True)
+            (tmp / "a").mkdir(parents=True, exist_ok=True)
+
+            task = queue.add("goal needing approval", cfg=cfg)
+            tid = task["id"]
+            queue.fail(tid, {"reason": "needs approval"}, status="waiting_approval", cfg=cfg)
+            before = [x for x in queue.list(cfg=cfg) if x.get("id") == tid]
+            self.assertEqual(len(before), 1)
+            self.assertEqual(before[0].get("status"), "waiting_approval")
+
+            approval_id = "20261220T000000Z_test_123456"
+            (tmp / "p" / f"{approval_id}.json").write_text(_json.dumps({
+                "id": approval_id,
+                "status": "pending",
+                "action_type": "shell",
+                "payload": {"task_id": tid, "wanted_to_do": "ls"},
+            }))
+
+            res = approvals.reject_request(approval_id, cfg=cfg, actor="test")
+            self.assertTrue(res.get("ok"))
+
+            after = [x for x in queue.list(cfg=cfg) if x.get("id") == tid]
+            self.assertEqual(len(after), 1)
+            self.assertEqual(after[0].get("status"), "failed")
+
