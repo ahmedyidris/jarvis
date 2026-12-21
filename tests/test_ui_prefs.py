@@ -9,11 +9,9 @@ def test_ui_language_persists_in_config_file(tmp_path, monkeypatch):
     assert res["ok"] is True and res["language"] == "ar"
     loaded = cs.load_ui_prefs()
     assert loaded["language"] == "ar"
-    # stored in the real config file path, not localStorage
     cfg_file = tmp_path / "jarvis" / "companion_state.json"
     assert cfg_file.is_file()
     assert '"language": "ar"' in cfg_file.read_text(encoding="utf-8")
-    # switch back
     cs.set_ui_prefs(language="en")
     assert cs.load_ui_prefs()["language"] == "en"
 
@@ -28,9 +26,8 @@ def test_ui_tasks_rail_state_persists(tmp_path, monkeypatch):
 
 def test_index_html_applies_rtl_for_ar_and_has_timeout():
     html = Path("desktop/ui/index.html").read_text(encoding="utf-8")
-    assert "document.documentElement.dir = isAr ? \"rtl\" : \"ltr\"" in html
+    assert 'document.documentElement.dir = isAr ? "rtl" : "ltr"' in html
     assert "AbortController" in html
     assert "/api/ui_prefs" in html
     assert "syncLangFromConfig" in html
-    # one language control only
     assert html.count('id="langSelect"') == 1

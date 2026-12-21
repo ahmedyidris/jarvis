@@ -377,7 +377,11 @@
         if (err && (err.name === "AbortError" || String(err).includes("TIMEOUT"))) {
           addMsg("sys", T("timeout"));
         } else {
+          if (err && (err.name === "AbortError" || String(err).includes("TIMEOUT"))) {
+          addMsg("sys", T("timeout"));
+        } else {
           addMsg("sys", `Engine unreachable on 127.0.0.1:8765 (${err})`);
+        }
         }
       } finally {
         clearTimeout(timer);
@@ -722,7 +726,7 @@
           const isStart = panel.classList.contains("dock-start");
           panel.classList.toggle("dock-start", !isStart);
           panel.classList.toggle("dock-end", isStart);
-          localStorage.setItem("jarvis_tasks_dock", isStart ? "end" : "start"); try { (async()=>{ const headers = await getAuthHeaders(); await fetch(`${ENGINE_URL}/api/ui_prefs`, {method:"POST", headers, body: JSON.stringify({tasks_dock: isStart ? "end" : "start"})}); })(); } catch(_){}
+          localStorage.setItem("jarvis_tasks_dock", isStart ? "end" : "start"); try { (async()=>{ const headers = await getAuthHeaders(); await fetch(`${ENGINE_URL}/api/ui_prefs`, {method:"POST", headers, body: JSON.stringify({tasks_dock: isStart ? "end" : "start"})}); })(); } catch(_){} try { (async()=>{ const headers = await getAuthHeaders(); await fetch(`${ENGINE_URL}/api/ui_prefs`, {method:"POST", headers, body: JSON.stringify({tasks_dock: isStart ? "end" : "start"})}); })(); } catch(_){}
         };
         const closeBtn = document.createElement("button");
         closeBtn.type = "button";
@@ -730,7 +734,7 @@
         closeBtn.title = "Close tasks panel";
         closeBtn.onclick = () => {
           panel.classList.add("hidden");
-          localStorage.setItem("jarvis_tasks_closed", "1"); try { (async()=>{ const headers = await getAuthHeaders(); await fetch(`${ENGINE_URL}/api/ui_prefs`, {method:"POST", headers, body: JSON.stringify({tasks_closed: true})}); })(); } catch(_){}
+          localStorage.setItem("jarvis_tasks_closed", "1"); try { (async()=>{ const headers = await getAuthHeaders(); await fetch(`${ENGINE_URL}/api/ui_prefs`, {method:"POST", headers, body: JSON.stringify({tasks_closed: true})}); })(); } catch(_){} try { (async()=>{ const headers = await getAuthHeaders(); await fetch(`${ENGINE_URL}/api/ui_prefs`, {method:"POST", headers, body: JSON.stringify({tasks_closed: true})}); })(); } catch(_){}
         };
         head.append(moveBtn, closeBtn);
       }
