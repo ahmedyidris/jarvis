@@ -563,6 +563,27 @@
     const btnMicEl = document.getElementById("btnMic");
     const btnSendEl = document.getElementById("btnSend");
 
+    async function saveUiPrefs(patch) {
+      try {
+        const headers = await getAuthHeaders();
+        await fetch(`${ENGINE_URL}/api/ui_prefs`, { method: "POST", headers, body: JSON.stringify(patch) });
+      } catch (e) { console.warn("ui_prefs save failed", e); }
+    }
+
+    async function syncLangFromConfig() {
+      try {
+        const headers = await getAuthHeaders();
+        const r = await fetch(`${ENGINE_URL}/api/ui_prefs`, { headers });
+        if (r.ok) {
+          const d = await r.json();
+          if (d.language === "ar" || d.language === "en") {
+            if (langSelect) langSelect.value = d.language;
+            if (typeof applyLanguageUI === "function") applyLanguageUI();
+          }
+        }
+      } catch (_) {}
+    }
+
     function currentLang() {
       return (langSelect && langSelect.value === "en") ? "en" : "ar";
     }
@@ -580,6 +601,9 @@
       if (sBtn) sBtn.textContent = isAr ? "تشغيل المحرك" : "Start Engine";
       if (xBtn) xBtn.textContent = isAr ? "إيقاف المحرك" : "Stop Engine";
       localStorage.setItem("jarvis_ui_lang", currentLang());
+      if (typeof translateDom === "function") translateDom();
+      document.body.style.fontFamily = isAr ? "'Noto Sans Arabic','IBM Plex Sans Arabic',Tahoma,system-ui,sans-serif" : "";
+      if (typeof renderDrawer === "function") { try { renderDrawer(); } catch (_) {} }
     }
 
     ["primaryModelSelect","fallbackModelSelect","geminiKeyInput","openrouterKeyInput"].forEach(id => {
