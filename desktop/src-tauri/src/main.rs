@@ -76,6 +76,7 @@ impl Default for CompanionState {
                 status: "pending".into(),
                 created_at: now_ts(),
             }],
+            extra: Default::default(),
         }
     }
 }
