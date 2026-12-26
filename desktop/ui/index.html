@@ -322,7 +322,6 @@
       const a = new Audio(src);
       a.play().then(() => { hideAudioFallback(); }).catch(() => {
         showAudioFallback(src);
-        try { speakFallback(replyText, voiceKey); } catch (_) {}
       });
     }
 
@@ -339,7 +338,10 @@
       busy = true;
       btnSend.disabled = true;
       addMsg("user", clean);
-      const wait = addMsg("sys", currentLang() === "ar" ? "جاري التفكير…" : "Thinking…");
+      const _isCloneW = voiceSelect.value === "ahmed-clone-ar";
+      const wait = addMsg("sys", _isCloneW
+        ? (currentLang() === "ar" ? "جاري التفكير ثم توليد الصوت (قد يستغرق دقيقة)…" : "Thinking, then synthesizing (~90s on CPU)…")
+        : T("thinking"));
       const voice = voiceSelect.value;
       const ac = new AbortController();
       const _isCloneVoice = (document.getElementById("voiceSelect") && document.getElementById("voiceSelect").value === "ahmed-clone-ar");

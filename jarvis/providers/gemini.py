@@ -469,7 +469,10 @@ class GeminiProvider:
                         self.logger.warning("%s; falling through.", retry_msg)
                         raise GeminiProviderError(retry_msg) from retry_exc
 
-                # 429 or 5xx: retry with backoff, then raise GeminiHTTPError so brain falls through.
+                # 429: fail fast so brain falls through to Groq immediately instead of stalling.
+                if exc.code == 429:
+                    raise last_exc
+                # 5xx: retry with backoff, then raise GeminiHTTPError so brain falls through.
                 if attempt + 1 < self.max_retries:
                     retry_after = exc.headers.get("Retry-After") if exc.headers else None
                     delay = self.backoff_base_seconds * (2**attempt)
