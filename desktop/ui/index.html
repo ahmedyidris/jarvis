@@ -179,7 +179,7 @@
           <input id="openrouterKeyInput" type="password" placeholder="sk-or-..." autocomplete="off" />
         </label>
       </div>
-      <div id="providersBox"></div>
+      
       <div id="approvalsBox"></div>
     </div>
   </div>
@@ -240,12 +240,12 @@
     const I18N = {
       en: { thinking: "Thinking…", transcribing: "Transcribing…", online: "J.A.R.V.I.S. Online", engine: "Engine:",
             start: "Start Engine", stop: "Stop Engine", voice_reply: "Voice reply", controls: "Controls", voice: "صوت",
-            send: "Send", model: "Model:", offline_on: "Offline-First: ON", offline_off: "Offline-First: OFF",
+            send: "Send", model: "Model:", offline_on: "Cloud fallback: OFF", offline_off: "Cloud fallback: ON",
             connected: "Connected", not_connected: "Not connected", backup_on: "Backup On", backup_off: "Backup Off",
             approve: "Approve", reject: "Reject", tasks_title: "Tasks", refresh: "Refresh", timeout: "Timed out after 60s — the model did not answer (see jarvis/logs/dashboard.log)" },
       ar: { thinking: "جاري التفكير…", transcribing: "جاري التفريغ…", online: "J.A.R.V.I.S. متصل", engine: "المحرك:",
             start: "تشغيل المحرك", stop: "إيقاف المحرك", voice_reply: "رد صوتي", controls: "التحكم", voice: "صوت",
-            send: "إرسال", model: "الموديل:", offline_on: "وضع أوفلاين أولاً: ON", offline_off: "وضع أوفلاين أولاً: OFF",
+            send: "إرسال", model: "الموديل:", offline_on: "السماح بالسحابة: OFF", offline_off: "السماح بالسحابة: ON",
             connected: "متصل", not_connected: "غير متصل", backup_on: "نسخ احتياطي: On", backup_off: "نسخ احتياطي: Off",
             approve: "موافقة", reject: "رفض", tasks_title: "المهام", refresh: "تحديث", timeout: "انتهت المهلة (60 ثانية) — الموديل لم يرد (راجع jarvis/logs/dashboard.log)" }
     };
@@ -497,8 +497,8 @@
       offBtn.className = isOff ? "approve" : "reject";
 
       const pBox = document.getElementById("providersBox");
-      pBox.innerHTML = "";
-      (stateCache.providers || []).forEach(p => {
+      if (pBox) pBox.innerHTML = "";
+      ((stateCache.providers || []).slice(0, 0)).forEach(p => {
         const div = document.createElement("div");
         div.className = "card row";
         div.innerHTML = `

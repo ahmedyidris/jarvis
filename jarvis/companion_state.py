@@ -113,7 +113,7 @@ def set_companion_offline_first(enabled: bool, path: Path | None = None) -> dict
 def load_ui_prefs(path: Path | None = None) -> dict[str, Any]:
     st = load_companion_state(path)
     ui = st.get("ui") if isinstance(st.get("ui"), dict) else {}
-    lang = str(ui.get("language") or "ar").lower()
+    lang = str(ui.get("language") or "en").lower()
     if lang not in ("ar", "en"):
         lang = "ar"
     return {
