@@ -483,6 +483,9 @@ class GeminiProvider:
                 msg = f"{type(exc).__name__}: {exc}"
                 self.logger.warning("Gemini request error (%s, attempt %d): %s", active_model, attempt + 1, msg)
                 last_exc = GeminiProviderError(msg)
+                # Timeout: don't burn 3×15s retries — fall through to the next provider immediately
+                if isinstance(exc, (TimeoutError, socket.timeout)):
+                    raise last_exc
                 if attempt + 1 < self.max_retries:
                     time.sleep(self.backoff_base_seconds * (2**attempt))
 
