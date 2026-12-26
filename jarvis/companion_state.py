@@ -115,7 +115,7 @@ def load_ui_prefs(path: Path | None = None) -> dict[str, Any]:
     ui = st.get("ui") if isinstance(st.get("ui"), dict) else {}
     lang = str(ui.get("language") or "en").lower()
     if lang not in ("ar", "en"):
-        lang = "ar"
+        lang = "en"
     return {
         "language": lang,
         "tasks_dock": "start" if str(ui.get("tasks_dock") or "end") == "start" else "end",

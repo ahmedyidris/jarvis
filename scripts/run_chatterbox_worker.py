@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 from __future__ import annotations
-import hashlib, io, os, subprocess, sys, threading, time
+import gc, hashlib, io, os, subprocess, sys, threading, time
 from pathlib import Path
 import soundfile as sf, torch
 from fastapi import FastAPI, HTTPException
@@ -213,6 +213,7 @@ if __name__ == "__main__":
             with _lock:
                 if _model is not None and _busy == 0 and IDLE_UNLOAD_SEC > 0 and (time.time() - _last_used) > IDLE_UNLOAD_SEC:
                     _model, _cond_sha = None, ""
+                    gc.collect()
                     print("[chatterbox_worker] unloaded idle model to free RAM", flush=True)
     threading.Thread(target=_reaper, daemon=True).start()
     uvicorn.run(app, host=os.getenv("CHATTERBOX_HOST", "127.0.0.1"), port=int(os.getenv("CHATTERBOX_PORT", "8001")))

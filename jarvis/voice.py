@@ -584,6 +584,38 @@ def synthesize_speech(
         return {"ok": False, "engine": "none", "wav_path": None, "reason": "empty text"}
 
     voice_cfg = config.get("voice", {})
+    strict_clone = bool(voice_cfg.get("strict_clone", False))
+    if strict_clone:
+        cb_res = synthesize_with_chatterbox(clean_text, out_wav_path, config)
+        v_logger = setup_logger("jarvis.voice", get_path(config, "logs_dir") / "voice.log")
+        wav_bytes = 0
+        if cb_res.get("ok") and cb_res.get("wav_path"):
+            p = Path(str(cb_res["wav_path"]))
+            wav_bytes = p.stat().st_size if p.is_file() else 0
+            cb_res["wav_bytes"] = wav_bytes
+            cb_res["strict_clone"] = True
+            v_logger.info(
+                "TTS ok=True engine=%s voice=%s wav_bytes=%d strict_clone=True",
+                cb_res.get("engine"),
+                cb_res.get("voice"),
+                wav_bytes,
+            )
+            return cb_res
+        cb_reason = str(cb_res.get("reason") or "Chatterbox clone unavailable")
+        v_logger.warning(
+            "TTS ok=False engine=chatterbox voice=ahmed-clone-ar wav_bytes=0 strict_clone=True reason=%s",
+            redact_text(cb_reason),
+        )
+        return {
+            "ok": False,
+            "engine": "chatterbox",
+            "voice": "ahmed-clone-ar",
+            "wav_path": None,
+            "wav_bytes": 0,
+            "strict_clone": True,
+            "reason": cb_reason,
+        }
+
     if voice_cfg.get("bilingual_stitch", True) and voice_override is None:
         from jarvis.bilingual_voice import synthesize_bilingual
         bi = synthesize_bilingual(clean_text, out_wav_path, config, synthesize_speech, subprocess_run=subprocess_run)
@@ -953,21 +985,31 @@ def answer_query(
     if core_summary:
         user_prompt += f"\n\nAction result:\n{core_summary}"
 
+    reply_provider = ""
+    reply_model = ""
+    reply_error = ""
     if diag_out is not None:
         reply_text, source = diag_out["reply"], "local_diagnostics"
+        reply_provider, reply_model = "local", "diagnostics"
     elif queued_task_reply is not None:
         reply_text, source = queued_task_reply, "voice_sm_bridge"
+        reply_provider, reply_model = "local", "task_queue"
     else:
         brain_res = client.chat([{"role": "system", "content": sys_prompt}, {"role": "user", "content": user_prompt}], max_tokens=2048)
         if brain_res.ok and brain_res.content:
             reply_text = brain_res.content
             prov = brain_res.provider if isinstance(getattr(brain_res, "provider", None), str) and brain_res.provider else "groq"
+            reply_provider = prov
+            reply_model = str(brain_res.model or "")
             source = f"{prov}:{brain_res.model}"
         else:
+            reply_error = redact_text(str(getattr(brain_res, "error", "") or "all providers unavailable"))
+            reply_provider = str(getattr(brain_res, "provider", None) or "offline")
+            reply_model = str(getattr(brain_res, "model", None) or "")
             reply_text = _offline_voice_answer(clean_query, memory_context, core_summary=core_summary)
             source = "offline_memory_fallback"
 
-    tts_res: dict[str, Any] = {"ok": False, "engine": "skipped", "wav_path": None}
+    tts_res: dict[str, Any] = {"ok": False, "engine": "skipped", "wav_path": None, "wav_bytes": 0}
     play_res: dict[str, Any] = {"played": False}
     if speak:
         audio_dir = get_path(config, "data_dir") / "audio"
@@ -980,6 +1022,9 @@ def answer_query(
             language="ar" if is_ar else "en",
             subprocess_run=subprocess_run,
         )
+        if tts_res.get("ok") and tts_res.get("wav_path"):
+            p = Path(str(tts_res["wav_path"]))
+            tts_res["wav_bytes"] = p.stat().st_size if p.is_file() else 0
         if play and tts_res.get("ok") and tts_res.get("wav_path"):
             play_res = play_audio_file(Path(tts_res["wav_path"]))
 
@@ -987,19 +1032,32 @@ def answer_query(
         action="voice_turn",
         risk_level="safe_local",
         status="ok",
-        detail={"source": source, "spoken": bool(tts_res.get("ok")), "played": bool(play_res.get("played"))},
+        detail={
+            "source": source,
+            "provider": reply_provider,
+            "model": reply_model,
+            "engine": tts_res.get("engine"),
+            "wav_bytes": int(tts_res.get("wav_bytes") or 0),
+            "spoken": bool(tts_res.get("ok")),
+            "played": bool(play_res.get("played")),
+        },
         cfg=config,
     )
-    return {
+    out_payload: dict[str, Any] = {
         "ok": True,
         "query": clean_query,
         "reply": reply_text,
         "source": source,
+        "provider": reply_provider,
+        "model": reply_model,
         "memory_used": bool(memory_context),
         "tts": tts_res,
         "playback": play_res,
         "diagnostic": diag_out,
     }
+    if reply_error:
+        out_payload["error"] = reply_error
+    return out_payload
 
 
 def _is_stop_command(text: str, stop_words: tuple[str, ...]) -> bool:

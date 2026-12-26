@@ -302,7 +302,9 @@ class GeminiProvider:
             configured_override=str(explicit_model) if explicit_model else None,
         )
         self.model = cached_model or self.configured_model
-        self.timeout_seconds = float(brain_cfg.get("timeout_seconds", 30))
+        self.timeout_seconds = float(
+            brain_cfg.get("gemini_timeout_seconds", brain_cfg.get("timeout_seconds", 30))
+        )
         self.max_retries = max(1, int(brain_cfg.get("max_retries", 3)))
         self.backoff_base_seconds = float(brain_cfg.get("backoff_base_seconds", 1.5))
         self.confirm_models_on_first_call = bool(brain_cfg.get("gemini_confirm_model", False))
@@ -469,8 +471,8 @@ class GeminiProvider:
                         self.logger.warning("%s; falling through.", retry_msg)
                         raise GeminiProviderError(retry_msg) from retry_exc
 
-                # 429: fail fast so brain falls through to Groq immediately instead of stalling.
-                if exc.code == 429:
+                # 429/503: fail fast so brain falls through to Groq immediately instead of stalling.
+                if exc.code in (429, 503):
                     raise last_exc
                 # 5xx: retry with backoff, then raise GeminiHTTPError so brain falls through.
                 if attempt + 1 < self.max_retries:
