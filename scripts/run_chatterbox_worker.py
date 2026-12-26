@@ -59,6 +59,59 @@ def prepare_reference_wav() -> Path | None:
     DEFAULT_REF.with_suffix(".wav.sha256").write_text(f"{_sha256(DEFAULT_REF)}  {DEFAULT_REF.name}\n", encoding="utf-8")
     return DEFAULT_REF
 
+def _load_local_multilingual(ckpt_dir: Path, device: str = "cpu"):
+    from safetensors.torch import load_file as load_safetensors
+    from chatterbox.mtl_tts import ChatterboxMultilingualTTS, Conditionals
+    from chatterbox.models.s3gen import S3Gen
+    from chatterbox.models.t3 import T3
+    from chatterbox.models.t3.modules.t3_config import T3Config
+    from chatterbox.models.tokenizers import MTLTokenizer
+    from chatterbox.models.voice_encoder import VoiceEncoder
+
+    map_location = torch.device("cpu") if device in ("cpu", "mps") else None
+
+    ve = VoiceEncoder()
+    if (ckpt_dir / "ve.pt").exists():
+        ve_state = torch.load(ckpt_dir / "ve.pt", map_location=map_location, weights_only=True)
+    elif (ckpt_dir / "ve.safetensors").exists():
+        ve_state = load_safetensors(str(ckpt_dir / "ve.safetensors"))
+    else:
+        raise FileNotFoundError(f"Missing ve.pt or ve.safetensors in {ckpt_dir}")
+    ve.load_state_dict(ve_state)
+    ve.to(device).eval()
+
+    t3 = T3(T3Config.multilingual())
+    t3_state = load_safetensors(str(ckpt_dir / "t3_mtl23ls_v2.safetensors"))
+    if "model" in t3_state:
+        t3_state = t3_state["model"][0]
+    t3.load_state_dict(t3_state)
+    t3.to(device).eval()
+
+    s3gen = S3Gen()
+    s3gen_state = load_safetensors(str(ckpt_dir / "s3gen.safetensors"))
+    s3gen.load_state_dict(s3gen_state, strict=True)
+    s3gen.to(device).eval()
+
+    for tok_name in (
+        "mtl_tokenizer.json",
+        "tokenizer.json",
+        "grapheme_mtl_merged_expanded_v1.json",
+    ):
+        tok_path = ckpt_dir / tok_name
+        if tok_path.exists():
+            tokenizer = MTLTokenizer(str(tok_path))
+            break
+    else:
+        raise FileNotFoundError(f"No tokenizer JSON found in {ckpt_dir}")
+
+    conds = None
+    builtin_voice = ckpt_dir / "conds.pt"
+    if builtin_voice.exists():
+        conds = Conditionals.load(builtin_voice, map_location=map_location).to(device)
+
+    return ChatterboxMultilingualTTS(t3, s3gen, ve, tokenizer, device, conds=conds)
+
+
 def get_model():
     global _model, _cond_sha, _last_used
     with _lock:
@@ -73,7 +126,10 @@ def get_model():
             snaps = sorted((Path.home() / ".cache/huggingface/hub/models--ResembleAI--chatterbox/snapshots").glob("*"))
             ckpt = DEFAULT_CKPT if DEFAULT_CKPT.exists() else (snaps[-1] if snaps else None)
             if ckpt is not None and ckpt.exists():
-                _model = ChatterboxMultilingualTTS.from_local(str(ckpt), "cpu")
+                if (ckpt / "s3gen.safetensors").exists() and not (ckpt / "s3gen.pt").exists():
+                    _model = _load_local_multilingual(ckpt, "cpu")
+                else:
+                    _model = ChatterboxMultilingualTTS.from_local(str(ckpt), "cpu")
             else:
                 _model = ChatterboxMultilingualTTS.from_pretrained("cpu")
             try:
