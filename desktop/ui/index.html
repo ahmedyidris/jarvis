@@ -655,15 +655,18 @@
         if (activeAudio) {
           try { activeAudio.pause(); } catch {}
         }
-        const a = new Audio(src);
-        activeAudio = a;
-        a.onended = () => resolve(true);
-        a.onerror = () => {
-          attachInlineAudio(container, src, labelText);
+        // Always attach a visible player so the user can press play.
+        const bar = attachInlineAudio(container, src, labelText);
+        activeAudio = bar;
+        bar.onended = () => resolve(true);
+        bar.onerror = () => {
+          addMsg("err", "audio element error code=" + (bar.error && bar.error.code));
           resolve(false);
         };
-        a.play().catch(() => {
-          attachInlineAudio(container, src, labelText);
+        bar.play().then(() => {
+          // resolved — may or may not be audible; bar stays visible for manual play
+        }).catch((e) => {
+          addMsg("sys", "autoplay blocked — press play (" + (e.name || e) + ")");
           resolve(false);
         });
       });
@@ -769,6 +772,7 @@
 
         if (d.source === "voice_sm_bridge") refreshJarvisTasks();
 
+        addMsg("sys", "audio_b64 bytes=" + (d.audio_b64 || "").length + " speak=" + wantSpeak);
         if (wantSpeak && d.audio_b64) {
           const voiceLabel = voiceSelect.options[voiceSelect.selectedIndex]?.text || d.tts?.engine || voice;
           setState("speaking", `${t("speaking")} ${voiceLabel}`);
