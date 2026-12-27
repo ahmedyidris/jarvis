@@ -750,7 +750,7 @@
             voice,
             speak: wantSpeak
           })
-        }, wantSpeak && !isClone ? 75000 : 45000);
+        }, wantSpeak && isClone ? 300000 : (wantSpeak ? 75000 : 45000));
         const d = await r.json().catch(() => ({}));
         clearInterval(waitTimer);
         waitMsg.remove();
