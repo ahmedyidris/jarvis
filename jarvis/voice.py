@@ -161,7 +161,7 @@ def resolve_piper_voice(
         return None
 
     is_ar = _is_arabic_lang(language) or (language is None and contains_arabic(text))
-    ar_default = str(voice_cfg.get("piper_arabic_voice", "ar_JO-kareem-medium"))
+    ar_default = str(voice_cfg.get("piper_arabic_voice", ""))
     en_default = str(voice_cfg.get("piper_voice", "en_US-amy-medium"))
 
     preferred_names: list[str] = []
@@ -466,7 +466,7 @@ def synthesize_with_chatterbox(
         return {"ok": False, "engine": "chatterbox", "wav_path": None, "reason": f"Chatterbox worker offline: {exc}"}
 
     try:
-        payload = json.dumps({"text": text, "clone": use_clone}).encode("utf-8")
+        payload = json.dumps({"text": text, "clone": use_clone, "reference_path": str(voice_cfg.get("chatterbox_ref") or "")}).encode("utf-8")
         req = urllib.request.Request(
             f"{worker_url}/synthesize",
             data=payload,

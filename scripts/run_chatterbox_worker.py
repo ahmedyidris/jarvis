@@ -112,7 +112,7 @@ def _load_local_multilingual(ckpt_dir: Path, device: str = "cpu"):
     return ChatterboxMultilingualTTS(t3, s3gen, ve, tokenizer, device, conds=conds)
 
 
-def get_model():
+def get_model(ref_path: str | None = None):
     global _model, _cond_sha, _last_used
     with _lock:
         if _model is None:
@@ -152,8 +152,9 @@ def get_model():
 class SynthRequest(BaseModel):
     text: str
     clone: bool = True
-    exaggeration: float = 0.5
-    cfg_weight: float = 0.35
+    exaggeration: float = 0.4
+    cfg_weight: float = 0.5
+    reference_path: str | None = None
 
 @app.get("/health")
 def health():

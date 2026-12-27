@@ -208,7 +208,7 @@
     "kokoro_lang": "en-us",
     "kokoro_speed": 1.0,
     "piper_voice": "en_US-amy-medium",
-    "piper_arabic_voice": "ar_JO-kareem-medium",
+    "piper_arabic_voice": "",
     "piper_voices_dir": "~/.local/share/piper-tts/voices",
     "record_seconds": 6,
     "sample_rate": 16000,
@@ -281,5 +281,8 @@
         "llama3.1"
       ]
     }
+  },
+  "paper_trading": {
+    "strategy": "sma_cross"
   }
 }
