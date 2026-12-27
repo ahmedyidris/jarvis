@@ -1,0 +1,37 @@
+{
+  "symbols": [
+    "SPY",
+    "AAPL",
+    "MSFT"
+  ],
+  "cost_bps": 10.0,
+  "slippage_bps": 5.0,
+  "rows": [
+    {
+      "strategy": "momentum",
+      "total_return_pct": 10.53,
+      "max_drawdown_pct": 14.94,
+      "trades": 98
+    },
+    {
+      "strategy": "mean_reversion",
+      "total_return_pct": 11.41,
+      "max_drawdown_pct": 12.69,
+      "trades": 68
+    },
+    {
+      "strategy": "breakout",
+      "total_return_pct": 0.04,
+      "max_drawdown_pct": 15.75,
+      "trades": 73
+    },
+    {
+      "strategy": "buy_and_hold",
+      "total_return_pct": 30.11,
+      "max_drawdown_pct": 20.12,
+      "trades": 3
+    }
+  ],
+  "best_strategy": "mean_reversion",
+  "beats_buy_and_hold": false
+}

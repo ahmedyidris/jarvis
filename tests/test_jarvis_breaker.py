@@ -94,6 +94,7 @@ class ProviderCircuitBreakerTests(unittest.TestCase):
                 return _FakeResp({"candidates": [{"content": {"parts": [{"text": "gemini back"}]}}]})
             return _FakeResp({"choices": [{"message": {"content": "groq ok"}}]})
 
+        self.cfg.setdefault("brain", {})["provider_order"] = ["gemini", "groq", "local"]
         brain = GroqBrain(
             self.cfg,
             logger=setup_logger("test.breaker.cd", self.tmp / "logs" / "b1.log"),
@@ -157,6 +158,7 @@ class ProviderCircuitBreakerTests(unittest.TestCase):
             seen_providers.append("groq")
             return _FakeResp({"choices": [{"message": {"content": "grq"}}]})
 
+        self.cfg.setdefault("brain", {})["provider_order"] = ["gemini", "groq", "local"]
         brain = GroqBrain(
             self.cfg,
             logger=setup_logger("test.breaker.cap", self.tmp / "logs" / "b2.log"),

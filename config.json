@@ -33,7 +33,15 @@
     },
     "ollama_enabled": true,
     "ollama_model": "turintech/qwen3.5-4b-artemis:q4_k_m",
-    "ollama_timeout_seconds": 45
+    "ollama_timeout_seconds": 45,
+    "provider_order": [
+      "groq",
+      "gemini",
+      "openrouter",
+      "local"
+    ],
+    "openrouter_endpoint": "https://openrouter.ai/api/v1/chat/completions",
+    "openrouter_model": "google/gemma-4-31b-it:free"
   },
   "clips": {
     "whisper_model": "base.en",

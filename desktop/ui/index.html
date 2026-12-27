@@ -312,6 +312,7 @@
       </div>
       <div class="controls-row">
         <span id="statusPill" class="pill">Checking…</span>
+        <span id="brainPill" class="pill">Brain: —</span>
         <button id="btnLangToggle" type="button" class="btn-ghost" title="Toggle English / Arabic">العربية</button>
         <button id="btnDrawer" type="button" class="btn-ghost">Settings</button>
       </div>
@@ -370,6 +371,30 @@
         <div id="approvalsBox"><span class="small">—</span></div>
       </div>
 
+      <div>
+        <div class="drawer-row">
+          <strong id="lblBrainOrder" class="small">Brain order</strong>
+        </div>
+        <ol id="brainOrderList" style="margin:6px 0;padding-left:20px;font-size:0.85rem;color:var(--text);"></ol>
+      </div>
+
+      <div>
+        <div class="drawer-row">
+          <strong id="lblOrModel" class="small">OpenRouter free model</strong>
+          <label class="small" style="display:flex;align-items:center;gap:4px;">
+            <input id="chkUncensored" type="checkbox" /> uncensored/abliterated only
+          </label>
+        </div>
+        <div class="drawer-row">
+          <select id="orModelSelect" style="width:100%;">
+            <option value="google/gemma-4-31b-it:free">Google: Gemma 4 31B (free)</option>
+          </select>
+        </div>
+      </div>
+
+      <div>
+        <div class="drawer-row">
+          <strong id="lblTasks"
       <section id="jarvis-tasks-panel" aria-live="polite">
         <div class="drawer-row">
           <strong id="lblTasks" class="small">Tasks</strong>
@@ -1015,6 +1040,7 @@
     }
 
     async function refreshStatus() {
+      try { refreshBrainOrder(); } catch (_) {}
       if (invoke) {
         try {
           const rep = await invoke("probe_system");
@@ -1052,6 +1078,58 @@
       }
     }
 
+
+    async function refreshBrainOrder() {
+      try {
+        const headers = await getAuthHeaders();
+        const r = await fetchWithTimeout(`${ENGINE_URL}/api/brain_order`, { headers }, 5000);
+        if (!r.ok) return;
+        const d = await r.json();
+        renderBrainOrder(d.order || []);
+      } catch {}
+    }
+
+    function renderBrainOrder(order) {
+      const pill = document.getElementById("brainPill");
+      if (pill) pill.textContent = "Brain: " + (order[0] ? order[0].toUpperCase() : "—");
+      const ol = document.getElementById("brainOrderList");
+      if (!ol) return;
+      ol.innerHTML = "";
+      order.forEach((p, i) => {
+        const li = document.createElement("li");
+        li.style.cssText = "display:flex;align-items:center;gap:4px;margin-bottom:3px";
+        const label = document.createElement("span");
+        label.textContent = p.charAt(0).toUpperCase() + p.slice(1) + (i === 0 ? " (primary)" : "");
+        label.style.flex = "1";
+        li.appendChild(label);
+        if (i > 0) {
+          const up = document.createElement("button");
+          up.type = "button"; up.textContent = "\u2191"; up.title = "Move up";
+          up.className = "btn-ghost"; up.onclick = () => moveProvider(order, i, i - 1);
+          li.appendChild(up);
+        }
+        if (i < order.length - 1) {
+          const dn = document.createElement("button");
+          dn.type = "button"; dn.textContent = "\u2193"; dn.title = "Move down";
+          dn.className = "btn-ghost"; dn.onclick = () => moveProvider(order, i, i + 1);
+          li.appendChild(dn);
+        }
+        ol.appendChild(li);
+      });
+    }
+
+    async function moveProvider(order, from, to) {
+      const next = order.slice();
+      const tmp = next[from]; next[from] = next[to]; next[to] = tmp;
+      try {
+        const headers = await getAuthHeaders();
+        const r = await fetchWithTimeout(`${ENGINE_URL}/api/brain_order`, {
+          method: "POST", headers, body: JSON.stringify({ order: next })
+        }, 5000);
+        if (r.ok) renderBrainOrder(next);
+      } catch {}
+    }
+
     chatForm.addEventListener("submit", e => {
       e.preventDefault();
       const v = msgInput.value;
@@ -1061,7 +1139,7 @@
     btnMic.addEventListener("click", toggleVoice);
     btnDrawer.addEventListener("click", () => {
       drawer.classList.toggle("open");
-      if (drawer.classList.contains("open")) refreshJarvisTasks();
+      if (drawer.classList.contains("open")) { refreshJarvisTasks(); refreshBrainOrder(); }
     });
     btnLangToggle.addEventListener("click", () => {
       const next = lang === "en" ? "ar" : "en";

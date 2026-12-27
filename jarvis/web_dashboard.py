@@ -402,6 +402,36 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
             self._send_json(200, {"ok": True, **load_ui_prefs()})
             return
 
+        if path == "/api/brain_order":
+            c = self.server.cfg.get("brain") or {}
+            order = list(c.get("provider_order") or [])
+            self._send_json(200, {"ok": True, "order": order})
+            return
+
+        if path == "/api/openrouter/models":
+            import urllib.request
+            qs = parse_qs(parsed.query)
+            only_unc = str((qs.get("uncensored") or ["0"])[0]).lower() in ("1", "true", "yes")
+            try:
+                req = urllib.request.Request(
+                    "https://openrouter.ai/api/v1/models",
+                    headers={"User-Agent": "Jarvis/1.0"},
+                )
+                with urllib.request.urlopen(req, timeout=8) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+                free = [m for m in data.get("data", []) if ":free" in (m.get("id") or "")]
+                if only_unc:
+                    free = [
+                        m for m in free
+                        if any(k in ((m.get("id") or "") + " " + (m.get("name") or "")).lower()
+                               for k in ("uncens", "abliter", "dolphin", "unfiltered"))
+                    ]
+                items = [{"id": m.get("id"), "name": m.get("name") or m.get("id")} for m in free[:40]]
+                self._send_json(200, {"ok": True, "count": len(items), "models": items})
+            except Exception as exc:
+                self._send_json(502, {"ok": False, "error": str(exc), "models": []})
+            return
+
         if path == "/api/status":
             st = collect_project_status(
                 self.server.cfg,
@@ -494,6 +524,27 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
             return
 
         cfg = self.server.cfg
+
+        if path == "/api/brain_order":
+            raw = body.get("order")
+            valid = ("groq", "gemini", "openrouter", "local")
+            if not isinstance(raw, list) or not raw:
+                self._send_json(400, {"ok": False, "error": "order must be non-empty list"}); return
+            clean = [p for p in raw if isinstance(p, str) and p in valid]
+            if len(clean) != len(raw):
+                self._send_json(400, {"ok": False, "error": "unknown provider"}); return
+            try:
+                cpath = Path(str(self.server.cfg.get("_config_path") or ""))
+                if not cpath.is_file():
+                    self._send_json(500, {"ok": False, "error": "config path unknown"}); return
+                c = json.loads(cpath.read_text(encoding="utf-8"))
+                c.setdefault("brain", {})["provider_order"] = clean
+                cpath.write_text(json.dumps(c, indent=2) + "\n", encoding="utf-8")
+                self.server.cfg.setdefault("brain", {})["provider_order"] = clean
+                self._send_json(200, {"ok": True, "order": clean})
+            except Exception as exc:
+                self._send_json(500, {"ok": False, "error": str(exc)})
+            return
 
         if path == "/api/ui_prefs":
             res = set_ui_prefs(
@@ -748,6 +799,18 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                         res["audio_mime"] = "audio/wav"
                         if isinstance(res.get("tts"), dict):
                             res["tts"]["wav_bytes"] = wav_bytes
+                        try:
+                            import shutil, subprocess
+                            if shutil.which("paplay"):
+                                subprocess.Popen(
+                                    ["paplay", str(p)],
+                                    stdout=subprocess.DEVNULL,
+                                    stderr=subprocess.DEVNULL,
+                                    start_new_session=True,
+                                )
+                                res["playback"] = {"played": True, "engine": "paplay"}
+                        except Exception as _pe:
+                            self.server.logger.warning("paplay fallback failed: %s", _pe)
                 try:
                     _tts = res.get("tts") or {}
                     self.server.logger.info(
