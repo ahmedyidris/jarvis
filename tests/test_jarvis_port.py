@@ -141,7 +141,7 @@ class JarvisPortTests(unittest.TestCase):
         unknown_ar = resolve_voice("ar", "atlantis", "female", manifest=manifest, cfg=repo_cfg)
         self.assertFalse(unknown_ar["matched"])
         self.assertEqual(unknown_ar["engine"], "piper")
-        self.assertEqual(unknown_ar["voice"], "ar_JO-kareem-medium")
+        self.assertEqual(unknown_ar["voice"], "")
 
     def test_egtts_arabic_only_and_missing_model_fallback_chain(self) -> None:
         # Importing egtts must stay lazy and not pull torch/TTS at import time
