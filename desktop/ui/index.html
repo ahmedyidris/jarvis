@@ -769,7 +769,12 @@
 
         if (d.source === "voice_sm_bridge") refreshJarvisTasks();
 
-        if (wantSpeak && isClone) {
+        if (wantSpeak && d.audio_b64) {
+          const voiceLabel = voiceSelect.options[voiceSelect.selectedIndex]?.text || d.tts?.engine || voice;
+          setState("speaking", `${t("speaking")} ${voiceLabel}`);
+          await playBase64Wav(msgDiv, d.audio_b64, `${t("autoplay_label")} ${voiceLabel}`);
+          setState("idle");
+        } else if (wantSpeak && isClone) {
           await speakCloneStreaming(reply, msgDiv);
         } else if (wantSpeak) {
           if (d.audio_b64) {
