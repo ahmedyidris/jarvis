@@ -144,7 +144,7 @@ def get_model(ref_path: str | None = None):
         if ref is not None:
             cur = _sha256(ref)
             if cur != _cond_sha and hasattr(_model, "prepare_conditionals"):
-                _model.prepare_conditionals(str(ref), exaggeration=0.5)
+                _model.prepare_conditionals(str(ref), exaggeration=0.35)
                 _cond_sha = cur
         _last_used = time.time()
         return _model

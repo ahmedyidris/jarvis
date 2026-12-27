@@ -688,6 +688,9 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                 v_cfg["chatterbox_enabled"] = True
                 v_cfg["egtts_enabled"] = False
                 v_cfg["strict_clone"] = True
+            elif voice_choice in ("ar-EG-SalmaNeural", "ar-EG-ShakirNeural", "ar-SA-HamedNeural"):
+                lang = "ar"
+                piper_override = voice_choice
             elif voice_choice.startswith("ar_"):
                 lang = "ar"
                 v_cfg["chatterbox_enabled"] = False
@@ -769,6 +772,9 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                     v_cfg["chatterbox_enabled"] = True
                     v_cfg["egtts_enabled"] = False
                     v_cfg["strict_clone"] = True
+                elif voice_choice in ("ar-EG-SalmaNeural", "ar-EG-ShakirNeural", "ar-SA-HamedNeural"):
+                    lang = "ar"
+                    piper_override = voice_choice
                 elif voice_choice.startswith("ar_"):
                     lang = "ar"
                     v_cfg["chatterbox_enabled"] = False
