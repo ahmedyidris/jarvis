@@ -748,7 +748,7 @@
             text: clean,
             language: lang,
             voice,
-            speak: wantSpeak && !isClone
+            speak: wantSpeak
           })
         }, wantSpeak && !isClone ? 75000 : 45000);
         const d = await r.json().catch(() => ({}));

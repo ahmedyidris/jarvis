@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 from jarvis import approvals, executors, posts, telegram_bot
 from jarvis.config import load_config
@@ -38,8 +39,11 @@ class PostApprovalExecutorTests(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = Path(tempfile.mkdtemp(prefix="jarvis_exec_test_"))
         self.cfg = _temp_cfg(self.tmp)
+        self._offline_patch = mock.patch("jarvis.executors.is_offline_first", return_value=False)
+        self._offline_patch.start()
 
     def tearDown(self) -> None:
+        self._offline_patch.stop()
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def test_known_action_runs_executor_exactly_once_and_reapprove_is_idempotent(self) -> None:
