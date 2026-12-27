@@ -566,6 +566,44 @@ def synthesize_with_piper(
         return {"ok": False, "engine": "piper", "wav_path": None, "reason": str(exc)}
 
 
+def synthesize_with_edge_tts(
+    text: str,
+    out_wav_path: Path,
+    voice: str = "ar-EG-SalmaNeural",
+) -> dict[str, Any]:
+    """Synthesize natural Arabic speech via edge-tts and convert MP3 to 24kHz mono WAV."""
+    import asyncio, shutil, subprocess, tempfile
+    try:
+        import edge_tts
+    except ImportError as exc:
+        return {"ok": False, "engine": "edge_tts", "wav_path": None, "reason": f"edge-tts missing: {exc}"}
+    if not shutil.which("ffmpeg"):
+        return {"ok": False, "engine": "edge_tts", "wav_path": None, "reason": "ffmpeg missing"}
+
+    out_wav_path = Path(out_wav_path)
+    out_wav_path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as tmp:
+        mp3_path = Path(tmp.name)
+    try:
+        async def _run() -> None:
+            comm = edge_tts.Communicate(text, voice)
+            await comm.save(str(mp3_path))
+        asyncio.run(_run())
+        subprocess.run(
+            ["ffmpeg", "-y", "-i", str(mp3_path), "-ac", "1", "-ar", "24000", "-sample_fmt", "s16", str(out_wav_path)],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=True,
+        )
+        if out_wav_path.is_file() and out_wav_path.stat().st_size > 0:
+            return {"ok": True, "engine": "edge_tts", "voice": voice, "wav_path": str(out_wav_path)}
+        return {"ok": False, "engine": "edge_tts", "wav_path": None, "reason": "empty wav"}
+    except Exception as exc:
+        return {"ok": False, "engine": "edge_tts", "wav_path": None, "reason": str(exc)}
+    finally:
+        mp3_path.unlink(missing_ok=True)
+
+
 def synthesize_speech(
     text: str,
     out_wav_path: Path,
@@ -576,6 +614,8 @@ def synthesize_speech(
     subprocess_run: Callable[..., Any] = subprocess.run,
 ) -> dict[str, Any]:
     """Synthesize speech: Kokoro ONNX, then egtts for Arabic, then Piper, then plain text."""
+    if voice_override and str(voice_override).endswith("Neural"):
+        return synthesize_with_edge_tts(text, out_wav_path, voice=str(voice_override))
     config = cfg or load_config()
     assert_not_stopped(config, "voice synthesis")
     out_wav_path.parent.mkdir(parents=True, exist_ok=True)
