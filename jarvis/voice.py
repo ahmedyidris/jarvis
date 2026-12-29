@@ -624,7 +624,7 @@ def synthesize_speech(
         return {"ok": False, "engine": "none", "wav_path": None, "reason": "empty text"}
 
     voice_cfg = config.get("voice", {})
-    strict_clone = bool(voice_cfg.get("strict_clone", False))
+    strict_clone = bool(voice_cfg.get("strict_clone", False)) or voice_override == "ahmed-clone-ar"
     if strict_clone:
         cb_res = synthesize_with_chatterbox(clean_text, out_wav_path, config)
         v_logger = setup_logger("jarvis.voice", get_path(config, "logs_dir") / "voice.log")

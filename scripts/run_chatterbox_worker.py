@@ -132,13 +132,16 @@ def get_model(ref_path: str | None = None):
                     _model = ChatterboxMultilingualTTS.from_local(str(ckpt), "cpu")
             else:
                 _model = ChatterboxMultilingualTTS.from_pretrained("cpu")
-            try:
-                _model.t3.tfmr = torch.ao.quantization.quantize_dynamic(
-                    _model.t3.tfmr, {torch.nn.Linear}, dtype=torch.qint8
-                )
-                print("[chatterbox_worker] quantized t3.tfmr to int8", flush=True)
-            except Exception as q_exc:
-                print(f"[chatterbox_worker] int8 quant skipped: {q_exc}", flush=True)
+            if os.getenv("CHATTERBOX_INT8", "0") == "1":
+                try:
+                    _model.t3.tfmr = torch.ao.quantization.quantize_dynamic(
+                        _model.t3.tfmr, {torch.nn.Linear}, dtype=torch.qint8
+                    )
+                    print("[chatterbox_worker] quantized t3.tfmr to int8", flush=True)
+                except Exception as q_exc:
+                    print(f"[chatterbox_worker] int8 quant skipped: {q_exc}", flush=True)
+            else:
+                print("[chatterbox_worker] keeping t3.tfmr in fp32 (CHATTERBOX_INT8=0)", flush=True)
             print(f"[chatterbox_worker] loaded in {time.time() - t0:.1f}s", flush=True)
         ref = prepare_reference_wav()
         if ref is not None:
@@ -152,8 +155,12 @@ def get_model(ref_path: str | None = None):
 class SynthRequest(BaseModel):
     text: str
     clone: bool = True
-    exaggeration: float = 0.4
+    exaggeration: float = 0.35
     cfg_weight: float = 0.5
+    temperature: float = 0.6
+    repetition_penalty: float = 2.0
+    min_p: float = 0.05
+    top_p: float = 1.0
     reference_path: str | None = None
 
 @app.get("/health")
@@ -187,7 +194,15 @@ def synthesize(req: SynthRequest):
             return orig_inf(*args, **kwargs)
         try:
             m.t3.inference = _capped_inference
-            kw = {"language_id": "ar", "exaggeration": req.exaggeration, "cfg_weight": req.cfg_weight}
+            kw = {
+                "language_id": "ar",
+                "exaggeration": req.exaggeration,
+                "cfg_weight": req.cfg_weight,
+                "temperature": req.temperature,
+                "repetition_penalty": req.repetition_penalty,
+                "min_p": req.min_p,
+                "top_p": req.top_p,
+            }
             if ref is not None and not _cond_sha:
                 kw["audio_prompt_path"] = str(ref)
             wav = m.generate(text=clean, **kw)
