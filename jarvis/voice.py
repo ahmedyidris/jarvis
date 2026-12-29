@@ -527,6 +527,78 @@ def cap_chatterbox_text(text: str, max_chars: int = 180) -> tuple[str, bool]:
     return out, True
 
 
+
+# --- Egyptian colloquial voice prompt & pre-TTS cleanup (180-char cap) ---
+VOICE_SYSTEM_PROMPT_AR = """أنت جارفيس، مساعد صوتي مباشر وعملي بالعامية المصرية (لهجة القاهرة والجيزة).
+قواعد الرد الصوتي:
+- اكتب جملة أو جملتين قصيرتين فقط، كأنك تتكلم شفهيًا لا تكتب مقالًا.
+- ممنوع الترقيم (1. 2. - *)، والرموز التعبيرية، والروابط، والأقواس، والتشكيل الثقيل.
+- تجنب الفصحى الرسمية (مثل: إن، ذلك، سوف، يمكن القول، يُعد). استخدم مفردات يومية مثل: دلوقتي، عايز، محتاج، علشان، مفيش، بالظبط.
+- لو في مصطلح تقني إنجليزي شائع جدًا في الكلام اليومي (مثل Git أو API)، اتركه مختصرًا بدون شرح طويل.
+
+أمثلة:
+المستخدم: إزاي أبدأ يومي؟
+الرد: ابدأ بأهم مهمة لمدة خمسة وأربعين دقيقة قبل ما تفتح الإشعارات، وبعدها خد بريك قصير.
+
+المستخدم: السما زرقا ليه؟
+الرد: عشان الهوا بيشتت الأطوال الموجية القصيرة من ضوء الشمس أكتر من باقي الألوان."""
+
+_CODE_FENCE_RE = re.compile(r"```.*?```", re.DOTALL)
+_MD_LINK_RE = re.compile(r"\[([^\]]+)\]\([^)]+\)")
+_URL_RE = re.compile(r"https?://\S+")
+_LIST_PREFIX_RE = re.compile(r"(?m)^\s*(?:[-*•]+|\d+[.)])\s+")
+_BIDI_WS_RE = re.compile(r"[\u200e\u200f\u00a0\u202f]+")
+_EMOJI_RE = re.compile(r"[\U0001F300-\U0001FAFF\u2600-\u27BF]+")
+
+
+def get_voice_system_prompt(language: str | None = None, voice: str | None = None) -> str | None:
+    """Return the Egyptian colloquial voice prompt for Arabic/clone turns, else None."""
+    lang = (language or "").strip().lower()
+    v = (voice or "").strip().lower()
+    if lang.startswith("ar") or v == "ahmed-clone-ar":
+        return VOICE_SYSTEM_PROMPT_AR
+    return None
+
+
+def prepare_chatterbox_spoken_text(
+    text: str,
+    *,
+    language: str = "ar",
+    max_chars: int = 180,
+) -> tuple[str, dict[str, int | bool]]:
+    """Clean text for Chatterbox TTS without altering the full UI reply."""
+    raw = str(text or "")
+    input_chars = len(raw)
+
+    s = _CODE_FENCE_RE.sub(" ", raw)
+    s = _MD_LINK_RE.sub(r"\1", s)
+    s = _URL_RE.sub(" ", s)
+    s = _LIST_PREFIX_RE.sub("", s)
+    s = _EMOJI_RE.sub(" ", s)
+    s = s.replace("`", "").replace("**", "").replace("__", "")
+    s = re.sub(r"\(([^()]+)\)", r" \1 ", s)
+    s = _BIDI_WS_RE.sub(" ", s)
+
+    if (language or "").strip().lower().startswith("ar"):
+        s = s.replace("؛", "،").replace("—", "، ").replace("–", "، ")
+        s = re.sub(r"(\d+)\s*%", r"\1 في المية", s)
+        s = re.sub(r"(\d+)\s*°\s*[Cc]\b", r"\1 درجة مئوية", s)
+
+    s = re.sub(r"\s+", " ", s).strip()
+
+    if "cap_chatterbox_text" in globals() and callable(globals()["cap_chatterbox_text"]):
+        capped, truncated = cap_chatterbox_text(s, max_chars=max_chars)
+    else:
+        truncated = len(s) > max_chars
+        capped = s[:max_chars]
+
+    capped = str(capped or "").strip()
+    meta = {
+        "input_chars": input_chars,
+        "spoken_chars": len(capped),
+        "truncated": bool(truncated or len(capped) < len(s)),
+    }
+    return capped, meta
 def synthesize_with_chatterbox(
     text: str,
     out_wav_path: Path,
@@ -545,7 +617,8 @@ def synthesize_with_chatterbox(
         max_chars = int(voice_cfg.get("chatterbox_max_chars", 180))
     except (TypeError, ValueError):
         max_chars = 180
-    spoken_text, was_truncated = cap_chatterbox_text(text, max_chars=max_chars)
+    spoken_text, prep_meta = prepare_chatterbox_spoken_text(text, language="ar", max_chars=max_chars)
+    was_truncated = bool(prep_meta.get("truncated", False))
 
     try:
         health_req = urllib.request.Request(f"{worker_url}/health", method="GET")
@@ -1099,7 +1172,7 @@ def answer_query(
     from jarvis.diagnostics import handle_voice_diagnostic
     diag_out = handle_voice_diagnostic(clean_query, config, is_ar=is_ar)
     lang_rule = (
-        "Reply in natural Egyptian Arabic, crisp spoken sentences without markdown."
+        VOICE_SYSTEM_PROMPT_AR
         if is_ar
         else "Reply in 1 to 3 clear spoken sentences, no markdown bullets or code blocks."
     )
