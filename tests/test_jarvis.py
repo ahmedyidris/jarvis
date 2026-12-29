@@ -140,10 +140,10 @@ class JarvisTestSuite(unittest.TestCase):
                 res = brain.ask_json("sys", "usr")
         self.assertTrue(res.ok)
         self.assertFalse(res.offline)
-        self.assertEqual(res.model, "llama-3.3-70b-versatile")
+        self.assertEqual(res.model, brain.fallback_model)
         self.assertEqual(res.parsed_json, {"start": 5, "end": 22})
         self.assertEqual(calls.count("openai/gpt-oss-120b"), 2)
-        self.assertEqual(calls.count("llama-3.3-70b-versatile"), 1)
+        self.assertEqual(calls.count(brain.fallback_model), 1)
         self.assertEqual(extract_json_payload("prefix {\"a\": 1} suffix"), {"a": 1})
 
     def test_phase2_gemini_env_template_and_model_discovery(self) -> None:
