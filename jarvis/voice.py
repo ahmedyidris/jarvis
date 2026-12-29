@@ -443,6 +443,61 @@ def normalize_tts_pronunciation(text: str) -> str:
     return out
 
 
+def cap_chatterbox_text(text: str, max_chars: int = 180) -> tuple[str, bool]:
+    """Cap spoken text for Chatterbox at a clean sentence or clause boundary."""
+    import re
+
+    raw = str(text or "")
+    if max_chars <= 0:
+        return raw, False
+    stripped = raw.strip()
+    if not stripped or len(stripped) <= max_chars:
+        return raw, False
+
+    norm = stripped.replace("\u202f", " ").replace("\u00a0", " ")
+    lines = [re.sub(r"[ \t]+", " ", ln).strip() for ln in re.split(r"\r?\n+", norm)]
+    lines = [ln for ln in lines if ln]
+    if not lines:
+        return raw, False
+
+    units: list[str] = []
+    for ln in lines:
+        parts = [p.strip() for p in re.findall(r".+?(?:[.!?؟؛]+(?=\s|$)|$)", ln) if p.strip()]
+        units.extend(parts)
+
+    kept: list[str] = []
+    total = 0
+    for u in units:
+        add = len(u) if not kept else (len(u) + 1)
+        if total + add <= max_chars:
+            kept.append(u)
+            total += add
+        else:
+            break
+
+    if kept:
+        out = " ".join(kept).strip()
+        was_trunc = len(kept) < len(units)
+        return (out, was_trunc) if out else (raw, False)
+
+    # First sentence exceeds max_chars: cut at Arabic/English clause or word boundary.
+    first = units[0]
+    head = first[: max_chars + 1]
+    min_clause = max(40, max_chars // 3)
+    cut = -1
+    for m in reversed(list(re.finditer(r"[،,;؛:—]", head))):
+        if m.start() >= min_clause:
+            cut = m.start()
+            break
+    if cut < 0:
+        sp = head.rfind(" ")
+        cut = sp if sp > 0 else max_chars
+    out = first[:cut].rstrip(" \t،,;؛:—-").strip()
+    if not out:
+        out = first[:max_chars].strip()
+    return out, True
+
+
 def synthesize_with_chatterbox(
     text: str,
     out_wav_path: Path,
@@ -457,6 +512,11 @@ def synthesize_with_chatterbox(
     worker_url = str(voice_cfg.get("chatterbox_url", "http://127.0.0.1:8001")).rstrip("/")
     timeout_sec = float(voice_cfg.get("chatterbox_timeout_sec", 90.0))
     use_clone = bool(voice_cfg.get("chatterbox_clone", True))
+    try:
+        max_chars = int(voice_cfg.get("chatterbox_max_chars", 180))
+    except (TypeError, ValueError):
+        max_chars = 180
+    spoken_text, was_truncated = cap_chatterbox_text(text, max_chars=max_chars)
 
     try:
         health_req = urllib.request.Request(f"{worker_url}/health", method="GET")
@@ -466,7 +526,7 @@ def synthesize_with_chatterbox(
         return {"ok": False, "engine": "chatterbox", "wav_path": None, "reason": f"Chatterbox worker offline: {exc}"}
 
     try:
-        payload = json.dumps({"text": text, "clone": use_clone, "reference_path": str(voice_cfg.get("chatterbox_ref") or "")}).encode("utf-8")
+        payload = json.dumps({"text": spoken_text, "clone": use_clone, "reference_path": str(voice_cfg.get("chatterbox_ref") or "")}).encode("utf-8")
         req = urllib.request.Request(
             f"{worker_url}/synthesize",
             data=payload,
@@ -477,7 +537,12 @@ def synthesize_with_chatterbox(
             wav_bytes = resp.read()
         if wav_bytes and len(wav_bytes) > 44:
             out_wav_path.write_bytes(wav_bytes)
-            return {"ok": True, "engine": "chatterbox", "voice": "ahmed-clone-ar", "wav_path": str(out_wav_path)}
+            res: dict[str, Any] = {"ok": True, "engine": "chatterbox", "voice": "ahmed-clone-ar", "wav_path": str(out_wav_path)}
+            if was_truncated:
+                res["truncated"] = True
+                res["spoken_chars"] = len(spoken_text)
+                res["input_chars"] = len(text)
+            return res
         return {"ok": False, "engine": "chatterbox", "wav_path": None, "reason": "Chatterbox returned empty WAV"}
     except Exception as exc:
         return {"ok": False, "engine": "chatterbox", "wav_path": None, "reason": str(exc)}
@@ -634,11 +699,17 @@ def synthesize_speech(
             wav_bytes = p.stat().st_size if p.is_file() else 0
             cb_res["wav_bytes"] = wav_bytes
             cb_res["strict_clone"] = True
+            trunc_note = (
+                f" truncated=True spoken_chars={cb_res.get('spoken_chars')} input_chars={cb_res.get('input_chars')}"
+                if cb_res.get("truncated")
+                else ""
+            )
             v_logger.info(
-                "TTS ok=True engine=%s voice=%s wav_bytes=%d strict_clone=True",
+                "TTS ok=True engine=%s voice=%s wav_bytes=%d strict_clone=True%s",
                 cb_res.get("engine"),
                 cb_res.get("voice"),
                 wav_bytes,
+                trunc_note,
             )
             return cb_res
         cb_reason = str(cb_res.get("reason") or "Chatterbox clone unavailable")
