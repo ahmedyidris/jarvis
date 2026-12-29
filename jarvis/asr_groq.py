@@ -119,6 +119,21 @@ def load_vocab(cfg=None, vocab_path=None, *, language: str | None = None):
             val = clips_cfg.get(key) or voice_cfg.get(key)
             if isinstance(val, str) and val.strip():
                 return val.strip()
+        ar_candidates = []
+        if isinstance(cfg, dict):
+            paths_cfg = cfg.get("paths") if isinstance(cfg.get("paths"), dict) else {}
+            resolved_cfg = cfg.get("_resolved_paths") if isinstance(cfg.get("_resolved_paths"), dict) else {}
+            jarvis_home = resolved_cfg.get("jarvis_home") or paths_cfg.get("jarvis_home")
+            base_home = Path(str(jarvis_home)).expanduser() if jarvis_home else (get_user_home() / "jarvis")
+            ar_candidates.append(base_home / "asr_vocab_ar.txt")
+        else:
+            ar_candidates.append(get_user_home() / "jarvis" / "asr_vocab_ar.txt")
+        for ap in ar_candidates:
+            if ap.is_file():
+                lines = [ln.strip() for ln in ap.read_text(encoding="utf-8", errors="ignore").splitlines() if ln.strip() and not ln.strip().startswith("#")]
+                if lines:
+                    return " ".join(lines)
+        return ""
 
     for key in ("asr_vocab", "groq_vocab"):
         val = clips_cfg.get(key) or voice_cfg.get(key)
@@ -175,7 +190,10 @@ def transcribe_groq(
 
     resolved_lang = resolve_asr_language(cfg, scope=scope, language=language)
     if prompt is None:
-        prompt = load_vocab(cfg, language=resolved_lang)
+        if scope == "voice" and resolved_lang != "en":
+            prompt = load_vocab(cfg, language="ar") if resolved_lang == "ar" else ""
+        else:
+            prompt = load_vocab(cfg, language=resolved_lang)
 
     d = tempfile.mkdtemp()
     try:
@@ -187,10 +205,11 @@ def transcribe_groq(
             ("model", model),
             ("response_format", "verbose_json"),
             ("temperature", "0"),
-            ("prompt", prompt),
             ("timestamp_granularities[]", "word"),
             ("timestamp_granularities[]", "segment"),
         ]
+        if prompt:
+            form_data.append(("prompt", prompt))
         if resolved_lang:
             form_data.append(("language", resolved_lang))
         with open(a, "rb") as f:

@@ -302,7 +302,9 @@ class GeminiProvider:
             configured_override=str(explicit_model) if explicit_model else None,
         )
         self.model = cached_model or self.configured_model
-        self.timeout_seconds = float(brain_cfg.get("timeout_seconds", 30))
+        self.timeout_seconds = float(
+            brain_cfg.get("gemini_timeout_seconds", brain_cfg.get("timeout_seconds", 30))
+        )
         self.max_retries = max(1, int(brain_cfg.get("max_retries", 3)))
         self.backoff_base_seconds = float(brain_cfg.get("backoff_base_seconds", 1.5))
         self.confirm_models_on_first_call = bool(brain_cfg.get("gemini_confirm_model", False))
@@ -469,7 +471,10 @@ class GeminiProvider:
                         self.logger.warning("%s; falling through.", retry_msg)
                         raise GeminiProviderError(retry_msg) from retry_exc
 
-                # 429 or 5xx: retry with backoff, then raise GeminiHTTPError so brain falls through.
+                # 429/503: fail fast so brain falls through to Groq immediately instead of stalling.
+                if exc.code in (429, 503):
+                    raise last_exc
+                # 5xx: retry with backoff, then raise GeminiHTTPError so brain falls through.
                 if attempt + 1 < self.max_retries:
                     retry_after = exc.headers.get("Retry-After") if exc.headers else None
                     delay = self.backoff_base_seconds * (2**attempt)
@@ -480,6 +485,9 @@ class GeminiProvider:
                 msg = f"{type(exc).__name__}: {exc}"
                 self.logger.warning("Gemini request error (%s, attempt %d): %s", active_model, attempt + 1, msg)
                 last_exc = GeminiProviderError(msg)
+                # Timeout: don't burn 3×15s retries — fall through to the next provider immediately
+                if isinstance(exc, (TimeoutError, socket.timeout)):
+                    raise last_exc
                 if attempt + 1 < self.max_retries:
                     time.sleep(self.backoff_base_seconds * (2**attempt))
 

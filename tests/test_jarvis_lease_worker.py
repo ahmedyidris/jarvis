@@ -56,6 +56,8 @@ class LeaseWorkerTests(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = Path(tempfile.mkdtemp(prefix="jarvis_lease_worker_test_"))
         self.cfg = _temp_cfg(self.tmp)
+        self._offline_patch = mock.patch("jarvis.executors.is_offline_first", return_value=False)
+        self._offline_patch.start()
         (self.tmp / "data").mkdir(parents=True, exist_ok=True)
         (self.tmp / "logs").mkdir(parents=True, exist_ok=True)
         (self.tmp / "config").mkdir(parents=True, exist_ok=True)
@@ -63,6 +65,7 @@ class LeaseWorkerTests(unittest.TestCase):
         (self.tmp / "approvals" / "approved").mkdir(parents=True, exist_ok=True)
 
     def tearDown(self) -> None:
+        self._offline_patch.stop()
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def _enroll_fixture(self, *, cfg: dict | None = None, state_dir: Path | None = None) -> dict:

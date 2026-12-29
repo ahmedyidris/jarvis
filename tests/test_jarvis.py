@@ -140,14 +140,14 @@ class JarvisTestSuite(unittest.TestCase):
                 res = brain.ask_json("sys", "usr")
         self.assertTrue(res.ok)
         self.assertFalse(res.offline)
-        self.assertEqual(res.model, "llama-3.3-70b-versatile")
+        self.assertEqual(res.model, brain.fallback_model)
         self.assertEqual(res.parsed_json, {"start": 5, "end": 22})
         self.assertEqual(calls.count("openai/gpt-oss-120b"), 2)
-        self.assertEqual(calls.count("llama-3.3-70b-versatile"), 1)
+        self.assertEqual(calls.count(brain.fallback_model), 1)
         self.assertEqual(extract_json_payload("prefix {\"a\": 1} suffix"), {"a": 1})
 
     def test_phase2_gemini_env_template_and_model_discovery(self) -> None:
-        self.assertEqual(PROVIDER_ORDER, ("gemini", "groq", "local"))
+        self.assertEqual(PROVIDER_ORDER, ("groq", "gemini", "openrouter", "local"))
         self.assertEqual(GEMINI_MODEL, "gemini-3.5-flash")
         self.assertIn("GEMINI_API_KEY=", TEMPLATE_ENV_CONTENT)
         self.assertIn("no credit card", TEMPLATE_ENV_CONTENT.lower())
@@ -249,6 +249,7 @@ class JarvisTestSuite(unittest.TestCase):
         logger = setup_logger("test.brain.order", self.tmp / "logs" / "brain_order.log")
         self.cfg["brain"]["backoff_base_seconds"] = 0.01
         self.cfg["brain"]["max_retries"] = 1
+        self.cfg["brain"]["provider_order"] = ["gemini", "groq", "openrouter", "local"]
         brain = GroqBrain(self.cfg, logger=logger)
 
         # 1. Gemini selected first when GEMINI_API_KEY is present (even when GROQ_API_KEY is also set).
@@ -267,7 +268,7 @@ class JarvisTestSuite(unittest.TestCase):
             clear=True,
         ):
             status = get_brain_status(self.cfg)
-            self.assertEqual(status["provider_order"], ["gemini", "groq", "local"])
+            self.assertEqual(status["provider_order"], ["gemini", "groq", "openrouter", "local"])
             self.assertTrue(status["gemini_configured"])
             self.assertEqual(status["mode"], "online-ready")
             with mock.patch("urllib.request.urlopen", side_effect=fake_gemini_ok):

@@ -402,6 +402,36 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
             self._send_json(200, {"ok": True, **load_ui_prefs()})
             return
 
+        if path == "/api/brain_order":
+            c = self.server.cfg.get("brain") or {}
+            order = list(c.get("provider_order") or [])
+            self._send_json(200, {"ok": True, "order": order})
+            return
+
+        if path == "/api/openrouter/models":
+            import urllib.request
+            qs = parse_qs(parsed.query)
+            only_unc = str((qs.get("uncensored") or ["0"])[0]).lower() in ("1", "true", "yes")
+            try:
+                req = urllib.request.Request(
+                    "https://openrouter.ai/api/v1/models",
+                    headers={"User-Agent": "Jarvis/1.0"},
+                )
+                with urllib.request.urlopen(req, timeout=8) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+                free = [m for m in data.get("data", []) if ":free" in (m.get("id") or "")]
+                if only_unc:
+                    free = [
+                        m for m in free
+                        if any(k in ((m.get("id") or "") + " " + (m.get("name") or "")).lower()
+                               for k in ("uncens", "abliter", "dolphin", "unfiltered"))
+                    ]
+                items = [{"id": m.get("id"), "name": m.get("name") or m.get("id")} for m in free[:40]]
+                self._send_json(200, {"ok": True, "count": len(items), "models": items})
+            except Exception as exc:
+                self._send_json(502, {"ok": False, "error": str(exc), "models": []})
+            return
+
         if path == "/api/status":
             st = collect_project_status(
                 self.server.cfg,
@@ -494,6 +524,27 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
             return
 
         cfg = self.server.cfg
+
+        if path == "/api/brain_order":
+            raw = body.get("order")
+            valid = ("groq", "gemini", "openrouter", "local")
+            if not isinstance(raw, list) or not raw:
+                self._send_json(400, {"ok": False, "error": "order must be non-empty list"}); return
+            clean = [p for p in raw if isinstance(p, str) and p in valid]
+            if len(clean) != len(raw):
+                self._send_json(400, {"ok": False, "error": "unknown provider"}); return
+            try:
+                cpath = Path(str(self.server.cfg.get("_config_path") or ""))
+                if not cpath.is_file():
+                    self._send_json(500, {"ok": False, "error": "config path unknown"}); return
+                c = json.loads(cpath.read_text(encoding="utf-8"))
+                c.setdefault("brain", {})["provider_order"] = clean
+                cpath.write_text(json.dumps(c, indent=2) + "\n", encoding="utf-8")
+                self.server.cfg.setdefault("brain", {})["provider_order"] = clean
+                self._send_json(200, {"ok": True, "order": clean})
+            except Exception as exc:
+                self._send_json(500, {"ok": False, "error": str(exc)})
+            return
 
         if path == "/api/ui_prefs":
             res = set_ui_prefs(
@@ -619,6 +670,88 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
             c, p = transcribe_b64_payload(body, cfg)
             self._send_json(c, p); return
 
+        if path == "/api/voice/tts":
+            raw_text = str(body.get("text") or "").strip()
+            if not raw_text:
+                self._send_json(400, {"ok": False, "error": "Text is required for TTS."})
+                return
+            if len(raw_text) > 1000:
+                self._send_json(400, {"ok": False, "error": "TTS text exceeds 1000 characters."})
+                return
+            lang = str(body.get("language") or "").strip() or None
+            voice_choice = str(body.get("voice") or "").strip()
+            req_cfg = cfg
+            piper_override = None
+            v_cfg = dict(cfg.get("voice") or {})
+            if voice_choice == "ahmed-clone-ar":
+                lang = "ar"
+                v_cfg["chatterbox_enabled"] = True
+                v_cfg["egtts_enabled"] = False
+                v_cfg["strict_clone"] = True
+            elif voice_choice in ("ar-EG-SalmaNeural", "ar-EG-ShakirNeural", "ar-SA-HamedNeural"):
+                lang = "ar"
+                piper_override = voice_choice
+            elif voice_choice.startswith("ar_"):
+                lang = "ar"
+                v_cfg["chatterbox_enabled"] = False
+                v_cfg["egtts_enabled"] = False
+                v_cfg["piper_arabic_voice"] = voice_choice
+                piper_override = voice_choice
+            elif voice_choice and voice_choice != "auto":
+                v_cfg["kokoro_voice"] = voice_choice
+            req_cfg = {**cfg, "voice": v_cfg}
+            try:
+                from jarvis.voice import synthesize_speech
+
+                audio_dir = get_path(cfg, "data_dir") / "audio"
+                audio_dir.mkdir(parents=True, exist_ok=True)
+                stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S_%f")
+                wav_out = audio_dir / f"tts_{stamp}.wav"
+                tts_res = synthesize_speech(
+                    raw_text,
+                    wav_out,
+                    req_cfg,
+                    voice_override=piper_override,
+                    language=lang,
+                )
+                audio_b64 = ""
+                wav_bytes = 0
+                wav_path = tts_res.get("wav_path")
+                if tts_res.get("ok") and wav_path:
+                    p = Path(str(wav_path))
+                    if p.is_file():
+                        raw_bytes = p.read_bytes()
+                        wav_bytes = len(raw_bytes)
+                        audio_b64 = base64.b64encode(raw_bytes).decode("ascii")
+                        tts_res["wav_bytes"] = wav_bytes
+                self.server.logger.info(
+                    "voice/tts ok=%s engine=%s voice=%s wav_bytes=%d audio_b64_len=%d reason=%s",
+                    bool(tts_res.get("ok")),
+                    tts_res.get("engine"),
+                    tts_res.get("voice") or voice_choice or "auto",
+                    wav_bytes,
+                    len(audio_b64),
+                    redact_text(str(tts_res.get("reason") or ""))[:160],
+                )
+                out_p: dict[str, Any] = {
+                    "ok": bool(tts_res.get("ok")),
+                    "tts": tts_res,
+                    "engine": tts_res.get("engine"),
+                    "voice": tts_res.get("voice"),
+                    "wav_bytes": wav_bytes,
+                }
+                if audio_b64:
+                    out_p["audio_b64"] = audio_b64
+                    out_p["audio_mime"] = "audio/wav"
+                else:
+                    out_p["error"] = str(tts_res.get("reason") or "TTS failed.")
+                self._send_json(200 if out_p["ok"] else 502, out_p)
+            except KillSwitchActiveError as exc:
+                self._send_json(409, {"ok": False, "status": "stopped", "error": redact_text(str(exc))})
+            except Exception as exc:
+                self._send_json(500, {"ok": False, "error": redact_text(str(exc))})
+            return
+
         if path == "/api/voice/ask":
             raw_text = str(body.get("text") or body.get("query") or "").strip()
             if not raw_text:
@@ -630,69 +763,67 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
             lang = str(body.get("language") or "").strip() or None
             voice_choice = str(body.get("voice") or "").strip()
             want_tts = bool(body.get("speak", True))
+            want_server_play = bool(body.get("play", False))
             req_cfg = cfg
-            piper_override = None
-            if voice_choice and voice_choice != "auto":
-                v_cfg = dict(cfg.get("voice") or {})
-                if voice_choice == "ahmed-clone-ar":
-                    lang = "ar"
-                    v_cfg["chatterbox_enabled"] = True
-                    v_cfg["egtts_enabled"] = True
-                elif voice_choice.startswith("ar_"):
-                    lang = "ar"
-                    v_cfg["chatterbox_enabled"] = False
-                    v_cfg["egtts_enabled"] = False
-                    v_cfg["piper_arabic_voice"] = voice_choice
-                    piper_override = voice_choice
-                else:
-                    v_cfg["kokoro_voice"] = voice_choice
+            v_cfg = dict(cfg.get("voice") or {})
+            if voice_choice == "ahmed-clone-ar" or lang == "ar":
+                lang = "ar"
+                v_cfg["chatterbox_enabled"] = True
+                v_cfg["egtts_enabled"] = False
+                v_cfg["strict_clone"] = True
+                req_cfg = {**cfg, "voice": v_cfg}
+            elif voice_choice and voice_choice != "auto":
+                v_cfg["kokoro_voice"] = voice_choice
                 req_cfg = {**cfg, "voice": v_cfg}
             try:
                 res = answer_query(raw_text, cfg=req_cfg, speak=want_tts, play=False, language=lang)
-                try:
-                    _tts = res.get("tts") or {}
-                    self.server.logger.info(
-                        "voice/ask tts ok=%s engine=%s wav=%s audio_b64_len=%d",
-                        bool(_tts.get("ok")), _tts.get("engine"),
-                        _tts.get("wav_path") or "", len(res.get("audio_b64") or ""),
-                    )
-                except Exception:
-                    pass
-                if piper_override and isinstance(res, dict):
-                    # Ensure explicit Arabic Piper voice selection is honored when chatterbox/egtts are bypassed
-                    from jarvis.voice import synthesize_speech
-                    if want_tts and res.get("reply"):
-                        wav_out = Path(cfg.get("audio_dir") or (Path.home() / "jarvis/data/audio")) / "selected_ar_voice.wav"
-                        tts_alt = synthesize_speech(res["reply"], wav_out, req_cfg, voice_override=piper_override, language="ar")
-                        if tts_alt.get("ok"):
-                            res["tts"] = tts_alt
-                            res["audio_b64"] = base64.b64encode(Path(tts_alt["wav_path"]).read_bytes()).decode("ascii")
+                wav_bytes = 0
                 wav_path = (res.get("tts") or {}).get("wav_path")
                 if want_tts and wav_path:
                     p = Path(wav_path)
                     if p.is_file():
-                        res["audio_b64"] = base64.b64encode(p.read_bytes()).decode("ascii")
+                        raw_bytes = p.read_bytes()
+                        wav_bytes = len(raw_bytes)
+                        res["audio_b64"] = base64.b64encode(raw_bytes).decode("ascii")
                         res["audio_mime"] = "audio/wav"
+                        if isinstance(res.get("tts"), dict):
+                            res["tts"]["wav_bytes"] = wav_bytes
+                        if want_server_play:
+                            try:
+                                import shutil, subprocess, threading
+                                if shutil.which("paplay"):
+                                    proc = subprocess.Popen(
+                                        ["paplay", str(p)],
+                                        stdout=subprocess.DEVNULL,
+                                        stderr=subprocess.DEVNULL,
+                                        start_new_session=True,
+                                    )
+                                    threading.Thread(target=proc.wait, daemon=True).start()
+                                    res["playback"] = {"played": True, "engine": "paplay"}
+                            except Exception as _pe:
+                                self.server.logger.warning("paplay fallback failed: %s", _pe)
                 try:
+                    _tts = res.get("tts") or {}
+                    self.server.logger.info(
+                        "voice/ask tts ok=%s engine=%s voice=%s wav=%s wav_bytes=%d audio_b64_len=%d reason=%s",
+                        bool(_tts.get("ok")),
+                        _tts.get("engine"),
+                        _tts.get("voice") or voice_choice or "auto",
+                        _tts.get("wav_path") or "",
+                        wav_bytes,
+                        len(res.get("audio_b64") or ""),
+                        redact_text(str(_tts.get("reason") or ""))[:160],
+                    )
                     self.server.logger.info(
                         "voice/ask reply provider=%s model=%s ok=%s source=%s error=%s",
-                        (res.get("provider") or res.get("source") or "?"), (res.get("model") or (res.get("source") or "?")),
-                        bool(res.get("ok")), res.get("source") or "?", str(res.get("error") or "")[:200],
+                        (res.get("provider") or res.get("source") or "?"),
+                        (res.get("model") or res.get("source") or "?"),
+                        bool(res.get("ok")),
+                        res.get("source") or "?",
+                        redact_text(str(res.get("error") or ""))[:200],
                     )
                 except Exception:
                     pass
-                self._send_json(200 if res.get("ok") else 400, res)
-            except KillSwitchActiveError as exc:
-                self._send_json(409, {"ok": False, "status": "stopped", "error": redact_text(str(exc))})
-            except Exception as exc:
-                self._send_json(500, {"ok": False, "error": redact_text(str(exc))})
-            return
-            if len(raw_text) > 1000:
-                self._send_json(400, {"ok": False, "error": "Message exceeds 1000 characters."})
-                return
-            lang = str(body.get("language") or "").strip() or None
-            try:
-                res = answer_query(raw_text, cfg=cfg, speak=False, play=False, language=lang)
                 self._send_json(200 if res.get("ok") else 400, res)
             except KillSwitchActiveError as exc:
                 self._send_json(409, {"ok": False, "status": "stopped", "error": redact_text(str(exc))})

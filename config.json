@@ -16,8 +16,9 @@
   "brain": {
     "endpoint": "https://api.groq.com/openai/v1/chat/completions",
     "primary_model": "openai/gpt-oss-120b",
-    "fallback_model": "llama-3.3-70b-versatile",
-    "timeout_seconds": 15,
+    "fallback_model": "openai/gpt-oss-20b",
+    "timeout_seconds": 8,
+    "gemini_timeout_seconds": 6,
     "max_retries": 3,
     "backoff_base_seconds": 1.5,
     "temperature": 0.2,
@@ -32,7 +33,15 @@
     },
     "ollama_enabled": true,
     "ollama_model": "turintech/qwen3.5-4b-artemis:q4_k_m",
-    "ollama_timeout_seconds": 90
+    "ollama_timeout_seconds": 45,
+    "provider_order": [
+      "groq",
+      "gemini",
+      "openrouter",
+      "local"
+    ],
+    "openrouter_endpoint": "https://openrouter.ai/api/v1/chat/completions",
+    "openrouter_model": "google/gemma-4-31b-it:free"
   },
   "clips": {
     "whisper_model": "base.en",
@@ -192,13 +201,14 @@
     "stt_compute_type": "int8",
     "stt_device": "cpu",
     "tts_engine": "kokoro",
+    "chatterbox_timeout_sec": 280,
     "kokoro_model": "~/jarvis/data/models/kokoro/kokoro-v1.0.onnx",
     "kokoro_voices": "~/jarvis/data/models/kokoro/voices-v1.0.bin",
     "kokoro_voice": "af_heart",
     "kokoro_lang": "en-us",
     "kokoro_speed": 1.0,
     "piper_voice": "en_US-amy-medium",
-    "piper_arabic_voice": "ar_JO-kareem-medium",
+    "piper_arabic_voice": "",
     "piper_voices_dir": "~/.local/share/piper-tts/voices",
     "record_seconds": 6,
     "sample_rate": 16000,
@@ -235,7 +245,7 @@
   },
   "model_router": {
     "enabled": true,
-    "prefer_local": true,
+    "prefer_local": false,
     "min_local_ram_mb": 1800,
     "medium_local_ram_mb": 4096,
     "ollama_tags_url": "http://127.0.0.1:11434/api/tags",
@@ -271,5 +281,8 @@
         "llama3.1"
       ]
     }
+  },
+  "paper_trading": {
+    "strategy": "sma_cross"
   }
 }

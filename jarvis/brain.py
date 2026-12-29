@@ -31,7 +31,9 @@ from jarvis.providers.gemini import (
     load_cached_gemini_model,
 )
 
-PROVIDER_ORDER = ("gemini", "groq", "local")
+PROVIDER_ORDER = ("groq", "gemini", "openrouter", "local")
+OPENROUTER_ENDPOINT = "https://openrouter.ai/api/v1/chat/completions"
+OPENROUTER_DEFAULT_MODEL = "meta-llama/llama-3.3-70b-instruct:free"
 
 TEMPLATE_ENV_CONTENT = (
     "# Jarvis secrets file (permissions must stay 600).\n"
@@ -222,7 +224,7 @@ def extract_json_payload(text: str) -> dict[str, Any] | list[Any] | None:
 
 DEFAULT_BREAKER_THRESHOLD = 3
 DEFAULT_BREAKER_COOLDOWN_SECONDS = 300.0
-DEFAULT_DAILY_CAPS = {"gemini": 200, "groq": 500}
+DEFAULT_DAILY_CAPS = {"gemini": 200, "groq": 500, "openrouter": 200}
 
 
 def resolve_provider_health_path(cfg: dict[str, Any] | None = None) -> Path:
@@ -286,7 +288,7 @@ def get_provider_health_summary(
     _, _, caps = _breaker_cfg(config)
     state = _load_provider_health(config)
     summary: dict[str, dict[str, Any]] = {}
-    for pname in ("gemini", "groq"):
+    for pname in ("gemini", "groq", "openrouter"):
         rec = _normalize_provider_entry(state.get(pname), today)
         rem = max(0, int(round(rec["cooldown_until_epoch"] - now))) if rec["cooldown_until_epoch"] > now else 0
         cap = int(caps.get(pname, 0))
@@ -307,7 +309,7 @@ def get_provider_health_summary(
 def format_provider_health_line(summary: dict[str, dict[str, Any]]) -> str:
     """Format compact provider daily call counts and active cooldowns for ./jarvis-status."""
     parts: list[str] = []
-    for pname in ("gemini", "groq"):
+    for pname in ("gemini", "groq", "openrouter"):
         info = summary.get(pname) or {}
         calls = int(info.get("calls_today", 0))
         cap = int(info.get("daily_cap", 0))
@@ -597,6 +599,93 @@ class GroqBrain:
             latency_ms=last_latency_ms,
         )
 
+    def _load_openrouter_key(self) -> str:
+        import os
+        val = os.environ.get("OPENROUTER_API_KEY", "").strip()
+        if val:
+            return val
+        env_path = Path.home() / ".config/jarvis/.env"
+        if env_path.is_file():
+            for line in env_path.read_text(encoding="utf-8", errors="ignore").splitlines():
+                line = line.strip()
+                if line.startswith("OPENROUTER_API_KEY="):
+                    return line.split("=", 1)[1].strip().strip('"').strip("'")
+        return ""
+
+    def _chat_openrouter(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        json_mode: bool,
+        temperature: float,
+        max_tokens: int,
+    ) -> BrainResult:
+        api_key = self._load_openrouter_key()
+        if not api_key:
+            msg = "OPENROUTER_API_KEY not configured."
+            self.logger.info(msg)
+            return BrainResult(ok=False, offline=True, content="", model=None, error=msg, provider="openrouter")
+        bc = self.cfg.get("brain", {})
+        endpoint = str(bc.get("openrouter_endpoint") or OPENROUTER_ENDPOINT)
+        model = str(bc.get("openrouter_model") or OPENROUTER_DEFAULT_MODEL)
+        payload: dict[str, Any] = {
+            "model": model,
+            "messages": messages,
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+        }
+        if json_mode:
+            payload["response_format"] = {"type": "json_object"}
+        started = time.perf_counter()
+        try:
+            body = json.dumps(payload).encode("utf-8")
+            req = urllib.request.Request(
+                endpoint,
+                data=body,
+                method="POST",
+                headers={
+                    "Authorization": f"Bearer {api_key}",
+                    "Content-Type": "application/json",
+                    "HTTP-Referer": "http://localhost:8765",
+                    "X-Title": "Jarvis",
+                },
+            )
+            with urllib.request.urlopen(req, timeout=self.timeout_seconds) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            content = data["choices"][0]["message"]["content"]
+            ms = max(0, int(round((time.perf_counter() - started) * 1000)))
+            self._log_call_metrics(
+                provider="openrouter",
+                model=model,
+                status="ok",
+                latency_ms=ms,
+                prompt_tokens=_approx_prompt_tokens(messages),
+                completion_tokens=_approx_tokens(content),
+            )
+            return BrainResult(
+                ok=True,
+                offline=False,
+                content=content,
+                model=model,
+                attempts=1,
+                parsed_json=extract_json_payload(content) if json_mode else None,
+                provider="openrouter",
+                latency_ms=ms,
+            )
+        except Exception as exc:
+            ms = max(0, int(round((time.perf_counter() - started) * 1000)))
+            msg = f"OpenRouter error ({model}): {exc}"
+            self.logger.warning(msg)
+            self._log_call_metrics(
+                provider="openrouter",
+                model=model,
+                status="error",
+                latency_ms=ms,
+                prompt_tokens=_approx_prompt_tokens(messages),
+                completion_tokens=0,
+            )
+            return BrainResult(ok=False, offline=True, content="", model=model, error=msg, attempts=1, provider="openrouter", latency_ms=ms)
+
     def _chat_ollama(self, messages: list[dict[str, str]], *, json_mode: bool, temperature: float, max_tokens: int) -> BrainResult:
         bcfg = self.cfg.get("brain", {})
         model = str(bcfg.get("ollama_model") or "").strip()
@@ -627,6 +716,8 @@ class GroqBrain:
     def _provider_has_key(self, provider_name: str) -> bool:
         if provider_name == "gemini":
             return bool(load_gemini_api_key(self.cfg, logger=self.logger, create_template=False))
+        if provider_name == "openrouter":
+            return bool(self._load_openrouter_key())
         if provider_name == "groq":
             return bool(load_groq_api_key(self.cfg, logger=self.logger, create_template=False))
         return False
@@ -704,7 +795,7 @@ class GroqBrain:
                     if lr.ok: lr.attempts += total_attempts; return lr
                     if lr.error: errors.append(lr.error)
                 break
-            if provider_name not in ("gemini", "groq"):
+            if provider_name not in ("gemini", "groq", "openrouter"):
                 continue
             if not self._provider_has_key(provider_name):
                 errors.append(f"{provider_name.upper()}_API_KEY not configured.")
@@ -720,6 +811,8 @@ class GroqBrain:
 
             if provider_name == "gemini":
                 res = self._chat_gemini(messages, json_mode=json_mode, temperature=temp, max_tokens=tokens)
+            elif provider_name == "openrouter":
+                res = self._chat_openrouter(messages, json_mode=json_mode, temperature=temp, max_tokens=tokens)
             else:
                 res = self._chat_groq(messages, json_mode=json_mode, temperature=temp, max_tokens=tokens)
 

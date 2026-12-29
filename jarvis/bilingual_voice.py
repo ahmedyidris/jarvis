@@ -118,7 +118,12 @@ def transcribe_b64_payload(body: dict, cfg: dict) -> tuple[int, dict]:
     try:
         raw = base64.b64decode(b64, validate=True)
         rl = str(body.get("language") or "").strip().lower()
-        stt = transcribe_audio(raw, cfg=cfg, language=None if rl in ("", "auto") else rl)
+        req_cfg = cfg
+        v_cfg = dict(cfg.get("voice") or {}) if isinstance(cfg, dict) and isinstance(cfg.get("voice"), dict) else {}
+        if str(v_cfg.get("stt_provider", "")).lower() == "groq":
+            v_cfg["enabled"] = True
+            req_cfg = {**cfg, "voice": v_cfg}
+        stt = transcribe_audio(raw, cfg=req_cfg, language=None if rl in ("", "auto") else rl)
         return (200 if stt.get("ok") else 422), stt
     except KillSwitchActiveError as exc:
         return 409, {"ok": False, "status": "stopped", "error": redact_text(str(exc))}

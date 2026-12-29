@@ -80,6 +80,35 @@ _TASK_HINTS = (
     "ملخص اليوم",
 )
 _ACTION_HINTS = _INFO_HINTS + _TASK_HINTS  # backward compat
+_AR_START_TASK_HINTS = (
+    "افحص",
+    "اعمل",
+    "شغّل",
+    "شغل",
+    "لخص",
+    "احفظ",
+    "تذكر",
+    "اكتب مسودة",
+)
+
+
+def _matches_task_hint(q_lower: str) -> bool:
+    """Match task hints; require single-verb Arabic imperatives at command start."""
+    import re
+
+    trimmed = re.sub(
+        r"^\s*(?:(?:يا\s+)?(?:جارفيس|jarvis)[،,:!\s]+)?(?:(?:لو\s+سمحت|من\s+فضلك)[،,\s]+)?",
+        "",
+        q_lower,
+        flags=re.IGNORECASE,
+    ).strip()
+    for hint in _TASK_HINTS:
+        if hint in _AR_START_TASK_HINTS:
+            if re.match(rf"^{re.escape(hint)}(?:$|[\s،,:؛.])", trimmed):
+                return True
+        elif hint in q_lower:
+            return True
+    return False
 
 
 def is_voice_layer_enabled(cfg: dict[str, Any] | None = None) -> bool:
@@ -161,7 +190,7 @@ def resolve_piper_voice(
         return None
 
     is_ar = _is_arabic_lang(language) or (language is None and contains_arabic(text))
-    ar_default = str(voice_cfg.get("piper_arabic_voice", "ar_JO-kareem-medium"))
+    ar_default = str(voice_cfg.get("piper_arabic_voice", ""))
     en_default = str(voice_cfg.get("piper_voice", "en_US-amy-medium"))
 
     preferred_names: list[str] = []
@@ -443,6 +472,133 @@ def normalize_tts_pronunciation(text: str) -> str:
     return out
 
 
+def cap_chatterbox_text(text: str, max_chars: int = 180) -> tuple[str, bool]:
+    """Cap spoken text for Chatterbox at a clean sentence or clause boundary."""
+    import re
+
+    raw = str(text or "")
+    if max_chars <= 0:
+        return raw, False
+    stripped = raw.strip()
+    if not stripped or len(stripped) <= max_chars:
+        return raw, False
+
+    norm = stripped.replace("\u202f", " ").replace("\u00a0", " ")
+    lines = [re.sub(r"[ \t]+", " ", ln).strip() for ln in re.split(r"\r?\n+", norm)]
+    lines = [ln for ln in lines if ln]
+    if not lines:
+        return raw, False
+
+    units: list[str] = []
+    for ln in lines:
+        parts = [p.strip() for p in re.findall(r".+?(?:[.!?؟؛]+(?=\s|$)|$)", ln) if p.strip()]
+        units.extend(parts)
+
+    kept: list[str] = []
+    total = 0
+    for u in units:
+        add = len(u) if not kept else (len(u) + 1)
+        if total + add <= max_chars:
+            kept.append(u)
+            total += add
+        else:
+            break
+
+    if kept:
+        out = " ".join(kept).strip()
+        was_trunc = len(kept) < len(units)
+        return (out, was_trunc) if out else (raw, False)
+
+    # First sentence exceeds max_chars: cut at Arabic/English clause or word boundary.
+    first = units[0]
+    head = first[: max_chars + 1]
+    min_clause = max(40, max_chars // 3)
+    cut = -1
+    for m in reversed(list(re.finditer(r"[،,;؛:—]", head))):
+        if m.start() >= min_clause:
+            cut = m.start()
+            break
+    if cut < 0:
+        sp = head.rfind(" ")
+        cut = sp if sp > 0 else max_chars
+    out = first[:cut].rstrip(" \t،,;؛:—-").strip()
+    if not out:
+        out = first[:max_chars].strip()
+    return out, True
+
+
+
+# --- Egyptian colloquial voice prompt & pre-TTS cleanup (180-char cap) ---
+VOICE_SYSTEM_PROMPT_AR = """أنت جارفيس، مساعد صوتي مباشر وعملي بالعامية المصرية (لهجة القاهرة والجيزة).
+قواعد الرد الصوتي:
+- اكتب جملة أو جملتين قصيرتين فقط، كأنك تتكلم شفهيًا لا تكتب مقالًا.
+- ممنوع الترقيم (1. 2. - *)، والرموز التعبيرية، والروابط، والأقواس، والتشكيل الثقيل.
+- تجنب الفصحى الرسمية (مثل: إن، ذلك، سوف، يمكن القول، يُعد). استخدم مفردات يومية مثل: دلوقتي، عايز، محتاج، علشان، مفيش، بالظبط.
+- لو في مصطلح تقني إنجليزي شائع جدًا في الكلام اليومي (مثل Git أو API)، اتركه مختصرًا بدون شرح طويل.
+
+أمثلة:
+المستخدم: إزاي أبدأ يومي؟
+الرد: ابدأ بأهم مهمة لمدة خمسة وأربعين دقيقة قبل ما تفتح الإشعارات، وبعدها خد بريك قصير.
+
+المستخدم: السما زرقا ليه؟
+الرد: عشان الهوا بيشتت الأطوال الموجية القصيرة من ضوء الشمس أكتر من باقي الألوان."""
+
+_CODE_FENCE_RE = re.compile(r"```.*?```", re.DOTALL)
+_MD_LINK_RE = re.compile(r"\[([^\]]+)\]\([^)]+\)")
+_URL_RE = re.compile(r"https?://\S+")
+_LIST_PREFIX_RE = re.compile(r"(?m)^\s*(?:[-*•]+|\d+[.)])\s+")
+_BIDI_WS_RE = re.compile(r"[\u200e\u200f\u00a0\u202f]+")
+_EMOJI_RE = re.compile(r"[\U0001F300-\U0001FAFF\u2600-\u27BF]+")
+
+
+def get_voice_system_prompt(language: str | None = None, voice: str | None = None) -> str | None:
+    """Return the Egyptian colloquial voice prompt for Arabic/clone turns, else None."""
+    lang = (language or "").strip().lower()
+    v = (voice or "").strip().lower()
+    if lang.startswith("ar") or v == "ahmed-clone-ar":
+        return VOICE_SYSTEM_PROMPT_AR
+    return None
+
+
+def prepare_chatterbox_spoken_text(
+    text: str,
+    *,
+    language: str = "ar",
+    max_chars: int = 180,
+) -> tuple[str, dict[str, int | bool]]:
+    """Clean text for Chatterbox TTS without altering the full UI reply."""
+    raw = str(text or "")
+    input_chars = len(raw)
+
+    s = _CODE_FENCE_RE.sub(" ", raw)
+    s = _MD_LINK_RE.sub(r"\1", s)
+    s = _URL_RE.sub(" ", s)
+    s = _LIST_PREFIX_RE.sub("", s)
+    s = _EMOJI_RE.sub(" ", s)
+    s = s.replace("`", "").replace("**", "").replace("__", "")
+    s = re.sub(r"\(([^()]+)\)", r" \1 ", s)
+    s = _BIDI_WS_RE.sub(" ", s)
+
+    if (language or "").strip().lower().startswith("ar"):
+        s = s.replace("؛", "،").replace("—", "، ").replace("–", "، ")
+        s = re.sub(r"(\d+)\s*%", r"\1 في المية", s)
+        s = re.sub(r"(\d+)\s*°\s*[Cc]\b", r"\1 درجة مئوية", s)
+
+    s = re.sub(r"\s+", " ", s).strip()
+
+    if "cap_chatterbox_text" in globals() and callable(globals()["cap_chatterbox_text"]):
+        capped, truncated = cap_chatterbox_text(s, max_chars=max_chars)
+    else:
+        truncated = len(s) > max_chars
+        capped = s[:max_chars]
+
+    capped = str(capped or "").strip()
+    meta = {
+        "input_chars": input_chars,
+        "spoken_chars": len(capped),
+        "truncated": bool(truncated or len(capped) < len(s)),
+    }
+    return capped, meta
 def synthesize_with_chatterbox(
     text: str,
     out_wav_path: Path,
@@ -457,6 +613,12 @@ def synthesize_with_chatterbox(
     worker_url = str(voice_cfg.get("chatterbox_url", "http://127.0.0.1:8001")).rstrip("/")
     timeout_sec = float(voice_cfg.get("chatterbox_timeout_sec", 90.0))
     use_clone = bool(voice_cfg.get("chatterbox_clone", True))
+    try:
+        max_chars = int(voice_cfg.get("chatterbox_max_chars", 180))
+    except (TypeError, ValueError):
+        max_chars = 180
+    spoken_text, prep_meta = prepare_chatterbox_spoken_text(text, language="ar", max_chars=max_chars)
+    was_truncated = bool(prep_meta.get("truncated", False))
 
     try:
         health_req = urllib.request.Request(f"{worker_url}/health", method="GET")
@@ -466,7 +628,7 @@ def synthesize_with_chatterbox(
         return {"ok": False, "engine": "chatterbox", "wav_path": None, "reason": f"Chatterbox worker offline: {exc}"}
 
     try:
-        payload = json.dumps({"text": text, "clone": use_clone}).encode("utf-8")
+        payload = json.dumps({"text": spoken_text, "clone": use_clone, "reference_path": str(voice_cfg.get("chatterbox_ref") or "")}).encode("utf-8")
         req = urllib.request.Request(
             f"{worker_url}/synthesize",
             data=payload,
@@ -477,7 +639,12 @@ def synthesize_with_chatterbox(
             wav_bytes = resp.read()
         if wav_bytes and len(wav_bytes) > 44:
             out_wav_path.write_bytes(wav_bytes)
-            return {"ok": True, "engine": "chatterbox", "voice": "ahmed-clone-ar", "wav_path": str(out_wav_path)}
+            res: dict[str, Any] = {"ok": True, "engine": "chatterbox", "voice": "ahmed-clone-ar", "wav_path": str(out_wav_path)}
+            if was_truncated:
+                res["truncated"] = True
+                res["spoken_chars"] = len(spoken_text)
+                res["input_chars"] = len(text)
+            return res
         return {"ok": False, "engine": "chatterbox", "wav_path": None, "reason": "Chatterbox returned empty WAV"}
     except Exception as exc:
         return {"ok": False, "engine": "chatterbox", "wav_path": None, "reason": str(exc)}
@@ -566,6 +733,44 @@ def synthesize_with_piper(
         return {"ok": False, "engine": "piper", "wav_path": None, "reason": str(exc)}
 
 
+def synthesize_with_edge_tts(
+    text: str,
+    out_wav_path: Path,
+    voice: str = "ar-EG-SalmaNeural",
+) -> dict[str, Any]:
+    """Synthesize natural Arabic speech via edge-tts and convert MP3 to 24kHz mono WAV."""
+    import asyncio, shutil, subprocess, tempfile
+    try:
+        import edge_tts
+    except ImportError as exc:
+        return {"ok": False, "engine": "edge_tts", "wav_path": None, "reason": f"edge-tts missing: {exc}"}
+    if not shutil.which("ffmpeg"):
+        return {"ok": False, "engine": "edge_tts", "wav_path": None, "reason": "ffmpeg missing"}
+
+    out_wav_path = Path(out_wav_path)
+    out_wav_path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as tmp:
+        mp3_path = Path(tmp.name)
+    try:
+        async def _run() -> None:
+            comm = edge_tts.Communicate(text, voice)
+            await comm.save(str(mp3_path))
+        asyncio.run(_run())
+        subprocess.run(
+            ["ffmpeg", "-y", "-i", str(mp3_path), "-ac", "1", "-ar", "24000", "-sample_fmt", "s16", str(out_wav_path)],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=True,
+        )
+        if out_wav_path.is_file() and out_wav_path.stat().st_size > 0:
+            return {"ok": True, "engine": "edge_tts", "voice": voice, "wav_path": str(out_wav_path)}
+        return {"ok": False, "engine": "edge_tts", "wav_path": None, "reason": "empty wav"}
+    except Exception as exc:
+        return {"ok": False, "engine": "edge_tts", "wav_path": None, "reason": str(exc)}
+    finally:
+        mp3_path.unlink(missing_ok=True)
+
+
 def synthesize_speech(
     text: str,
     out_wav_path: Path,
@@ -576,6 +781,8 @@ def synthesize_speech(
     subprocess_run: Callable[..., Any] = subprocess.run,
 ) -> dict[str, Any]:
     """Synthesize speech: Kokoro ONNX, then egtts for Arabic, then Piper, then plain text."""
+    if voice_override and str(voice_override).endswith("Neural"):
+        return synthesize_with_edge_tts(text, out_wav_path, voice=str(voice_override))
     config = cfg or load_config()
     assert_not_stopped(config, "voice synthesis")
     out_wav_path.parent.mkdir(parents=True, exist_ok=True)
@@ -584,6 +791,44 @@ def synthesize_speech(
         return {"ok": False, "engine": "none", "wav_path": None, "reason": "empty text"}
 
     voice_cfg = config.get("voice", {})
+    strict_clone = bool(voice_cfg.get("strict_clone", False)) or voice_override == "ahmed-clone-ar"
+    if strict_clone:
+        cb_res = synthesize_with_chatterbox(clean_text, out_wav_path, config)
+        v_logger = setup_logger("jarvis.voice", get_path(config, "logs_dir") / "voice.log")
+        wav_bytes = 0
+        if cb_res.get("ok") and cb_res.get("wav_path"):
+            p = Path(str(cb_res["wav_path"]))
+            wav_bytes = p.stat().st_size if p.is_file() else 0
+            cb_res["wav_bytes"] = wav_bytes
+            cb_res["strict_clone"] = True
+            trunc_note = (
+                f" truncated=True spoken_chars={cb_res.get('spoken_chars')} input_chars={cb_res.get('input_chars')}"
+                if cb_res.get("truncated")
+                else ""
+            )
+            v_logger.info(
+                "TTS ok=True engine=%s voice=%s wav_bytes=%d strict_clone=True%s",
+                cb_res.get("engine"),
+                cb_res.get("voice"),
+                wav_bytes,
+                trunc_note,
+            )
+            return cb_res
+        cb_reason = str(cb_res.get("reason") or "Chatterbox clone unavailable")
+        v_logger.warning(
+            "TTS ok=False engine=chatterbox voice=ahmed-clone-ar wav_bytes=0 strict_clone=True reason=%s",
+            redact_text(cb_reason),
+        )
+        return {
+            "ok": False,
+            "engine": "chatterbox",
+            "voice": "ahmed-clone-ar",
+            "wav_path": None,
+            "wav_bytes": 0,
+            "strict_clone": True,
+            "reason": cb_reason,
+        }
+
     if voice_cfg.get("bilingual_stitch", True) and voice_override is None:
         from jarvis.bilingual_voice import synthesize_bilingual
         bi = synthesize_bilingual(clean_text, out_wav_path, config, synthesize_speech, subprocess_run=subprocess_run)
@@ -901,7 +1146,7 @@ def answer_query(
     q_lower = clean_query.lower()
     core_summary = ""
     queued_task_reply: str | None = None
-    if any(hint in q_lower for hint in _TASK_HINTS):
+    if _matches_task_hint(q_lower):
         from jarvis import queue as _task_queue
         from jarvis.statemachine import TaskStateMachine
         _task = _task_queue.add(clean_query, cfg=config)
@@ -927,7 +1172,7 @@ def answer_query(
     from jarvis.diagnostics import handle_voice_diagnostic
     diag_out = handle_voice_diagnostic(clean_query, config, is_ar=is_ar)
     lang_rule = (
-        "Reply in natural Egyptian Arabic, crisp spoken sentences without markdown."
+        VOICE_SYSTEM_PROMPT_AR
         if is_ar
         else "Reply in 1 to 3 clear spoken sentences, no markdown bullets or code blocks."
     )
@@ -953,21 +1198,31 @@ def answer_query(
     if core_summary:
         user_prompt += f"\n\nAction result:\n{core_summary}"
 
+    reply_provider = ""
+    reply_model = ""
+    reply_error = ""
     if diag_out is not None:
         reply_text, source = diag_out["reply"], "local_diagnostics"
+        reply_provider, reply_model = "local", "diagnostics"
     elif queued_task_reply is not None:
         reply_text, source = queued_task_reply, "voice_sm_bridge"
+        reply_provider, reply_model = "local", "task_queue"
     else:
         brain_res = client.chat([{"role": "system", "content": sys_prompt}, {"role": "user", "content": user_prompt}], max_tokens=2048)
         if brain_res.ok and brain_res.content:
             reply_text = brain_res.content
             prov = brain_res.provider if isinstance(getattr(brain_res, "provider", None), str) and brain_res.provider else "groq"
+            reply_provider = prov
+            reply_model = str(brain_res.model or "")
             source = f"{prov}:{brain_res.model}"
         else:
+            reply_error = redact_text(str(getattr(brain_res, "error", "") or "all providers unavailable"))
+            reply_provider = str(getattr(brain_res, "provider", None) or "offline")
+            reply_model = str(getattr(brain_res, "model", None) or "")
             reply_text = _offline_voice_answer(clean_query, memory_context, core_summary=core_summary)
             source = "offline_memory_fallback"
 
-    tts_res: dict[str, Any] = {"ok": False, "engine": "skipped", "wav_path": None}
+    tts_res: dict[str, Any] = {"ok": False, "engine": "skipped", "wav_path": None, "wav_bytes": 0}
     play_res: dict[str, Any] = {"played": False}
     if speak:
         audio_dir = get_path(config, "data_dir") / "audio"
@@ -980,6 +1235,9 @@ def answer_query(
             language="ar" if is_ar else "en",
             subprocess_run=subprocess_run,
         )
+        if tts_res.get("ok") and tts_res.get("wav_path"):
+            p = Path(str(tts_res["wav_path"]))
+            tts_res["wav_bytes"] = p.stat().st_size if p.is_file() else 0
         if play and tts_res.get("ok") and tts_res.get("wav_path"):
             play_res = play_audio_file(Path(tts_res["wav_path"]))
 
@@ -987,19 +1245,32 @@ def answer_query(
         action="voice_turn",
         risk_level="safe_local",
         status="ok",
-        detail={"source": source, "spoken": bool(tts_res.get("ok")), "played": bool(play_res.get("played"))},
+        detail={
+            "source": source,
+            "provider": reply_provider,
+            "model": reply_model,
+            "engine": tts_res.get("engine"),
+            "wav_bytes": int(tts_res.get("wav_bytes") or 0),
+            "spoken": bool(tts_res.get("ok")),
+            "played": bool(play_res.get("played")),
+        },
         cfg=config,
     )
-    return {
+    out_payload: dict[str, Any] = {
         "ok": True,
         "query": clean_query,
         "reply": reply_text,
         "source": source,
+        "provider": reply_provider,
+        "model": reply_model,
         "memory_used": bool(memory_context),
         "tts": tts_res,
         "playback": play_res,
         "diagnostic": diag_out,
     }
+    if reply_error:
+        out_payload["error"] = reply_error
+    return out_payload
 
 
 def _is_stop_command(text: str, stop_words: tuple[str, ...]) -> bool:
