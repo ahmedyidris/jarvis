@@ -763,6 +763,7 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
             lang = str(body.get("language") or "").strip() or None
             voice_choice = str(body.get("voice") or "").strip()
             want_tts = bool(body.get("speak", True))
+            want_server_play = bool(body.get("play", False))
             req_cfg = cfg
             piper_override = None
             if voice_choice and voice_choice != "auto":
@@ -805,18 +806,20 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                         res["audio_mime"] = "audio/wav"
                         if isinstance(res.get("tts"), dict):
                             res["tts"]["wav_bytes"] = wav_bytes
-                        try:
-                            import shutil, subprocess
-                            if shutil.which("paplay"):
-                                subprocess.Popen(
-                                    ["paplay", str(p)],
-                                    stdout=subprocess.DEVNULL,
-                                    stderr=subprocess.DEVNULL,
-                                    start_new_session=True,
-                                )
-                                res["playback"] = {"played": True, "engine": "paplay"}
-                        except Exception as _pe:
-                            self.server.logger.warning("paplay fallback failed: %s", _pe)
+                        if want_server_play:
+                            try:
+                                import shutil, subprocess, threading
+                                if shutil.which("paplay"):
+                                    proc = subprocess.Popen(
+                                        ["paplay", str(p)],
+                                        stdout=subprocess.DEVNULL,
+                                        stderr=subprocess.DEVNULL,
+                                        start_new_session=True,
+                                    )
+                                    threading.Thread(target=proc.wait, daemon=True).start()
+                                    res["playback"] = {"played": True, "engine": "paplay"}
+                            except Exception as _pe:
+                                self.server.logger.warning("paplay fallback failed: %s", _pe)
                 try:
                     _tts = res.get("tts") or {}
                     self.server.logger.info(

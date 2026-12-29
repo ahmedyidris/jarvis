@@ -564,6 +564,10 @@
         try { currentAudio.pause(); } catch (_) {}
         currentAudio = null;
       }
+      if (data.playback && data.playback.played) {
+        setHudState("idle");
+        return;
+      }
       if (data.audio_b64) {
         try {
           const audio = new Audio("data:" + (data.audio_mime || "audio/wav") + ";base64," + data.audio_b64);
