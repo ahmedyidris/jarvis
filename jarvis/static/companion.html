@@ -495,6 +495,7 @@
         <input id="promptInput" type="text" placeholder="Ask anything in English or Arabic..." autocomplete="off" />
         <button id="micBtn" class="hud-btn" type="button" onclick="toggleMic()">Speak</button>
         <button id="askBtn" class="hud-btn btn-primary" type="button" onclick="submitQuery()">Ask</button>
+        <button id="replayBtn" class="hud-btn" type="button" onclick="replayLastAudio()" style="display:none;">Replay</button>
       </div>
       <div id="statusLine" class="status"></div>
     </footer>
@@ -553,9 +554,84 @@
     }
 
     let currentAudio = null;
+    let lastAudioData = null;
+    let audioUnlocked = false;
+    let replyAudioEl = null;
+
+    function getReplyAudioEl() {
+      if (!replyAudioEl) {
+        replyAudioEl = new Audio();
+        replyAudioEl.preload = "auto";
+      }
+      return replyAudioEl;
+    }
+
+    function unlockAudio() {
+      if (audioUnlocked) return;
+      try {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (AC) {
+          const ctx = new AC();
+          if (ctx.state === "suspended") ctx.resume().catch(() => {});
+        }
+      } catch (_) {}
+      try {
+        const el = getReplyAudioEl();
+        el.muted = true;
+        el.src = "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=";
+        const p = el.play();
+        if (p && typeof p.then === "function") {
+          p.then(() => { el.pause(); el.muted = false; audioUnlocked = true; }).catch(() => { el.muted = false; });
+        } else {
+          el.muted = false;
+          audioUnlocked = true;
+        }
+      } catch (_) {}
+    }
+
+    function showReplayButton(show) {
+      const btn = document.getElementById("replayBtn");
+      if (btn) btn.style.display = show ? "inline-flex" : "none";
+    }
+
+    function replayLastAudio() {
+      if (!lastAudioData || !lastAudioData.audio_b64) return;
+      const st = document.getElementById("statusLine");
+      if (st) st.textContent = "";
+      playAudioB64(lastAudioData);
+    }
+
+    function playAudioB64(data) {
+      const st = document.getElementById("statusLine");
+      const el = getReplyAudioEl();
+      try { el.pause(); } catch (_) {}
+      el.muted = false;
+      el.src = "data:" + (data.audio_mime || "audio/wav") + ";base64," + data.audio_b64;
+      currentAudio = el;
+      setHudState("speaking");
+      el.onended = () => setHudState("idle");
+      el.onerror = () => {
+        setHudState("idle");
+        if (st) st.textContent = "Audio playback error — tap Replay.";
+      };
+      const p = el.play();
+      if (p && typeof p.catch === "function") {
+        p.catch(() => {
+          setHudState("idle");
+          if (st) st.textContent = "Audio blocked by browser — tap Replay to listen.";
+        });
+      }
+    }
 
     function playReplyAudio(data) {
       const toggle = document.getElementById("speakToggle");
+      if (data && data.audio_b64) {
+        lastAudioData = { audio_b64: data.audio_b64, audio_mime: data.audio_mime || "audio/wav" };
+        showReplayButton(true);
+      } else {
+        lastAudioData = null;
+        showReplayButton(false);
+      }
       if (!toggle || !toggle.checked || !data || !data.reply) {
         setHudState("idle");
         return;
@@ -570,12 +646,7 @@
       }
       if (data.audio_b64) {
         try {
-          const audio = new Audio("data:" + (data.audio_mime || "audio/wav") + ";base64," + data.audio_b64);
-          currentAudio = audio;
-          setHudState("speaking");
-          audio.onended = () => setHudState("idle");
-          audio.onerror = () => setHudState("idle");
-          audio.play().catch(() => setHudState("idle"));
+          playAudioB64(data);
           return;
         } catch (_) {}
       }
@@ -617,6 +688,7 @@
       const status = document.getElementById("statusLine");
       const text = (typeof explicitText === "string" ? explicitText : (input ? input.value : "")).trim();
       if (!text) return;
+      unlockAudio();
 
       appendLog("user", text);
       let tok = (window.JARVIS_TOKEN || localStorage.getItem("jarvis_dashboard_token") || "").trim();
@@ -651,6 +723,7 @@
     let activeMR = null, activeStream = null;
     async function toggleMediaRecorder() {
       const btn = document.getElementById("micBtn"), st = document.getElementById("statusLine");
+      unlockAudio();
       if (activeMR) { try { activeMR.stop(); } catch (_) {} return; }
       if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
         if (st) st.textContent = "Browser speech input is unavailable here; type your message.";
@@ -696,6 +769,7 @@
       const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
       const micBtn = document.getElementById("micBtn");
       const status = document.getElementById("statusLine");
+      unlockAudio();
       if (!SR) { toggleMediaRecorder(); return; }
       if (activeRec) {
         try { activeRec.stop(); } catch (_) {}
