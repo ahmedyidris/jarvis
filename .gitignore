@@ -66,3 +66,10 @@ sync_test_ar_result.txt
 test_sync_ar_summary.txt
 
 # task-generated artifacts
+
+# Local runtime memory artifacts (untracked in 5b48215)
+data/memory/facts.jsonl
+data/memory/index.md
+data/memory/log.md
+data/memory/memory.sqlite
+data/memory/wiki/
