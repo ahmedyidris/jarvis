@@ -80,6 +80,35 @@ _TASK_HINTS = (
     "ملخص اليوم",
 )
 _ACTION_HINTS = _INFO_HINTS + _TASK_HINTS  # backward compat
+_AR_START_TASK_HINTS = (
+    "افحص",
+    "اعمل",
+    "شغّل",
+    "شغل",
+    "لخص",
+    "احفظ",
+    "تذكر",
+    "اكتب مسودة",
+)
+
+
+def _matches_task_hint(q_lower: str) -> bool:
+    """Match task hints; require single-verb Arabic imperatives at command start."""
+    import re
+
+    trimmed = re.sub(
+        r"^\s*(?:(?:يا\s+)?(?:جارفيس|jarvis)[،,:!\s]+)?(?:(?:لو\s+سمحت|من\s+فضلك)[،,\s]+)?",
+        "",
+        q_lower,
+        flags=re.IGNORECASE,
+    ).strip()
+    for hint in _TASK_HINTS:
+        if hint in _AR_START_TASK_HINTS:
+            if re.match(rf"^{re.escape(hint)}(?:$|[\s،,:؛.])", trimmed):
+                return True
+        elif hint in q_lower:
+            return True
+    return False
 
 
 def is_voice_layer_enabled(cfg: dict[str, Any] | None = None) -> bool:
@@ -1044,7 +1073,7 @@ def answer_query(
     q_lower = clean_query.lower()
     core_summary = ""
     queued_task_reply: str | None = None
-    if any(hint in q_lower for hint in _TASK_HINTS):
+    if _matches_task_hint(q_lower):
         from jarvis import queue as _task_queue
         from jarvis.statemachine import TaskStateMachine
         _task = _task_queue.add(clean_query, cfg=config)
