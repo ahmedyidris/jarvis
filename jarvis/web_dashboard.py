@@ -765,36 +765,18 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
             want_tts = bool(body.get("speak", True))
             want_server_play = bool(body.get("play", False))
             req_cfg = cfg
-            piper_override = None
-            if voice_choice and voice_choice != "auto":
-                v_cfg = dict(cfg.get("voice") or {})
-                if voice_choice == "ahmed-clone-ar":
-                    lang = "ar"
-                    v_cfg["chatterbox_enabled"] = True
-                    v_cfg["egtts_enabled"] = False
-                    v_cfg["strict_clone"] = True
-                elif voice_choice in ("ar-EG-SalmaNeural", "ar-EG-ShakirNeural", "ar-SA-HamedNeural"):
-                    lang = "ar"
-                    piper_override = voice_choice
-                elif voice_choice.startswith("ar_"):
-                    lang = "ar"
-                    v_cfg["chatterbox_enabled"] = False
-                    v_cfg["egtts_enabled"] = False
-                    v_cfg["piper_arabic_voice"] = voice_choice
-                    piper_override = voice_choice
-                else:
-                    v_cfg["kokoro_voice"] = voice_choice
+            v_cfg = dict(cfg.get("voice") or {})
+            if voice_choice == "ahmed-clone-ar" or lang == "ar":
+                lang = "ar"
+                v_cfg["chatterbox_enabled"] = True
+                v_cfg["egtts_enabled"] = False
+                v_cfg["strict_clone"] = True
+                req_cfg = {**cfg, "voice": v_cfg}
+            elif voice_choice and voice_choice != "auto":
+                v_cfg["kokoro_voice"] = voice_choice
                 req_cfg = {**cfg, "voice": v_cfg}
             try:
                 res = answer_query(raw_text, cfg=req_cfg, speak=want_tts, play=False, language=lang)
-                if piper_override and isinstance(res, dict):
-                    # Ensure explicit Arabic Piper voice selection is honored when chatterbox/egtts are bypassed
-                    from jarvis.voice import synthesize_speech
-                    if want_tts and res.get("reply"):
-                        wav_out = Path(cfg.get("audio_dir") or (get_path(cfg, "data_dir") / "audio")) / "selected_ar_voice.wav"
-                        tts_alt = synthesize_speech(res["reply"], wav_out, req_cfg, voice_override=piper_override, language="ar")
-                        if tts_alt.get("ok"):
-                            res["tts"] = tts_alt
                 wav_bytes = 0
                 wav_path = (res.get("tts") or {}).get("wav_path")
                 if want_tts and wav_path:
