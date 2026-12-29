@@ -423,7 +423,6 @@
           <span>Voice Reply</span>
         </label>
         <button id="langBtn" class="hud-btn" type="button" onclick="toggleLang()">AR / EN</button>
-        <button id="diagBtn" class="hud-btn" type="button" onclick="submitQuery('Run system diagnostic scan and export bundle')">Diag</button>
       </div>
     </header>
 
@@ -438,7 +437,7 @@
     </div>
 
     <!-- Collapsible Tasks / State Rail -->
-    <aside class="tasks-rail" id="tasksRail">
+    <aside class="tasks-rail collapsed" id="tasksRail">
       <div class="tasks-rail-head">
         <span class="tasks-rail-title" id="tasksTitle">TASKS / STATE</span>
         <button class="hud-btn" type="button" onclick="document.getElementById('tasksRail').classList.toggle('collapsed')" style="padding:2px 6px;">≡</button>
