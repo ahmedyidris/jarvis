@@ -16,7 +16,7 @@
   "brain": {
     "endpoint": "https://api.groq.com/openai/v1/chat/completions",
     "primary_model": "openai/gpt-oss-120b",
-    "fallback_model": "llama-3.3-70b-versatile",
+    "fallback_model": "openai/gpt-oss-20b",
     "timeout_seconds": 8,
     "gemini_timeout_seconds": 6,
     "max_retries": 3,
@@ -245,7 +245,7 @@
   },
   "model_router": {
     "enabled": true,
-    "prefer_local": true,
+    "prefer_local": false,
     "min_local_ram_mb": 1800,
     "medium_local_ram_mb": 4096,
     "ollama_tags_url": "http://127.0.0.1:11434/api/tags",
