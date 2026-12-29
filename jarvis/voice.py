@@ -623,9 +623,34 @@ def synthesize_with_chatterbox(
     try:
         health_req = urllib.request.Request(f"{worker_url}/health", method="GET")
         with urllib.request.urlopen(health_req, timeout=1.5) as hresp:
-            _ = json.loads(hresp.read().decode("utf-8"))
+            health_data = json.loads(hresp.read().decode("utf-8"))
     except Exception as exc:
         return {"ok": False, "engine": "chatterbox", "wav_path": None, "reason": f"Chatterbox worker offline: {exc}"}
+
+    # Verify the worker's loaded reference matches the pinned sha256.
+    pin_raw = str(voice_cfg.get("chatterbox_ref_sha_pin") or "").strip()
+    if pin_raw:
+        repo_root = Path(__file__).resolve().parent.parent
+        pin_path = Path(os.path.expanduser(pin_raw))
+        if not pin_path.is_absolute():
+            pin_path = repo_root / pin_path
+        if pin_path.is_file() and isinstance(health_data, dict):
+            parts = pin_path.read_text(encoding="utf-8").strip().split()
+            expected = parts[0].lower() if parts else ""
+            reported = str(health_data.get("ref_sha256") or "").strip().lower()
+            if expected and reported and not expected.startswith(reported):
+                setup_logger("jarvis.voice", get_path(config, "logs_dir") / "voice.log").warning(
+                    "Chatterbox ref_sha256 mismatch: worker=%s pin=%s",
+                    reported, expected[:len(reported)],
+                )
+                return {
+                    "ok": False,
+                    "engine": "chatterbox",
+                    "voice": "ahmed-clone-ar",
+                    "wav_path": None,
+                    "strict_clone": True,
+                    "reason": f"ref_sha256 mismatch: worker={reported} pin={expected[:len(reported)]}",
+                }
 
     try:
         payload = json.dumps({"text": spoken_text, "clone": use_clone, "reference_path": str(voice_cfg.get("chatterbox_ref") or "")}).encode("utf-8")
@@ -781,8 +806,6 @@ def synthesize_speech(
     subprocess_run: Callable[..., Any] = subprocess.run,
 ) -> dict[str, Any]:
     """Synthesize speech: Kokoro ONNX, then egtts for Arabic, then Piper, then plain text."""
-    if voice_override and str(voice_override).endswith("Neural"):
-        return synthesize_with_edge_tts(text, out_wav_path, voice=str(voice_override))
     config = cfg or load_config()
     assert_not_stopped(config, "voice synthesis")
     out_wav_path.parent.mkdir(parents=True, exist_ok=True)
@@ -792,6 +815,23 @@ def synthesize_speech(
 
     voice_cfg = config.get("voice", {})
     strict_clone = bool(voice_cfg.get("strict_clone", False)) or voice_override == "ahmed-clone-ar"
+
+    # Neural overrides must not bypass STOP, redaction, or strict_clone.
+    if voice_override and str(voice_override).endswith("Neural"):
+        if strict_clone:
+            setup_logger("jarvis.voice", get_path(config, "logs_dir") / "voice.log").warning(
+                "TTS ok=False engine=edge_tts voice=%s strict_clone=True reason=Neural override rejected",
+                voice_override,
+            )
+            return {
+                "ok": False,
+                "engine": "edge_tts",
+                "voice": voice_override,
+                "wav_path": None,
+                "strict_clone": True,
+                "reason": "Neural override rejected under strict_clone",
+            }
+        return synthesize_with_edge_tts(clean_text, out_wav_path, voice=str(voice_override))
     if strict_clone:
         cb_res = synthesize_with_chatterbox(clean_text, out_wav_path, config)
         v_logger = setup_logger("jarvis.voice", get_path(config, "logs_dir") / "voice.log")

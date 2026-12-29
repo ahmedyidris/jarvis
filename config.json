@@ -218,7 +218,13 @@
     "groq_stt_model": "whisper-large-v3",
     "wake_word": "",
     "accent": "",
-    "gender": ""
+    "gender": "",
+    "chatterbox_enabled": false,
+    "chatterbox_ref": "voices/ahmed/ref.wav",
+    "chatterbox_ref_sha_pin": "~/jarvis/voices/ahmed/ref.wav.sha256",
+    "chatterbox_url": "http://127.0.0.1:8001",
+    "chatterbox_max_chars": 180,
+    "strict_clone": false
   },
   "weather": {
     "city": "Cairo"

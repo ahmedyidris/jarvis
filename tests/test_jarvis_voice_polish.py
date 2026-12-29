@@ -118,6 +118,8 @@ class Stage5VoicePolishTests(unittest.TestCase):
         self.cfg["voice"]["egtts_model_dir"] = str(self.tmp / "no_egtts")
         self.cfg["voice"]["egtts_reference_audio"] = str(self.tmp / "no_ref.wav")
         self.cfg["voice"]["piper_voices_dir"] = str(self.tmp / "empty_piper_voices")
+        self.cfg["voice"]["chatterbox_enabled"] = False
+        self.cfg["voice"]["strict_clone"] = False
         with mock.patch("jarvis.voice.resolve_piper_binary", return_value=None):
             tts_ar = voice.synthesize_speech("اهلا يا احمد", self.tmp / "out_ar.wav", self.cfg, language="ar-eg")
         self.assertFalse(tts_ar["ok"])
