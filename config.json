@@ -201,7 +201,7 @@
     "stt_compute_type": "int8",
     "stt_device": "cpu",
     "tts_engine": "kokoro",
-    "chatterbox_timeout_sec": 280,
+    "chatterbox_timeout_sec": 300,
     "kokoro_model": "~/jarvis/data/models/kokoro/kokoro-v1.0.onnx",
     "kokoro_voices": "~/jarvis/data/models/kokoro/voices-v1.0.bin",
     "kokoro_voice": "af_heart",
@@ -224,7 +224,7 @@
     "chatterbox_ref_sha_pin": "~/jarvis/voices/ahmed/ref.wav.sha256",
     "chatterbox_url": "http://127.0.0.1:8001",
     "chatterbox_max_chars": 180,
-    "strict_clone": false
+    "strict_clone": true
   },
   "weather": {
     "city": "Cairo"
