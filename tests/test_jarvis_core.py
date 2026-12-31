@@ -60,6 +60,7 @@ class JarvisCorePhaseTests(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = Path(tempfile.mkdtemp(prefix="jarvis_core_test_"))
         self.cfg = _temp_cfg(self.tmp)
+        self.cfg.setdefault("voice", {})["strict_clone"] = False
 
     def tearDown(self) -> None:
         shutil.rmtree(self.tmp, ignore_errors=True)

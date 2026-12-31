@@ -17,6 +17,7 @@ class BilingualVoiceTests(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = Path(tempfile.mkdtemp(prefix="jarvis_bi_"))
         self.cfg = copy.deepcopy(load_config())
+        self.cfg.setdefault("voice", {})["strict_clone"] = False
         self.cfg["paths"]["jarvis_home"] = str(self.tmp)
         self.cfg["_resolved_paths"] = {"jarvis_home": self.tmp, "logs_dir": self.tmp / "logs", "data_dir": self.tmp / "data", "stop_file": self.tmp / "STOP"}
 
