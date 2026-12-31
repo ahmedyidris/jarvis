@@ -672,7 +672,7 @@ class CompanionStateApiTests(unittest.TestCase):
         from jarvis.config import load_config, get_path
         from jarvis.statemachine import TaskStateMachine
 
-        goal = "generate digest"
+        goal = "run generate digest"
         tok = "jdb_test_voice_bridge_tok"
         with tempfile.TemporaryDirectory(prefix="jarvis_vb_") as td:
             tmp = Path(td)

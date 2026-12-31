@@ -774,6 +774,8 @@ class DashboardRequestHandler(BaseHTTPRequestHandler):
                 req_cfg = {**cfg, "voice": v_cfg}
             elif voice_choice and voice_choice != "auto":
                 v_cfg["kokoro_voice"] = voice_choice
+                if not str(voice_choice).endswith("Neural") and not str(voice_choice).startswith("ar_"):
+                    v_cfg["strict_clone"] = False
                 req_cfg = {**cfg, "voice": v_cfg}
             try:
                 res = answer_query(raw_text, cfg=req_cfg, speak=want_tts, play=False, language=lang)

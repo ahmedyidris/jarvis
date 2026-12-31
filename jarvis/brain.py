@@ -1,7 +1,7 @@
-"""Cloud brain client for Jarvis supporting Gemini -> Groq -> local/offline fallback.
+"""Cloud brain client for Jarvis supporting Groq -> Gemini -> OpenRouter -> local/offline fallback.
 
 Reads API keys strictly from environment variables or ~/.config/jarvis/.env (mode 600).
-Provider order defaults to: gemini -> groq -> local (offline fallback).
+Provider order defaults to: groq -> gemini -> openrouter -> local (offline fallback).
 """
 
 from __future__ import annotations
@@ -325,7 +325,7 @@ def format_provider_health_line(summary: dict[str, dict[str, Any]]) -> str:
 
 
 class GroqBrain:
-    """Resilient brain client registered in order: gemini -> groq -> local fallback."""
+    """Resilient brain client registered in order: groq -> gemini -> openrouter -> local fallback."""
 
     def __init__(
         self,
@@ -368,6 +368,7 @@ class GroqBrain:
         temperature: float,
         max_tokens: int,
         json_mode: bool,
+        use_reasoning_effort: bool = True,
     ) -> str:
         payload: dict[str, Any] = {
             "model": model,
@@ -377,6 +378,10 @@ class GroqBrain:
         }
         if json_mode:
             payload["response_format"] = {"type": "json_object"}
+        if use_reasoning_effort and "gpt-oss" in model.lower():
+            effort = str((self.cfg.get("brain") or {}).get("groq_reasoning_effort") or "low").strip()
+            if effort:
+                payload["reasoning_effort"] = effort
 
         body = json.dumps(payload).encode("utf-8")
         req = urllib.request.Request(
@@ -402,9 +407,11 @@ class GroqBrain:
         latency_ms: int,
         prompt_tokens: int,
         completion_tokens: int,
+        error: str | None = None,
     ) -> None:
+        err_suffix = f" error={redact_text(str(error))[:160]}" if error else ""
         self.logger.info(
-            "Brain call provider=%s model=%s status=%s latency_ms=%d approx_tokens_in=%d approx_tokens_out=%d approx_tokens_total=%d",
+            "Brain call provider=%s model=%s status=%s latency_ms=%d approx_tokens_in=%d approx_tokens_out=%d approx_tokens_total=%d%s",
             provider,
             model or "none",
             status,
@@ -412,6 +419,7 @@ class GroqBrain:
             prompt_tokens,
             completion_tokens,
             prompt_tokens + completion_tokens,
+            err_suffix,
         )
 
     def _chat_gemini(
@@ -466,6 +474,7 @@ class GroqBrain:
                 latency_ms=latency_ms,
                 prompt_tokens=prompt_tokens,
                 completion_tokens=0,
+                error=msg,
             )
             self.logger.warning("Gemini failed (%s); falling back to next provider.", msg)
             return BrainResult(
@@ -485,6 +494,7 @@ class GroqBrain:
         json_mode: bool,
         temperature: float,
         max_tokens: int,
+        deadline_mono: float | None = None,
     ) -> BrainResult:
         api_key = load_groq_api_key(self.cfg, logger=self.logger, create_template=True)
         if not api_key:
@@ -499,18 +509,33 @@ class GroqBrain:
 
         for model in self._models_to_try():
             use_json_mode = json_mode
+            use_reasoning_effort = True
             for attempt in range(self.max_retries):
+                if deadline_mono is not None and time.monotonic() >= deadline_mono:
+                    return BrainResult(
+                        ok=False,
+                        offline=True,
+                        content="",
+                        model=None,
+                        error=f"Groq deadline reached; last error: {last_error}",
+                        attempts=total_attempts,
+                        provider="groq",
+                        latency_ms=last_latency_ms,
+                    )
                 total_attempts += 1
                 started = time.perf_counter()
                 try:
-                    content = self._post_chat(
-                        api_key=api_key,
-                        model=model,
-                        messages=messages,
-                        temperature=temperature,
-                        max_tokens=max_tokens,
-                        json_mode=use_json_mode,
-                    )
+                    post_kwargs: dict[str, Any] = {
+                        "api_key": api_key,
+                        "model": model,
+                        "messages": messages,
+                        "temperature": temperature,
+                        "max_tokens": max_tokens,
+                        "json_mode": use_json_mode,
+                    }
+                    if not use_reasoning_effort:
+                        post_kwargs["use_reasoning_effort"] = False
+                    content = self._post_chat(**post_kwargs)
                     latency_ms = max(0, int(round((time.perf_counter() - started) * 1000)))
                     out_tokens = _approx_tokens(content)
                     parsed = extract_json_payload(content) if json_mode else None
@@ -547,6 +572,7 @@ class GroqBrain:
                         latency_ms=last_latency_ms,
                         prompt_tokens=prompt_tokens,
                         completion_tokens=0,
+                        error=last_error,
                     )
                     self.logger.warning("%s: %s", last_error, err_body)
 
@@ -561,6 +587,9 @@ class GroqBrain:
                             provider="groq",
                             latency_ms=last_latency_ms,
                         )
+                    if exc.code == 400 and use_reasoning_effort and "reasoning_effort" in err_body:
+                        use_reasoning_effort = False
+                        continue
                     if exc.code == 400 and use_json_mode:
                         # Some models reject json_object response_format; retry without it.
                         use_json_mode = False
@@ -583,6 +612,7 @@ class GroqBrain:
                         latency_ms=last_latency_ms,
                         prompt_tokens=prompt_tokens,
                         completion_tokens=0,
+                        error=last_error,
                     )
                     self.logger.warning("Brain request error (%s, attempt %d): %s", model, attempt + 1, last_error)
                     if attempt + 1 < self.max_retries:
@@ -683,6 +713,7 @@ class GroqBrain:
                 latency_ms=ms,
                 prompt_tokens=_approx_prompt_tokens(messages),
                 completion_tokens=0,
+                error=msg,
             )
             return BrainResult(ok=False, offline=True, content="", model=model, error=msg, attempts=1, provider="openrouter", latency_ms=ms)
 
@@ -711,7 +742,9 @@ class GroqBrain:
             return BrainResult(ok=True, offline=False, content=content, model=model, attempts=1, parsed_json=extract_json_payload(content) if json_mode else None, provider="ollama", latency_ms=ms)
         except Exception as exc:
             ms = max(0, int(round((time.perf_counter() - started) * 1000)))
-            return BrainResult(ok=False, offline=True, content="", model=None, error=f"Ollama error ({model}): {exc}", attempts=1, provider="ollama", latency_ms=ms)
+            err_msg = f"Ollama error ({model}): {exc}"
+            self._log_call_metrics(provider="ollama", model=model, status="error", latency_ms=ms, prompt_tokens=_approx_prompt_tokens(messages), completion_tokens=0, error=err_msg)
+            return BrainResult(ok=False, offline=True, content="", model=None, error=err_msg, attempts=1, provider="ollama", latency_ms=ms)
 
     def _provider_has_key(self, provider_name: str) -> bool:
         if provider_name == "gemini":
@@ -781,19 +814,46 @@ class GroqBrain:
         temperature: float | None = None,
         max_tokens: int | None = None,
     ) -> BrainResult:
-        """Send chat messages across registered providers: gemini -> groq -> local fallback."""
+        """Send chat messages across registered providers in configured provider_order."""
         temp = self.default_temperature if temperature is None else temperature
         tokens = self.default_max_tokens if max_tokens is None else max_tokens
         errors: list[str] = []
+        tried: list[str] = []
         total_attempts = 0
+        bc_root = self.cfg.get("brain", {})
+        try:
+            deadline_s = float(bc_root.get("turn_deadline_seconds", 60.0))
+        except (TypeError, ValueError):
+            deadline_s = 60.0
+        turn_started = time.monotonic()
+        deadline_mono = (turn_started + deadline_s) if deadline_s > 0 else None
 
         for provider_name in self.provider_order:
+            if deadline_mono is not None and time.monotonic() >= deadline_mono:
+                elapsed_ms = int((time.monotonic() - turn_started) * 1000)
+                last_err = errors[-1] if errors else "turn deadline reached"
+                deadline_msg = f"Turn deadline ({int(deadline_s)}s) exceeded; tried [{', '.join(tried) or 'none'}]; last error: {last_err}"
+                self.logger.warning(deadline_msg)
+                return BrainResult(
+                    ok=False,
+                    offline=True,
+                    content="",
+                    model=None,
+                    error=deadline_msg,
+                    attempts=total_attempts,
+                    provider="local",
+                    latency_ms=elapsed_ms,
+                )
             if provider_name == "local":
                 bc = self.cfg.get("brain", {})
                 if bc.get("ollama_enabled") or bc.get("ollama_model"):
+                    tried.append("local")
                     lr = self._chat_ollama(messages, json_mode=json_mode, temperature=temp, max_tokens=tokens)
-                    if lr.ok: lr.attempts += total_attempts; return lr
-                    if lr.error: errors.append(lr.error)
+                    if lr.ok:
+                        lr.attempts += total_attempts
+                        return lr
+                    if lr.error:
+                        errors.append(lr.error)
                 break
             if provider_name not in ("gemini", "groq", "openrouter"):
                 continue
@@ -809,12 +869,13 @@ class GroqBrain:
                     errors.append(skip_reason)
                 continue
 
+            tried.append(provider_name)
             if provider_name == "gemini":
                 res = self._chat_gemini(messages, json_mode=json_mode, temperature=temp, max_tokens=tokens)
             elif provider_name == "openrouter":
                 res = self._chat_openrouter(messages, json_mode=json_mode, temperature=temp, max_tokens=tokens)
             else:
-                res = self._chat_groq(messages, json_mode=json_mode, temperature=temp, max_tokens=tokens)
+                res = self._chat_groq(messages, json_mode=json_mode, temperature=temp, max_tokens=tokens, deadline_mono=deadline_mono)
 
             self._record_provider_outcome(provider_name, res, self.clock_fn())
             total_attempts += res.attempts
@@ -825,7 +886,7 @@ class GroqBrain:
                 errors.append(res.error)
 
         summary = "; ".join(errors) if errors else "no API keys configured"
-        offline_msg = f"Running in offline mode ({summary})."
+        offline_msg = f"Running in offline mode (tried [{', '.join(tried) or 'none'}]; {summary})."
         self.logger.warning(offline_msg)
         return BrainResult(
             ok=False,

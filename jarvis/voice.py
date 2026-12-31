@@ -3,7 +3,7 @@
 Reuses the verified Chromebook fixes from ~/jarvis-x/code/{kokoro.js,tts_engine.py,stt_engine.py}:
 - Local STT via faster-whisper ('tiny' default, 'base' fallback, int8 CPU, local_files_only first).
 - Local TTS prefers Kokoro ONNX (kokoro-onnx + soundfile, cached lazily) using
-  ~/jarvis-x/models/kokoro/{kokoro-v1.0.onnx,voices-v1.0.bin}, falling back cleanly to
+  ~/jarvis/data/models/kokoro/{kokoro-v1.0.onnx,voices-v1.0.bin}, falling back cleanly to
   piper-tts ('en_US-amy-medium', skipping Debian's /usr/bin/piper GTK app), then plain text.
 - Clean text-first fallback (--text, --chat, --loop) and WAV mode (--audio) when mic/audio
   playback is unavailable inside restricted containers.
@@ -44,71 +44,74 @@ from jarvis.safety import (
     require_ram_headroom,
 )
 
-DEFAULT_KOKORO_MODEL = "~/jarvis-x/models/kokoro/kokoro-v1.0.onnx"
-DEFAULT_KOKORO_VOICES = "~/jarvis-x/models/kokoro/voices-v1.0.bin"
+DEFAULT_KOKORO_MODEL = "~/jarvis/data/models/kokoro/kokoro-v1.0.onnx"
+DEFAULT_KOKORO_VOICES = "~/jarvis/data/models/kokoro/voices-v1.0.bin"
 _KOKORO_CACHE: dict[tuple[str, str, int], Any] = {}
 
 _ARABIC_RE = re.compile(r"[\u0600-\u06FF]")
-_INFO_HINTS = (
+_DIAGNOSE_PREFIXES = (
+    "افحص الجهاز",
+    "افحص",
+    "diagnose",
     "check health",
     "system health",
-    "list clips",
-    "list approvals",
-    "weather",
-    "temperature",
-    "forecast",
+)
+_TASK_IMPERATIVES = (
+    "اكتب مسودة",
+    "شغّل",
+    "شغل",
+    "اعمل",
+    "لخص",
+    "احفظ",
+    "تذكر",
+    "queue",
+    "run",
+    "draft",
+    "remember",
+)
+_INFO_HINTS = (
     "الطقس",
     "الحرارة",
+    "weather",
+    "forecast",
+    "list clips",
+    "list approvals",
 )
-_TASK_HINTS = (
-    "run paper",
-    "generate digest",
-    "remember ",
-    "draft ",
-    "url watcher",
-    "file intel",
-    "backup clutter",
-    "افحص",
-    "اعمل",
-    "شغّل",
-    "شغل",
-    "لخص",
-    "احفظ",
-    "تذكر",
-    "اكتب مسودة",
-    "نسخ احتياطي",
-    "ملخص اليوم",
-)
+_TASK_HINTS = _TASK_IMPERATIVES
 _ACTION_HINTS = _INFO_HINTS + _TASK_HINTS  # backward compat
-_AR_START_TASK_HINTS = (
-    "افحص",
-    "اعمل",
-    "شغّل",
-    "شغل",
-    "لخص",
-    "احفظ",
-    "تذكر",
-    "اكتب مسودة",
-)
 
 
-def _matches_task_hint(q_lower: str) -> bool:
-    """Match task hints; require single-verb Arabic imperatives at command start."""
-    import re
-
+def classify_query(text: str) -> str:
+    """Classify a voice/dashboard query into 'diagnose', 'task', 'info', or 'model'."""
+    raw = re.sub(r"\s+", " ", (text or "").strip())
+    if not raw:
+        return "model"
+    q_lower = raw.lower()
     trimmed = re.sub(
         r"^\s*(?:(?:يا\s+)?(?:جارفيس|jarvis)[،,:!\s]+)?(?:(?:لو\s+سمحت|من\s+فضلك)[،,\s]+)?",
         "",
         q_lower,
         flags=re.IGNORECASE,
     ).strip()
-    for hint in _TASK_HINTS:
-        if hint in _AR_START_TASK_HINTS:
-            if re.match(rf"^{re.escape(hint)}(?:$|[\s،,:؛.])", trimmed):
-                return True
-        elif hint in q_lower:
-            return True
-    return False
+
+    for prefix in _DIAGNOSE_PREFIXES:
+        if re.match(rf"^{re.escape(prefix)}(?:$|[\s،,:؛.!?])", trimmed):
+            return "diagnose"
+
+    for verb in _TASK_IMPERATIVES:
+        if re.match(rf"^{re.escape(verb)}(?:$|[\s،,:؛.!?])", trimmed):
+            return "task"
+
+    for hint in _INFO_HINTS:
+        if hint in q_lower:
+            return "info"
+
+    return "model"
+
+
+def _matches_task_hint(q_lower: str) -> bool:
+    """Match explicit start-of-command task imperatives via unified classify_query."""
+    return classify_query(q_lower) == "task"
 
 
 def is_voice_layer_enabled(cfg: dict[str, Any] | None = None) -> bool:
@@ -1146,18 +1149,21 @@ def record_voice_turn(
     return {"ok": True, "wav_path": str(out_wav_path), "stopped_by": stopped_by}
 
 
-def _offline_voice_answer(query: str, memory_context: str, core_summary: str = "") -> str:
+def _offline_voice_answer(query: str, memory_context: str, core_summary: str = "", error_detail: str = "") -> str:
     parts: list[str] = []
     if core_summary:
         parts.append(core_summary)
     elif memory_context:
         first_line = memory_context.splitlines()[0].lstrip("- ").strip()
         parts.append(f"From my memory: {first_line}")
+    elif error_detail and "not configured" not in error_detail.lower() and "no api keys" not in error_detail.lower():
+        parts.append(f"It didn't work: {error_detail}")
     else:
         parts.append(
             f"I am currently in offline mode without a Groq key, so I cannot reason dynamically on '{query[:60]}'."
         )
-    parts.append("Add your Groq key to ~/.config/jarvis/.env when ready for full answers.")
+    if "not configured" in error_detail.lower() or not error_detail:
+        parts.append("Add your Groq key to ~/.config/jarvis/.env when ready for full answers.")
     return " ".join(parts)
 
 
@@ -1183,10 +1189,10 @@ def answer_query(
     memory = MemoryStore(config)
     memory_context = memory.recall_as_context(clean_query, limit=3, max_chars=1200)
 
-    q_lower = clean_query.lower()
+    classification = classify_query(clean_query)
     core_summary = ""
     queued_task_reply: str | None = None
-    if _matches_task_hint(q_lower):
+    if classification == "task":
         from jarvis import queue as _task_queue
         from jarvis.statemachine import TaskStateMachine
         _task = _task_queue.add(clean_query, cfg=config)
@@ -1202,34 +1208,43 @@ def answer_query(
         else:
             core_summary = f"Queued as task {_task['id']}."
             queued_task_reply = core_summary
-    elif any(hint in q_lower for hint in _INFO_HINTS):
+    elif classification == "info":
         core = JarvisCore(config, brain=brain)
         core_out = core.run_goal(clean_query, enqueue=False)
         core_summary = f"Completed task ({core_out['status']}) using {len(core_out['results'])} step(s)."
 
     client = brain or GroqBrain(config)
     is_ar = _is_arabic_lang(language) or contains_arabic(clean_query)
-    from jarvis.diagnostics import handle_voice_diagnostic
-    diag_out = handle_voice_diagnostic(clean_query, config, is_ar=is_ar)
+    diag_out: dict[str, Any] | None = None
+    if classification == "diagnose":
+        from jarvis.diagnostics import handle_voice_diagnostic
+        diag_out = handle_voice_diagnostic(clean_query, config, is_ar=is_ar)
     lang_rule = (
         VOICE_SYSTEM_PROMPT_AR
         if is_ar
-        else "Reply in 1 to 3 clear spoken sentences, no markdown bullets or code blocks."
+        else "Reply in 1 to 2 short, blunt spoken sentences. No markdown, no bullet lists, no flattery, no closing offer of help."
     )
     _bc = config.get("brain") or {}
-    _local_model = str(_bc.get("ollama_model") or "qwen3.5:4b")
+    _order = [str(p) for p in (_bc.get("provider_order") or ("groq", "gemini", "openrouter", "local"))]
+    _order_str = " -> ".join(_order)
+    _primary_model = str(_bc.get("primary_model") or "openai/gpt-oss-120b")
+    _fallback_model = str(_bc.get("fallback_model") or "openai/gpt-oss-20b")
     _gem_model = str(_bc.get("gemini_model") or "gemini-3.5-flash")
+    _or_model = str(_bc.get("openrouter_model") or "google/gemma-4-31b-it:free")
+    _local_model = str(_bc.get("ollama_model") or "qwen3.5:4b")
     _runtime_facts = (
-        " Ground truth about you (never contradict): you are Jarvis running locally on this Chromebook. "
-        f"Configured providers: primary Gemini '{_gem_model}', fallback Groq/OpenRouter, local Ollama '{_local_model}'. "
+        " Ground truth about you (never contradict): you are Jarvis running on Ahmed's Chromebook. "
+        f"Configured provider order: {_order_str} "
+        f"(groq '{_primary_model}'/'{_fallback_model}', gemini '{_gem_model}', openrouter '{_or_model}', local Ollama '{_local_model}'). "
+        "Answers come from a cloud provider in that order unless local Ollama answered; never claim to run locally when a cloud provider answers, "
+        "and the interface shows which provider and model answered each turn. "
         "You are NOT GPT-4o and NOT an OpenAI model — never claim to be GPT-4o or give a knowledge cutoff. "
+        "When you do not know, say so plainly (in Arabic: مش عارف). "
         "Capabilities: local memory/RAG, task queue + state machine (enqueues run via daemon), system health, weather skill, "
-        "URL watcher, file intel, digest generation. You are local-first; outbound requests/skills that touch the internet "
-        "(weather, URL watcher) exist but require approval via the approvals gate."
+        "URL watcher, file intel, digest generation. Posting, spending, and logins require explicit approval via the approvals gate."
     )
     sys_prompt = (
-        "You are J.A.R.V.I.S., a sharp, calm, and resourceful personal AI assistant. "
-        "Be direct, insightful, and practical across technical tasks, problem-solving, and daily life without sounding robotic. "
+        "You are J.A.R.V.I.S., speaking directly as Ahmed's assistant — blunt, practical, zero corporate filler. "
         + lang_rule + _runtime_facts
     )
     user_prompt = clean_query
@@ -1259,7 +1274,7 @@ def answer_query(
             reply_error = redact_text(str(getattr(brain_res, "error", "") or "all providers unavailable"))
             reply_provider = str(getattr(brain_res, "provider", None) or "offline")
             reply_model = str(getattr(brain_res, "model", None) or "")
-            reply_text = _offline_voice_answer(clean_query, memory_context, core_summary=core_summary)
+            reply_text = _offline_voice_answer(clean_query, memory_context, core_summary=core_summary, error_detail=reply_error)
             source = "offline_memory_fallback"
 
     tts_res: dict[str, Any] = {"ok": False, "engine": "skipped", "wav_path": None, "wav_bytes": 0}

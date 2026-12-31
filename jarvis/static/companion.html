@@ -239,7 +239,7 @@
           <input id="speakToggle" type="checkbox" checked />
           <span>Voice Reply</span>
         </label>
-        <button id="diagBtn" type="button" onclick="submitQuery('Run system diagnostic scan and export bundle')">Diag Scan</button>
+        <button id="diagBtn" type="button" onclick="submitQuery('diagnose system scan and export bundle')">Diag Scan</button>
       </div>
     </div>
     <div id="replyStage" class="stage">Ready when you are. Speak or type below.</div>
@@ -267,12 +267,18 @@
     }
 
     let currentAudio = null;
-
-    
-    let currentAudio = null;
     let lastAudioData = null;
     let audioUnlocked = false;
     let replyAudioEl = null;
+
+    function setHudState(st) {
+      document.documentElement.setAttribute("data-state", st || "idle");
+      const tel = document.getElementById("jarvisTelemetry");
+      if (tel) {
+        const label = (st || "idle").toUpperCase();
+        tel.textContent = "J.A.R.V.I.S. // " + (label === "IDLE" ? "STANDBY" : label);
+      }
+    }
 
     function getReplyAudioEl() {
       if (!replyAudioEl) {
@@ -342,25 +348,17 @@
     function playReplyAudio(data) {
       const toggle = document.getElementById("speakToggle");
       if (!toggle || !toggle.checked || !data || !data.reply) return;
-      if (currentAudio) {
-        try { currentAudio.pause(); } catch (_) {}
-        currentAudio = null;
-      }
       if (data.audio_b64) {
-        try {
-          const audio = new Audio("data:" + (data.audio_mime || "audio/wav") + ";base64," + data.audio_b64);
-          currentAudio = audio;
-          audio.play().catch(() => {});
-          return;
-        } catch (_) {}
+        lastAudioData = data;
+        showReplayButton(true);
+        playAudioB64(data);
+        return;
       }
-      if (!("speechSynthesis" in window)) return;
-      try {
-        window.speechSynthesis.cancel();
-        const utter = new SpeechSynthesisUtterance(data.reply);
-        if (detectLang(data.reply) === "ar") utter.lang = "ar-EG";
-        window.speechSynthesis.speak(utter);
-      } catch (_) {}
+      if (data.tts && data.tts.reason) {
+        const st = document.getElementById("statusLine");
+        if (st) st.textContent = "Audio failed: " + data.tts.reason;
+        setHudState("error");
+      }
     }
 
     async function postAsk(text, tok) {
@@ -389,6 +387,7 @@
 
       let tok = (window.JARVIS_TOKEN || localStorage.getItem("jarvis_dashboard_token") || "").trim();
       if (status) status.textContent = "Thinking...";
+      setHudState("thinking");
       try {
         let res = await postAsk(text, tok);
         if (res.status === 401) {
@@ -401,12 +400,24 @@
         }
         const data = await res.json();
         const msg = data.reply || data.error || ("Response status " + res.status);
-        if (stage) stage.textContent = msg;
+        const provLabel = data.source || ((data.provider || "") + (data.model ? ":" + data.model : ""));
+        const errSuffix = data.error ? (" · " + data.error) : "";
+        if (stage) {
+          stage.textContent = provLabel ? (msg + "\n\n[" + provLabel + errSuffix + "]") : msg;
+        }
         if (input && typeof explicitText !== "string") input.value = "";
-        if (status) status.textContent = data.ok ? "" : msg;
-        if (data.ok) playReplyAudio(data);
-      } catch (_) {
-        if (status) status.textContent = "Unable to reach Jarvis right now.";
+        if (status) {
+          status.textContent = !data.ok ? msg : (provLabel ? ("via " + provLabel + errSuffix) : "");
+        }
+        if (data.ok) {
+          setHudState("idle");
+          playReplyAudio(data);
+        } else {
+          setHudState("error");
+        }
+      } catch (err) {
+        setHudState("error");
+        if (status) status.textContent = "Unable to reach Jarvis: " + (err && err.message ? err.message : err);
       }
     }
 
