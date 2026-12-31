@@ -595,6 +595,31 @@ class JarvisPortTests(unittest.TestCase):
         with self.assertRaises(KillSwitchActiveError):
             collect_file_intel(self.cfg)
 
+    def test_strict_clone_blocks_neural_and_fallback(self) -> None:
+        self.cfg.setdefault("voice", {})["strict_clone"] = True
+        out = self.tmp / "strict_guard.wav"
+
+        # 1) Neural override must be rejected under strict_clone
+        res_neural = synthesize_speech(
+            "Hello",
+            out,
+            self.cfg,
+            voice_override="en-US-AriaNeural",
+        )
+        self.assertFalse(res_neural["ok"])
+        self.assertTrue(res_neural.get("strict_clone"))
+        self.assertIn("Neural override rejected", str(res_neural.get("reason", "")))
+
+        # 2) Worker failure must not fall back to Piper/Kokoro
+        with mock.patch(
+            "jarvis.voice.synthesize_with_chatterbox",
+            return_value={"ok": False, "engine": "chatterbox", "wav_path": None, "reason": "worker down"},
+        ) as cb_mock:
+            res_cb = synthesize_speech("أهلاً يا أحمد", out, self.cfg)
+        cb_mock.assert_called_once()
+        self.assertFalse(res_cb["ok"])
+        self.assertEqual(res_cb["engine"], "chatterbox")
+        self.assertTrue(res_cb.get("strict_clone"))
 
 if __name__ == "__main__":
     unittest.main()
