@@ -834,6 +834,26 @@ def record_post_receipt(
     tmp_path.write_text(json.dumps(listing, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     os.replace(tmp_path, posts_path)
 
+    if submitted_id:
+        import sqlite3
+        from jarvis.money import resolve_db_path
+
+        db_file = resolve_db_path(cfg)
+        clip_path_val = str(target.get("clip_path") or "")
+        if db_file.is_file() and clip_path_val:
+            with sqlite3.connect(db_file) as conn:
+                conn.execute(
+                    """
+                    UPDATE clips
+                    SET status = CASE WHEN status = 'paid' THEN status ELSE 'submitted' END,
+                        submission_link = COALESCE(NULLIF(?, ''), submission_link),
+                        submitted_at = COALESCE(submitted_at, ?)
+                    WHERE clip_path = ?
+                    """,
+                    (submitted_id, now_iso, clip_path_val),
+                )
+                conn.commit()
+
     logs_dir = get_path(cfg, "logs_dir")
     logs_dir.mkdir(parents=True, exist_ok=True)
     event = {
