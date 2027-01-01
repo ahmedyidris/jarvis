@@ -808,7 +808,7 @@ def record_post_receipt(
     if not clean_url:
         raise ValueError("url must not be empty")
 
-    updated = posts_mod.mark_posted(post_id, clean_url, status=clean_status, cfg=cfg) if hasattr(posts_mod, "mark_posted") else None
+    updated = posts_mod.mark_posted(post_id, clean_url, cfg=cfg) if hasattr(posts_mod, "mark_posted") else None
     listing = posts_mod.list_posts(cfg)
     posts_path = get_path(cfg, "data_dir") / "posts.json"
 
