@@ -101,14 +101,18 @@ def latest_views(post: dict[str, Any]) -> int:
     for entry in entries:
         if not isinstance(entry, dict):
             continue
-        parsed = _parse_iso(str(entry.get("date") or ""))
+        ts_raw = entry.get("date") or entry.get("ts") or ""
+        parsed = _parse_iso(str(ts_raw))
         if best_entry is None or (parsed is not None and (best_dt is None or parsed >= best_dt)):
             best_entry = entry
             best_dt = parsed
     if best_entry is None:
         return 0
+    val = best_entry.get("views")
+    if val is None:
+        val = best_entry.get("count", 0)
     try:
-        return max(0, int(best_entry.get("views", 0)))
+        return max(0, int(val))
     except (TypeError, ValueError):
         return 0
 
