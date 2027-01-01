@@ -701,7 +701,13 @@ class JarvisTestSuite(unittest.TestCase):
         )
 
         logger = setup_logger("test.watcher", self.tmp / "logs" / "watcher.log")
-        with mock.patch("jarvis.clipper.transcribe_video", return_value=([], None)):
+        with (
+            mock.patch("jarvis.clipper.transcribe_video", return_value=([], None)),
+            mock.patch(
+                "jarvis.watch_clips.check_ram_headroom",
+                return_value={"ok": True, "available_mb": 4096, "threshold_mb": 900},
+            ),
+        ):
             first = scan_inbox_once(self.cfg, logger)
             second = scan_inbox_once(self.cfg, logger)
 
