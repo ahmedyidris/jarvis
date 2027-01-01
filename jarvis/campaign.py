@@ -778,7 +778,76 @@ def _build_parser() -> argparse.ArgumentParser:
     reg_p = subparsers.add_parser("register", help="Register ready clips in posts tracker as not_posted")
     reg_p.add_argument("name", help="Campaign name")
     reg_p.add_argument("platform", help="Target platform (e.g. youtube, tiktok, instagram)")
+
+    rec_p = subparsers.add_parser("record-post", help="Record a published clip URL, submission ID, and view count")
+    rec_p.add_argument("--post-id", required=True, help="Post ID from posts tracker (e.g. post_5)")
+    rec_p.add_argument("--url", required=True, help="Published post URL")
+    rec_p.add_argument("--status", default="posted", help="Updated status (default: posted)")
+    rec_p.add_argument("--submitted-id", default="", help="Optional campaign submission receipt ID")
+    rec_p.add_argument("--views", type=int, default=None, help="Optional view count snapshot to append")
     return parser
+
+
+def record_post_receipt(
+    cfg: dict[str, Any],
+    *,
+    post_id: str,
+    url: str,
+    status: str = "posted",
+    submitted_id: str = "",
+    views: int | None = None,
+) -> dict[str, Any]:
+    """Record a published post URL, optional view snapshot, and audit log entry via posts_mod."""
+    import json
+    import os
+    from datetime import datetime, timezone
+
+    now_iso = datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
+    clean_status = " ".join(str(status or "posted").split())
+    clean_url = str(url or "").strip()
+    if not clean_url:
+        raise ValueError("url must not be empty")
+
+    updated = posts_mod.mark_posted(post_id, clean_url, status=clean_status, cfg=cfg) if hasattr(posts_mod, "mark_posted") else None
+    listing = posts_mod.list_posts(cfg)
+    posts_path = get_path(cfg, "data_dir") / "posts.json"
+
+    target = next((item for item in listing.get("posts", []) if item.get("id") == post_id), None)
+    if target is None:
+        raise KeyError(f"post_id not found: {post_id}")
+
+    target["status"] = clean_status
+    target["url"] = clean_url
+    target.setdefault("posted_at", now_iso)
+    target["updated_at"] = now_iso
+    if submitted_id:
+        target["submitted_id"] = submitted_id
+    if views is not None:
+        target.setdefault("views", []).append({"ts": now_iso, "count": int(views)})
+    if updated and isinstance(updated, dict):
+        for k, v in updated.items():
+            if k not in {"views", "submitted_id", "updated_at"}:
+                target[k] = v
+
+    posts_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = posts_path.with_suffix(".json.tmp")
+    tmp_path.write_text(json.dumps(listing, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    os.replace(tmp_path, posts_path)
+
+    logs_dir = get_path(cfg, "logs_dir")
+    logs_dir.mkdir(parents=True, exist_ok=True)
+    event = {
+        "ts": now_iso,
+        "action": "campaign_record_post",
+        "post_id": post_id,
+        "status": clean_status,
+        "url": clean_url,
+        "submitted_id": submitted_id,
+        "views": views,
+    }
+    with (logs_dir / "actions.jsonl").open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(event, ensure_ascii=False) + "\n")
+    return target
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -802,6 +871,18 @@ def main(argv: list[str] | None = None) -> int:
             f"Campaign '{res['campaign']}': {res['ready_count']} ready clips in {res['ready_dir']} "
             f"(list: {res['clips_list']})"
         )
+        return 0
+
+    if args.command == "record-post":
+        updated = record_post_receipt(
+            cfg,
+            post_id=args.post_id,
+            url=args.url,
+            status=args.status,
+            submitted_id=args.submitted_id,
+            views=args.views,
+        )
+        print(json.dumps(updated, indent=2, ensure_ascii=False))
         return 0
 
     if args.command == "register":
