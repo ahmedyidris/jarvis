@@ -507,3 +507,27 @@ class CampaignTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+    def test_campaign_record_post_updates_tracker_views_and_audit(self) -> None:
+        import json
+        entry = posts_mod.add_post(
+            str(self.tmp / "clip.mp4"),
+            "tiktok",
+            note="Hook: test",
+            status="not_posted",
+            campaign="test1",
+            cfg=self.cfg,
+        )
+        updated = campaign.record_post_receipt(
+            self.cfg,
+            post_id=entry["id"],
+            url="https://www.tiktok.com/@test/video/123",
+            submitted_id="sub_001",
+            views=42,
+        )
+        self.assertEqual(updated["status"], "posted")
+        self.assertEqual(updated["url"], "https://www.tiktok.com/@test/video/123")
+        self.assertEqual(updated["submitted_id"], "sub_001")
+        self.assertEqual(updated["views"][-1]["count"], 42)
+        audit_lines = (self.cfg["_resolved_paths"]["logs_dir"] / "actions.jsonl").read_text(encoding="utf-8").splitlines()
+        self.assertTrue(any("campaign_record_post" in line for line in audit_lines))
